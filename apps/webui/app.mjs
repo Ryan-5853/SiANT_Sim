@@ -1,4 +1,5 @@
 import { applyEvent, fresh, selectedIds, stateOf } from './state.mjs';
+import { Terminal } from './terminal.mjs';
 
 const $ = selector => document.querySelector(selector);
 const icon = id => `<svg class="icon ${id}" aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`;
@@ -12,6 +13,7 @@ const target = () => snapshot.targets.find(t => t.target_id === focus);
 const now = () => serverAt + performance.now() - localAt;
 let snapshot, socket, retry, serverAt, localAt, watchdog, generation = 0;
 let focus, online = false, requestInFlight = false;
+const terminal = new Terminal({ api, sendSubscription: data => socket.send(JSON.stringify(data)) });
 
 const clock = time => new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
 function age(field) {
@@ -30,14 +32,15 @@ function notice(message) {
   hide = setTimeout(() => { $('#notice').hidden = true; }, 3500);
 }
 
-async function api(path, data, method = 'POST') {
+async function api(path, data, method = 'POST', token) {
   const opts = { signal: AbortSignal.timeout(6000) };
   if (data) Object.assign(opts, {
     method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
+  if (token) opts.headers.Authorization = 'Bearer ' + token;
   const response = await fetch('/api/v1' + path, opts);
   const result = await response.json();
-  if (!response.ok) throw new Error(result.message);
+  if (!response.ok) throw Object.assign(new Error(result.message), { code: result.code });
   return result;
 }
 
@@ -47,7 +50,10 @@ function setConnection(connected, message = '') {
   text($('#connection'), online ? '服务已连接' : '正在重连');
   $('#warning').hidden = !message;
   text($('#warning'), message);
-  if (snapshot) drawDetails();
+  if (snapshot) {
+    drawDetails();
+    terminal.connection(snapshot, connected);
+  }
 }
 
 function syncTime(server_time_ms) {
@@ -62,7 +68,7 @@ async function connect(full) {
   clearTimeout(retry);
   clearTimeout(watchdog);
   socket?.close();
-  setConnection(false);
+  setConnection(false, !full && snapshot ? '正在补发断线期间的观测，保留上次数据…' : '');
   const failed = () => {
     if (instance !== generation) return;
     clearTimeout(watchdog);
@@ -91,6 +97,7 @@ async function connect(full) {
       if (instance !== generation) return;
       arm();
       const event = JSON.parse(message.data);
+      if (event.event_type.startsWith('terminal.')) return terminal.event(event);
       const change = applyEvent(snapshot, event);
       if (change === 'gap') return connect(true);
       if (change === 'ready') {
@@ -127,7 +134,7 @@ function choose(id, reveal) {
 function buildDashboard() {
   $('#dashboard').hidden = false;
   text($('#caption'), `${snapshot.boards.length} 块计算板 · ${snapshot.targets.length} 颗 MCU · 模拟观测`);
-  text($('#inventory-count'), `${snapshot.boards.length} 板 / ${snapshot.targets.length} 芯`);
+  text($('#inventory-count'), `${snapshot.boards.length} 板 / ${snapshot.targets.length} MCU`);
   $('#tree').replaceChildren();
   $('#rows').replaceChildren();
   $('#metrics').replaceChildren();
@@ -146,7 +153,7 @@ function buildDashboard() {
     const branch = document.createElement('details');
     branch.open = true;
     branch.id = board.board_id;
-    branch.innerHTML = `<summary><input type="checkbox">${icon('board')}<span></span>${icon('down')}</summary><div class="branch"></div>`;
+    branch.innerHTML = `<summary><input type="checkbox">${icon('board')}<span></span>${icon('down')}<small></small></summary><div class="branch"></div>`;
     text(branch.querySelector('span'), board.name);
     const check = branch.querySelector('input');
     check.setAttribute('aria-label', '选择' + board.name);
@@ -244,7 +251,7 @@ function drawDetails() {
     [
       ['芯片型号', t.part], ['位置', `${t.board_id} · ${t.mcu_slot} · 修订 ${t.board_revision}`],
       ['端点', `0x${t.endpoint.toString(16).padStart(2, '0')} · ${roles[t.uart_role]}`],
-      ['身份核验', '待选路核验'],
+      ['身份核验', snapshot.routers[0]?.confirmed_target === focus ? '模拟回读通过' : '待选路核验'],
     ], [
       ['通信链路', value('communication', v => v === 'online' ? '可达' : '不可达')],
       ['设备状态', value('state', s => names[s])],
@@ -275,8 +282,21 @@ function drawDetails() {
       properties.append(block);
     }
   }
+  $('#open-terminal').disabled = !online;
   $('#refresh').disabled = !online || !t.refresh || requestInFlight;
   text($('#reason'), t.refresh_reason ?? '');
+}
+
+function drawRouter() {
+  const router = snapshot.routers[0], poll = router.poll;
+  const node = id => snapshot.targets.find(t => t.target_id === id)?.name;
+  text($('#occupancy'), router.fault ? '已隔离 · ' + router.fault.message :
+    router.owner ? `${node(router.confirmed_target)} · ${router.owner === 'terminal' ? '终端独占' : '轮询中'}` : '调试通路空闲');
+  $('#router').classList.toggle('faulted', !!router.fault);
+  text($('#poll-status'), `${node(poll.target_id)} · ${poll.pending ? '等待刷新' : poll.paused ? '轮询暂停' :
+    '只读轮询 ' + poll.period_ms / 1000 + ' 秒'}`);
+  text($('#poll-age'), poll.measured_ms === null ? '实际周期待测' : `上轮间隔 ${(poll.measured_ms / 1000).toFixed(1)} 秒`);
+  terminal.update(snapshot, now());
 }
 
 let scheduled = false;
@@ -312,7 +332,9 @@ function draw() {
     const summary = $(`#${board.board_id} summary`);
     checkbox(summary.querySelector('input'), board.target_ids);
     const states = board.target_ids.map(id => names[$('#' + id).dataset.state]);
-    summary.title = `${states.length} 颗 · ${states.join('、')}`;
+    const aggregate = [...new Set(states)].map(state => `${states.filter(item => item === state).length} ${state}`);
+    summary.title = `${states.length} 颗 · ${aggregate.join('、')}`;
+    text(summary.querySelector('small'), aggregate.join(' · '));
   }
   text($('#matches'), `${visible.length} / ${counts.all}`);
   $('#empty').hidden = !!visible.length;
@@ -322,6 +344,7 @@ function draw() {
   checkbox($('#select-all'), visible);
   $('#select-all').onchange = event => mark(visible, event.target.checked);
   text($('#cursor'), `清单 ${snapshot.inventory_revision} · 游标 ${snapshot.cursor}`);
+  drawRouter();
   drawDetails();
 }
 
@@ -333,6 +356,7 @@ $('#query').oninput = $('#filter').onchange = draw;
 $('#clear-filter').onclick = clearFilters;
 $('#clear-selection').onclick = () => mark(selection(), false);
 $('#snapshot').onclick = () => connect(true);
+$('#open-terminal').onclick = () => terminal.open(snapshot, focus);
 $('#raw').onclick = () => {
   text($('#data-dialog pre'), JSON.stringify(target(), null, 2));
   $('#data-dialog').showModal();

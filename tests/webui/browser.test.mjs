@@ -20,7 +20,8 @@ async function open(t, width = 1440, height = 960) {
     finally { await service.stop(); }
   }, { timeout: 8000 });
   browser = await chromium.launch({ timeout: 12000 });
-  const page = await browser.newPage({ viewport: { width, height }, locale: 'zh-CN' });
+  const context = await browser.newContext({ viewport: { width, height }, locale: 'zh-CN' });
+  const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -35,7 +36,7 @@ async function open(t, width = 1440, height = 960) {
 
 async function capture(page, name) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  await page.screenshot({ path: evidence + name + '.png', fullPage: true });
+  await page.screenshot({ path: evidence + name + '.png', fullPage: !name.startsWith('terminal') });
 }
 
 test('desktop renders 4 boards and 5 unique MCUs, filters, drills down and updates', async t => {
@@ -44,6 +45,9 @@ test('desktop renders 4 boards and 5 unique MCUs, filters, drills down and updat
   assert.equal(await page.locator('#tree details').count(), 4);
   assert.equal(await rows.count(), 5);
   await capture(page, 'desktop');
+  await page.locator('#B01 summary > span').click();
+  assert.equal(await page.locator('#B01 summary small').innerText(), '1 运行中 · 1 就绪');
+  await page.locator('#B01 summary > span').click();
   await page.locator('#B01 input').check();
   await page.locator('#sim-a input').check();
   await page.locator('#select-all').check();
@@ -107,4 +111,139 @@ test('browser keeps old values offline, replays an interruption and refreshes on
   await page.locator('#connection.connected').waitFor();
   assert.equal(snapshots, 2);
   assert.equal(await page.locator('#rows tr').count(), 5);
+});
+
+test('two pages share one writer, isolate logs and drafts, and render raw console bytes', async t => {
+  const { page, base, service } = await open(t);
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(5000);
+  await other.goto(base);
+  await other.locator('#connection.connected').waitFor();
+  await page.locator('#open-terminal').click();
+  await page.locator('#terminal-target').selectOption('sim-b');
+  await page.locator('#acquire').click();
+  await page.getByText(/本页独占/).waitFor();
+  assert.equal(await page.locator('#confirmed').innerText(), 'MCU 01');
+  assert.equal(await page.locator('#terminal-target').isDisabled(), true);
+  await other.locator('#open-terminal').click();
+  await other.getByText(/MCU 01 正独占/).waitFor();
+  assert.equal(await other.locator('#acquire').isDisabled(), true);
+
+  await page.locator('#ending').selectOption('crlf');
+  await page.locator('#draft').fill('状态查询');
+  await page.locator('#send').click();
+  await page.locator('.frame.rx').waitFor();
+  assert.match(await page.locator('.frame.rx').innerText(), /状态查询/);
+  await page.locator('#ending').selectOption('none');
+  await page.locator('#input-format').selectOption('hex');
+  await page.locator('#draft').fill('00 F');
+  assert.equal(await page.locator('#send').isDisabled(), true);
+  await page.locator('#draft').fill('00 FF 10');
+  await page.locator('#view-format').selectOption('hex');
+  assert.equal(await page.locator('#draft').inputValue(), '00 FF 10');
+  await page.locator('#send').click();
+  await page.locator('.frame.rx').nth(1).waitFor();
+  assert.match(await page.locator('.frame.rx').last().innerText(), /00 FF 10/);
+  assert.equal(await other.locator('.frame').count(), 0);
+  const downloading = page.waitForEvent('download');
+  await page.locator('#export').click();
+  const file = await downloading;
+  const stream = await file.createReadStream();
+  let exported = '';
+  for await (const chunk of stream) exported += chunk.toString();
+  const data = JSON.parse(exported);
+  assert.equal(data.target_id, 'sim-b');
+  assert.equal(data.frames[0].hex, Buffer.from('状态查询\r\n').toString('hex'));
+  assert.equal(data.frames[3].hex, '00ff10');
+  assert.equal(exported.includes('token'), false);
+
+  await page.locator('#draft').fill('AA BB');
+  await capture(page, 'terminal');
+  await page.locator('#release').click();
+  await page.locator('#terminal-target').selectOption('sim-a');
+  assert.equal(await page.locator('#draft').inputValue(), '');
+  assert.equal(await page.locator('.frame').count(), 0);
+  await page.locator('#terminal-target').selectOption('sim-b');
+  assert.equal(await page.locator('#draft').inputValue(), 'AA BB');
+  await other.locator('#acquire').click();
+  await other.getByText(/本页独占/).waitFor();
+  assert.equal(service.router.status().confirmed_target, 'sim-a');
+  await other.locator('#close-terminal').click();
+  await other.locator('#terminal').waitFor({ state: 'hidden' });
+  assert.equal(service.router.status().owner, null);
+});
+
+test('mobile command terminal exposes only REPORT and rejects unsafe roles', async t => {
+  const { page } = await open(t, 390, 844);
+  await page.locator('#open-terminal').click();
+  await page.locator('#terminal-target').selectOption('sim-e');
+  assert.match(await page.locator('#terminal-status').innerText(), /Host/);
+  assert.equal(await page.locator('#acquire').isDisabled(), true);
+  await page.locator('#terminal-target').selectOption('sim-d');
+  assert.equal(await page.locator('#acquire').isDisabled(), true);
+  await page.locator('#terminal-target').selectOption('sim-c');
+  await page.locator('#acquire').click();
+  await page.getByText(/本页独占/).waitFor();
+  assert.equal(await page.locator('#draft').isVisible(), false);
+  await page.locator('#send').click();
+  await page.locator('.frame.rx').waitFor();
+  assert.match(await page.locator('.frame.rx').innerText(), /校验通过.*READY.*AXI 256 KiB.*DTCM 96 KiB/);
+  assert.equal(await page.locator('#terminal').evaluate(el => el.scrollWidth === el.clientWidth), true);
+  await capture(page, 'terminal-mobile');
+  await page.locator('#release').click();
+  await page.locator('#acquire').waitFor();
+});
+
+test('rejoining the same terminal recovers RX and never resubmits a TX', async t => {
+  const { page, service } = await open(t);
+  let messages = 0, socket;
+  service.server.on('request', req => { if (req.url.endsWith('/messages')) messages++; });
+  service.server.on('upgrade', (_, next) => { socket = next; });
+  await page.locator('#snapshot').click();
+  await page.locator('#connection.connected').waitFor();
+  await page.locator('#open-terminal').click();
+  await page.locator('#acquire').click();
+  await page.getByText(/本页独占/).waitFor();
+  await page.locator('#draft').fill('reconnect');
+  await page.locator('#send').click();
+  await page.locator('.frame.rx').waitFor();
+  socket.destroy();
+  await page.getByText(/停止收发/).waitFor();
+  await page.getByText(/本页独占/).waitFor();
+  assert.equal(await page.locator('.frame').count(), 2);
+  assert.equal(messages, 1);
+  await page.locator('#close-terminal').click();
+});
+
+test('three observing pages share one polling cycle and merge refreshes during a terminal lease', async t => {
+  const { page, base, service } = await open(t);
+  const observers = await Promise.all([page.context().newPage(), page.context().newPage()]);
+  await Promise.all(observers.map(async observer => {
+    observer.setDefaultTimeout(5000);
+    await observer.goto(base);
+    await observer.locator('#connection.connected').waitFor();
+    await observer.locator('#tree-sim-c').click();
+  }));
+  const { router, cluster } = service;
+  const initial = router.adapter.history.length;
+  router.due = cluster.clock();
+  router.tick();
+  assert.equal(router.adapter.history.length, initial + 1);
+  await page.locator('#open-terminal').click();
+  await page.locator('#terminal-target').selectOption('sim-b');
+  await page.locator('#acquire').click();
+  await page.getByText(/本页独占/).waitFor();
+  await Promise.all(observers.map(async observer => {
+    await observer.locator('#refresh').click();
+    await observer.getByText(/已合并排队/).waitFor();
+  }));
+  assert.equal(router.status().poll.pending, 'sim-c');
+  assert.equal(router.adapter.history.length, initial + 2);
+  const previous = cluster.get('sim-a').fields.progress.value;
+  await observers[0].waitForFunction(value => document.querySelector('#sim-a progress').value !== value, previous);
+  await page.locator('#close-terminal').click();
+  await observers[0].getByText(/只读轮询/).waitFor();
+  assert.equal(router.adapter.history.length, initial + 3);
+  assert.equal(router.status().poll.pending, null);
+  assert.equal(router.status().owner, null);
 });

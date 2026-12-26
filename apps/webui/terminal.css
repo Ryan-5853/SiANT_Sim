@@ -1,0 +1,75 @@
+.actions { display: flex; gap: 10px; }
+.button.primary { background: var(--primary); border-color: var(--primary); color: white; }
+.button.primary:not(:disabled):hover { background: #124fab; color: white; border-color: #124fab; }
+#router { display: flex; gap: 12px; align-items: center; padding: 13px 20px; color: var(--muted); font-size: 13px; }
+#router svg { color: var(--primary); }
+#router strong { color: var(--ink); font-weight: 600; }
+#occupancy { color: #09715f; }
+#router.faulted #occupancy { color: #b93342; }
+#poll-status { margin-left: auto; }
+#poll-age { border-left: 1px solid var(--line); padding-left: 12px; }
+#terminal { width: min(730px, 96vw); max-height: 94dvh; overflow-y: auto; }
+#terminal > .toolbar { border-bottom: 1px solid var(--line); }
+#terminal > .toolbar h2 .icon { color: var(--primary); width: 21px; height: 21px; }
+#close-terminal { border-radius: 6px; width: 30px; height: 30px; }
+#close-terminal:hover { background: var(--body); }
+.terminal-main { padding: 18px 22px 20px; }
+.route-choice, .terminal-info, .terminal-foot, .send-options, .console-menu { display: flex; align-items: center; gap: 12px; }
+.route-choice select { flex: 1; min-width: 0; }
+.terminal-info { gap: 22px; margin: 14px 0 6px; color: var(--muted); font-size: 13px; }
+.terminal-info b { color: var(--ink); font-weight: 600; margin-left: 5px; }
+#uart-info, #receipt, #probe-info { font-size: 13px; color: var(--muted); }
+#terminal-status { padding: 8px 12px; border-radius: 7px; background: #e7f8f3; color: #007967; font-size: 13px; margin: 13px 0; }
+#terminal-status.blocked { background: #fff4da; color: #895610; }
+.console { border-radius: 9px; background: #102239; color: #e0e9f8; overflow: hidden; margin-bottom: 15px; }
+.console-menu { background: #1c334e; padding: 9px 14px; font-size: 13px; gap: 18px; }
+.console-menu strong { margin-right: auto; font-weight: 560; }
+.console-menu button:hover { color: #6cead6; }
+.console-menu button[aria-pressed="true"] { color: #6cead6; }
+.console-menu select { color: inherit; border: 1px solid #476180; background: #1c334e; padding: 0 7px; height: 27px; font-size: 12px; }
+.console-menu .icon { width: 15px; height: 15px; }
+#frames { font: 13px/1.65 var(--mono); padding: 15px 16px; min-height: 140px; height: clamp(160px, 27vh, 280px); overflow: auto; color: #adc1d9; }
+.frame { display: grid; grid-template-columns: 65px 24px 1fr; gap: 6px 9px; color: #e1ebfc; }
+.frame + .frame { margin-top: 10px; }
+.frame time { color: #96acc7; }
+.frame b { color: #76b4ff; }
+.frame.rx b { color: #5ee1c4; }
+.frame span { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.frame small { grid-column: 3; color: #83c9f9; }
+.frame.rx small { color: #79d9cc; }
+.send-options { margin-bottom: 9px; gap: 8px; }
+.send-options select { font-size: 12px; height: 30px; padding-inline: 7px; }
+#length { margin-left: auto; color: var(--muted); }
+#draft { display: block; border: 1px solid #cfdaea; border-radius: 7px; width: 100%; resize: vertical; font-size: 14px; padding: 10px 12px; }
+.terminal-foot { margin-top: 13px; justify-content: space-between; }
+#send { min-width: 98px; }
+@media (max-width: 800px) {
+  #router { flex-wrap: wrap; padding: 12px 14px; gap: 6px 10px; font-size: 12px; }
+  #poll-status { margin: 0; }
+  #poll-age { padding: 0; border: 0; }
+  .page-heading { gap: 8px; }
+  .actions { gap: 6px; }
+  #snapshot span { display: none; }
+}
+@media (max-width: 560px) {
+  #router { display: grid; grid-template-columns: auto auto 1fr; }
+  #poll-status { grid-column: 1 / 3; }
+  #poll-age { justify-self: end; }
+  #occupancy { text-align: right; }
+  .page-heading { align-items: start; }
+  #caption { max-width: 50vw; }
+  .terminal-main { padding: 14px; }
+  .terminal-info { gap: 10px; flex-wrap: wrap; }
+  .terminal-info span { display: flex; flex: 1; flex-direction: column; font-size: 12px; }
+  .terminal-info b { margin-left: 0; }
+  #terminal > .toolbar { padding: 10px 14px; }
+  .console-menu { gap: 10px; padding: 8px 10px; font-size: 12px; flex-wrap: wrap; }
+  .console-menu select { padding-inline: 3px; }
+  #frames { font-size: 12px; padding: 10px; height: 23dvh; }
+  .frame { grid-template-columns: 60px 1fr; gap: 4px 7px; }
+  .frame span, .frame small { grid-column: 1 / -1; }
+  #draft { font-size: 16px; }
+  .send-options { flex-wrap: wrap; }
+  #length { font-size: 11px; }
+  #uart-info, #terminal-status, #receipt { font-size: 12px; }
+}

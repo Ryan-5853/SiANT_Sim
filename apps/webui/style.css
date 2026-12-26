@@ -48,6 +48,9 @@ small { font-size: 12px; }
 #tree summary::-webkit-details-marker { display: none; }
 #tree summary .down { margin-left: auto; width: 14px; color: #92a7c3; }
 #tree details:not([open]) .down { transform: rotate(-90deg); }
+#tree details:not([open]) summary { flex-wrap: wrap; }
+#tree details[open] summary small { display: none; }
+#tree summary small { flex: 0 0 100%; color: #a7bdd8; padding-left: 22px; font-size: 11px; }
 #tree summary:hover, .branch button:hover { background: #ffffff0d; }
 .branch { margin-left: 17px; border-left: 1px solid #324a67; padding-left: 13px; }
 .branch button { width: 100%; border-radius: 6px; padding: 8px 12px; justify-content: flex-start; font: 13px/1.4 var(--mono); color: #b5c6dc; }

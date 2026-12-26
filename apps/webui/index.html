@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>集群总览 · SiANT 模拟管理台</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/terminal.css">
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
@@ -35,7 +36,10 @@
   <main>
     <div class="page-heading">
       <div><h1>集群总览</h1><p id="caption">正在获取设备清单…</p></div>
-      <button id="snapshot" class="button"><svg class="icon"><use href="/icons.svg#reload"/></svg>更新快照</button>
+      <div class="actions">
+        <button id="snapshot" class="button" aria-label="更新快照"><svg class="icon"><use href="/icons.svg#reload"/></svg><span>更新快照</span></button>
+        <button id="open-terminal" class="button primary" disabled><svg class="icon"><use href="/icons.svg#terminal"/></svg>通信终端</button>
+      </div>
     </div>
     <p id="warning" role="alert" hidden></p>
 
@@ -68,6 +72,11 @@
         <div id="empty" hidden>没有符合条件的节点。<button id="clear-filter" class="text">重置筛选</button></div>
       </section>
 
+      <section id="router" class="panel" aria-label="模拟调试资源">
+        <svg class="icon"><use href="/icons.svg#link"/></svg>
+        <strong>MockRouter</strong><span id="occupancy"></span>
+        <span id="poll-status"></span><span id="poll-age"></span>
+      </section>
       <section id="detail" class="panel">
         <div class="toolbar">
           <h2><svg class="icon"><use href="/icons.svg#chip"/></svg><span id="detail-name"></span></h2>
@@ -83,6 +92,56 @@
   <dialog id="data-dialog">
     <div class="toolbar"><h2>原始观测</h2><form method="dialog"><button class="button" aria-label="关闭原始观测">关闭</button></form></div>
     <pre></pre>
+  </dialog>
+  <dialog id="terminal" aria-label="模拟 MCU 通信终端">
+    <div class="toolbar">
+      <h2><svg class="icon"><use href="/icons.svg#terminal"/></svg>通信终端</h2>
+      <div class="sim">模拟通道</div>
+      <button id="close-terminal" aria-label="关闭终端并释放"><svg class="icon"><use href="/icons.svg#close"/></svg></button>
+    </div>
+    <div class="terminal-main">
+      <div class="route-choice">
+        <select id="terminal-target" aria-label="终端目标"></select>
+        <button class="button primary" id="acquire">申请独占</button>
+        <button class="button" id="release" hidden>释放会话</button>
+      </div>
+      <div class="terminal-info">
+        <span>请求目标 <b id="requested"></b></span>
+        <span>确认目标 <b id="confirmed"></b></span>
+        <span>选路代次 <b id="generation"></b></span>
+      </div>
+      <div id="uart-info"></div>
+      <div id="terminal-status" role="status"></div>
+
+      <section class="console">
+        <div class="console-menu">
+          <strong>收发日志</strong>
+          <select id="view-format" aria-label="日志显示格式">
+            <option value="text">文本</option><option value="hex">HEX</option>
+          </select>
+          <button id="pause" aria-pressed="false">暂停滚动</button>
+          <button id="export" disabled><svg class="icon"><use href="/icons.svg#export"/></svg>导出</button>
+        </div>
+        <div id="frames" tabindex="0" role="log" aria-label="当前会话数据"></div>
+      </section>
+      <div id="console-send">
+        <div class="send-options">
+          <select id="input-format" aria-label="发送格式">
+            <option value="text">文本 · UTF-8</option><option value="hex">十六进制</option>
+          </select>
+          <select id="ending" aria-label="行尾">
+            <option value="none">无行尾</option><option value="lf">追加 LF</option><option value="crlf">追加 CRLF</option>
+          </select>
+          <small id="length"></small>
+        </div>
+        <textarea id="draft" rows="2" aria-label="发送内容" spellcheck="false" maxlength="2048" placeholder="输入模拟控制台内容"></textarea>
+      </div>
+      <p id="probe-info" hidden>此命令口只允许只读 REPORT 探测。探测不会改变设备序号。</p>
+      <div class="terminal-foot">
+        <span id="receipt" role="status"></span>
+        <button id="send" class="button primary" disabled>发送</button>
+      </div>
+    </div>
   </dialog>
   <div id="notice" role="status" hidden></div>
 </body>
