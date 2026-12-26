@@ -425,6 +425,10 @@ Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对�
 
 `node --test --test-name-pattern='admission' tests/webui/{jobs,fw3,browser}.test.mjs` 可复现不同许可、证据失效、重启与并行终端不被打断。截图见 `tests/webui/test-results/host-admission.png` 和 `host-admission-mobile.png`。
 
+## W4A8 逐行拟合
+
+`--simulation` 支持单独的 `siant-row-fit-v1`，仅限 W4A8 与 `row-symmetric-rne-fitted-w4-v1`。`row_fit` 必须记录版本 1、语料、步长和 F32 源映像三种摘要，不能同时声明通道均衡。已附独立参考时需匹配清单字段和三个紧凑文件摘要。网页不会读取权重或原始文本。可设置 `SIANT_WEBUI_ROW_W4A8` 指向对应独立校验目录并运行 `node --test --test-name-pattern='W4 row|row-fitted decoder' tests/webui/{reference,browser}.test.mjs`。截图为 `tests/webui/test-results/simulation-row-fit.png` 和 `simulation-row-fit-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

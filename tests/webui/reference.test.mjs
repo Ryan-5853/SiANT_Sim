@@ -2,7 +2,44 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, symlinkSync } from 'node:fs';
 import { openSimulation } from '../../apps/manager/simulation.mjs';
-import { channelFixture, decoderFixture, ledgerFixture } from './reference-fixture.mjs';
+import { channelFixture, decoderFixture, ledgerFixture, rowFixture } from './reference-fixture.mjs';
+
+test('W4 row fitting requires its own converter and step digest alongside a matching reference', t => {
+  const f = rowFixture(t);
+  const unchecked = openSimulation(f.directory).index;
+  assert.equal(unchecked.model.channel_balance, undefined);
+  assert.equal(unchecked.numeric_checked, false);
+  for (const dir of [f.attach(), process.env.SIANT_WEBUI_ROW_W4A8].filter(Boolean)) {
+    const run = openSimulation(dir).index;
+    assert.equal(run.precision, 'w4a8');
+    assert.equal(run.numeric_valid, true);
+    assert.equal(run.validation.independent, true);
+    assert.equal(run.model.converter, 'siant-row-fit-v1');
+    assert.equal(run.model.quantization, 'row-symmetric-rne-fitted-w4-v1');
+    assert.match(run.model.row_fit.steps_sha256, /^[a-f0-9]{64}$/);
+    assert.equal(run.model.channel_balance, undefined);
+  }
+  for (const precision of ['w8a8','f32']) {
+    assert.throws(() => openSimulation(rowFixture(t, precision).directory), /decoder.row_fit/);
+  }
+  for (const change of [
+    r => delete r.converter, r => delete r.row_fit, r => r.channel_balance = {},
+    r => r.row_fit.version = 2, r => r.row_fit.steps_sha256 = 'bad',
+    r => r.row_fit.private_key = 'private', r => r.quantization = 'unsupported',
+  ]) {
+    const sample = rowFixture(t);
+    change(sample.manifest.model);
+    assert.throws(() => openSimulation(sample.write()), /decoder.row_fit/);
+    const other = rowFixture(t);
+    change(other.reference);
+    assert.throws(() => openSimulation(other.attach()), /reference.row_fit/);
+  }
+  f.reference.row_fit.steps_sha256 = 'c'.repeat(64);
+  assert.throws(() => openSimulation(f.attach()), /reference.row_fit/);
+  const previous = channelFixture(t, 'w4a8');
+  previous.reference.row_fit = f.reference.row_fit;
+  assert.throws(() => openSimulation(previous.attach()), /reference.row_fit/);
+});
 
 test('channel scaling is a manifest claim tied to the same independent result, with both precision variants', t => {
   for (const precision of ['w8a8', 'w4a8']) {

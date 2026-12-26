@@ -48,19 +48,22 @@ function inference(r) {
     '上下文 ' + num(model.context)].join(' · ')));
   if (model.model_id) {
     const identity = el('details', 'model-id');
-    const variant = model.channel_balance ? ' · 通道均衡 v1' : '';
+    const variant = model.row_fit ? ' · W4 逐行拟合 v1' : model.channel_balance ? ' · 通道均衡 v1' : '';
     identity.append(el('summary', '', `${model.model_id} · ${num(r.batch_count)} 个批次${variant}`),
       el('p', 'mono', '模型修订 ' + model.revision),
       el('p', 'mono', '映像 SHA-256 ' + model.image_sha256),
       el('p', '', '映像 ' + bytes(model.image_bytes) + ' · DDR 已分配 ' + bytes(r.ddr_allocated_bytes)));
-    if (model.channel_balance) {
-      const b = model.channel_balance;
+    if (model.channel_balance || model.row_fit) {
+      const b = model.channel_balance ?? model.row_fit;
       const details = el('div', 'model-conversion');
-      details.append(el('strong', '', '按 2 的幂缩放通道 · ' + model.converter),
-        el('p', '', '以下 SHA-256 来自归档清单。网页未读取权重、语料或缩放参数。'));
+      const title = model.row_fit ? 'W4 逐行裁剪与拟合' : '按 2 的幂缩放通道';
+      details.append(el('strong', '', title + ' · ' + model.converter));
+      if (model.row_fit) details.append(el('p', 'mono', model.quantization));
+      details.append(el('p', '', '以下 SHA-256 来自归档清单。网页未读取权重、语料或缩放参数。'));
       if (r.validation?.independent) details.append(el('p', '',
         '独立参考与清单中的转换参数一致。数值校验仅覆盖当前量化映像。'));
-      for (const [label, value] of [['校准语料', b.corpus_sha256], ['缩放指数', b.powers_sha256],
+      const parameters = model.row_fit ? ['拟合步长', b.steps_sha256] : ['缩放指数', b.powers_sha256];
+      for (const [label, value] of [['校准语料', b.corpus_sha256], parameters,
         ['F32 源映像', b.source_f32_sha256]]) {
         const row = el('div', '');
         row.append(el('span', '', label), el('code', '', value));

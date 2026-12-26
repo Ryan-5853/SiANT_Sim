@@ -49,17 +49,27 @@ export function decoderFixture(t, mode = 'full') {
   return { ...base, reference, attach };
 }
 
-export function channelFixture(t, precision = 'w8a8', mode = 'full') {
+export const channelFixture = (t, precision = 'w8a8', mode = 'full') =>
+  convertedFixture(t, precision, mode, false);
+export const rowFixture = (t, precision = 'w4a8') =>
+  convertedFixture(t, precision, 'full', true);
+
+function convertedFixture(t, precision, mode, row) {
   const f = decoderFixture(t, mode);
   const { manifest, summary, validation, reference } = f;
   for (const record of [manifest.model, manifest.experiment, summary, validation, reference]) {
     record.precision = precision;
   }
-  const conversion = {
+  const conversion = row ? {
+    converter: 'siant-row-fit-v1',
+    row_fit: { version: 1, corpus_sha256: 'a'.repeat(64), source_f32_sha256: 'b'.repeat(64),
+      steps_sha256: 'e'.repeat(64) },
+  } : {
     converter: 'siant-channel-pow2-v1',
     channel_balance: { version: 1, corpus_sha256: 'a'.repeat(64), source_f32_sha256: 'b'.repeat(64),
       powers_sha256: (precision === 'w4a8' ? 'c' : 'd').repeat(64) },
   };
+  if (row) manifest.model.quantization = 'row-symmetric-rne-fitted-w4-v1';
   Object.assign(manifest.model, conversion);
   Object.assign(reference, structuredClone(conversion));
   f.write();

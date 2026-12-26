@@ -9,7 +9,7 @@ import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
-import { channelFixture, decoderFixture, ledgerFixture, longFixture } from './reference-fixture.mjs';
+import { channelFixture, decoderFixture, ledgerFixture, longFixture, rowFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
 import { costFixture } from './cost-fixture.mjs';
 import { calibrationFixture } from './calibration-fixture.mjs';
@@ -344,6 +344,23 @@ test('two-window decoder shows asynchronous scheduling and separate control fram
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('#sim-model').evaluate(el => el.scrollIntoView());
   if (real) await capture(page, 'simulation-pipeline-mobile');
+});
+
+test('row-fitted decoder exposes W4 steps independently of channel scaling', async t => {
+  const source = process.env.SIANT_WEBUI_ROW_W4A8 || rowFixture(t).attach();
+  const { page } = await open(t, 1440, 960, source, '/#/simulation');
+  const identity = page.locator('.model-id');
+  await identity.locator('summary').filter({ hasText: 'W4 逐行拟合' }).click();
+  assert.match(await identity.innerText(), /拟合步长/);
+  assert.match(await identity.innerText(), /row-symmetric-rne-fitted-w4-v1/);
+  assert.match(await identity.innerText(), /独立参考与清单/);
+  assert.doesNotMatch(await identity.innerText(), /缩放指数|通道均衡/);
+  assert.equal(await identity.locator('code').count(), 3);
+  await identity.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture(page, 'simulation-row-fit');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await identity.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture(page, 'simulation-row-fit-mobile');
 });
 
 test('balanced decoder variant identifies the archived calibration, scaling and source digests without reading weights', async t => {

@@ -8,8 +8,22 @@ const values = ['q', 'q_rope', 'k', 'v', 'heads', 'h', 'x', 'logits'];
 
 const channelConverter = 'siant-channel-pow2-v1';
 const nativeConverter = 'siant-bf16-v1';
+const rowConverter = 'siant-row-fit-v1';
+const fittedQuantization = 'row-symmetric-rne-fitted-w4-v1';
 
 function conversion(m, report) {
+  if (Object.hasOwn(m, 'row_fit') || m.converter === rowConverter || m.quantization === fittedQuantization) {
+    const fit = m.row_fit;
+    const keys = ['corpus_sha256', 'steps_sha256', 'source_f32_sha256'];
+    check(!Object.hasOwn(m, 'channel_balance') && m.converter === rowConverter &&
+      m.quantization === fittedQuantization && report.precision === 'w4a8' &&
+      object(fit) && fit.version === 1 && Object.keys(fit).length === 4 &&
+      keys.every(key => hash(fit[key])), 'decoder.row_fit');
+    report.model.converter = rowConverter;
+    report.model.quantization = fittedQuantization;
+    report.model.row_fit = { version: 1, ...fields(fit, keys, hash) };
+    return;
+  }
   if (!Object.hasOwn(m, 'channel_balance') && m.converter !== channelConverter) {
     // Keep archives predating explicit converter names readable. Expose no
     // unrecognized manifest text and never read referenced model files.
@@ -64,7 +78,12 @@ function checkedRead(dir, digests, report, manifest, limit) {
     ['manifest.json', 'manifest_sha256'], ['summary.json', 'summary_sha256'],
     ['validation-summary.json', 'validation_summary_sha256'],
   ]) check(record[key] === digests.get(name), 'reference.digest');
-  if (report.model.channel_balance || Object.hasOwn(record, 'channel_balance') ||
+  if (report.model.row_fit || Object.hasOwn(record, 'row_fit') || record.converter === rowConverter ||
+      record.quantization === fittedQuantization) {
+    check(!Object.hasOwn(record, 'channel_balance') && record.converter === rowConverter &&
+      report.model.converter === rowConverter && isDeepStrictEqual(record.row_fit, report.model.row_fit) &&
+      (!Object.hasOwn(record, 'quantization') || record.quantization === fittedQuantization), 'reference.row_fit');
+  } else if (report.model.channel_balance || Object.hasOwn(record, 'channel_balance') ||
       Object.hasOwn(record, 'converter')) {
     check(record.converter === report.model.converter &&
       isDeepStrictEqual(record.channel_balance, report.model.channel_balance), 'reference.channel_balance');
