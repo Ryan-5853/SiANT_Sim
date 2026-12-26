@@ -37,6 +37,19 @@ add_test(NAME p6.qwen_cli
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-attention"
             "missing" "Qwen.synthetic" "Qwen.invalid")
 set_tests_properties(p6.qwen_cli PROPERTIES LABELS "p6;qwen-experiment" TIMEOUT 180)
+add_test(NAME p6.qwen_layer_cli
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer" "missing" "Decoder.synthetic")
+set_tests_properties(p6.qwen_layer_cli PROPERTIES LABELS "p6;qwen-experiment" TIMEOUT 300)
+set(SIANT_QWEN_DECODER_DIR "" CACHE PATH "Optional complete Qwen F32 prefix snapshots")
+if(SIANT_QWEN_DECODER_DIR)
+    add_test(NAME p6.qwen_decoder_assets
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer"
+                "${SIANT_QWEN_DECODER_DIR}" "Decoder.assets")
+    set_tests_properties(p6.qwen_decoder_assets PROPERTIES
+        LABELS "p6;qwen-experiment;model-assets" TIMEOUT 3600 RUN_SERIAL TRUE)
+endif()
 set(SIANT_QWEN_DIR "" CACHE PATH "Optional directory of verified Qwen attention snapshots")
 if(SIANT_QWEN_DIR)
     add_test(NAME p6.qwen_assets
