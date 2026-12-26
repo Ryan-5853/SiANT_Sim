@@ -2,7 +2,7 @@
 
 ## 当前可复现范围
 
-Linux 已验证 H723 合成 command 板、独立交叉构建、离线演练、原生预览和 CubeMX 生成资源。独立计算端点在宿主 C、QEMU 与 Unicorn 的 Cortex-M7 模型中验证。下文给出[预览导出与独立复建](#预览导出与独立复建)、[命令工程复核](#命令工程的-m7-复核)、[内存占用](#原生镜像的内存占用和余量)、[逐指令检查](#逐指令执行记录与失败位置)和[接收环边界](#原生-uart-接收环与数据搬运并发)。历史提交的体积与摘要保留在对应验收记录中。未接板、未执行下载、未验证真实运行，不提供真实部署入口。
+Linux 已验证 H723 合成 command 板、独立交叉构建、离线演练、原生预览和 CubeMX 生成资源。独立计算端点在宿主 C、QEMU 与 Unicorn 的 Cortex-M7 模型中验证。下文给出[预览导出与独立复建](#预览导出与独立复建)、[命令工程复核](#命令工程的-m7-复核)、[名义时钟复核](#从启动寄存器独立复核名义时钟)、[内存占用](#原生镜像的内存占用和余量)、[逐指令检查](#逐指令执行记录与失败位置)和[接收环边界](#原生-uart-接收环与数据搬运并发)。历史提交的体积与摘要保留在对应验收记录中。未接板、未执行下载、未验证真实运行，不提供真实部署入口。
 
 ## FW1 合成命令板
 
@@ -480,6 +480,25 @@ ctest --test-dir build/fw-boot -L fw-boot -V
 | 节点 31，分区 11，PCLK1，PB10/PC11，RX Stream7、TX Stream5，544 B 环，-O2 自检版 | 29 | 2 | 3 |
 
 故障场景覆盖供电未就绪时禁止写入 RAM、分区或 Boost 位与配置不符、缓存或 MPU 初态不符、DMA 通道繁忙、自检输入损坏、接收环溢出、UART 过载、收发 DMA 错误及毫秒回绕后的发送超时。自检输入损坏在计算入口注入，要求错误号 8、fault 为 0x20008，已用缓存行清零且 UART 仍关闭。该模型不提供真实板卡启动、时序或部署证据。
+
+### 从启动寄存器独立复核名义时钟
+
+[时钟解码器](../../tests/firmware/m7/h723_clock.py) 只读模型提供的寄存器。`snapshot(board.get)` 生成含 24 个无符号 32 位值的字典，`decode(registers)` 在 25 MHz HSE 假设下按整数 PLL1P、D1 分频、AHB、APB1 到 APB4 以及 USART3 的实际选择器逐级求值。`verify(registers, uart_source="PLL2_Q", brr=40)` 还检查 LDO、VOS0、Boost、Flash 时序、振荡器和 PLL 就绪、时钟切换、串口和 SysTick。PCLK1 时显式传入 `uart_source="PCLK1", brr=43`。未使用的 PLL 输出和使能但分子为零的小数分频可与 HAL 初始化不同。超出本板型的活动时钟路径、非零小数分频和非整数分频结果会报错。
+
+```sh
+set -eu
+st=/home/ryan/SiANT_Sim/out/st
+wheel="$PWD/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+work=$(mktemp -d)
+python3 -B tests/firmware/test_clock.py "$wheel" "$st" > "$work/clock.json"
+printf 'Clock snapshots %s\n' "$work/clock.json"
+```
+
+可省略最后的 `"$st"`，仅用 Python 解码器独立比对固件配置。设置 `SIANT_FW_UNICORN_WHEEL` 后会登记 `firmware.clock`，同时设置 `SIANT_FW_ST_ROOT` 时加入 [STM32CubeH7 v1.13.1](https://github.com/STMicroelectronics/STM32CubeH7/tree/v1.13.1) 的第二组计算。测试核对固定来源的 CMSIS 与 HAL 头文件及三个 C 文件的摘要，把 [SystemCoreClockUpdate](https://github.com/STMicroelectronics/cmsis-device-h7/blob/master/Source/Templates/system_stm32h7xx.c) 和 HAL 的 RCC 查询函数另编为不带复位入口的 Arm ELF。第二个 M7 实例只接收寄存器快照，独立求出九个频率值。运行前后对照全部寄存器，检查查询过程未改写它们。该 HAL 版本的 `HAL_RCCEx_GetPeriphCLKFreq` 未实现 USART3 分支，测试按 UART 驱动采用的 `UART_GETCLOCKSOURCE` 选择 `HAL_RCCEx_GetPLL2ClockFreq` 的 Q 输出或 `HAL_RCC_GetPCLK1Freq`。
+
+九次交叉构建覆盖三种 TX 与三种 RX 的全部配对、DMA1 每条 Stream 分别作为收发通道、四种 ITCM 和 AXI 分区、两种优化等级。每份原生 BIN 都从复位向量运行，执行 RESET、FILL、COPY 和四个不同的 16 条 NOP 满帧，经过一次接收环回绕。报告按镜像保存 BIN 摘要、原始寄存器、反算值和 ST 函数查询值。额外检查 40 份受损快照，另在固件运行期间分别压低 12 个读回位，覆盖诊断码 3 到 8、10、15 到 19。每例均让实际固件耗尽自身的有界等待次数后进入故障处理，并检查启动阶段和发送状态。
+
+PLL1P 为 520 MHz，AHB 和 AXI 为 260 MHz，四组 APB 为 130 MHz。USART3 选 PLL2Q 时为 120 MHz，BRR 40 对应 3000000 baud。选 PCLK1 时为 130 MHz，BRR 43 对应约 3023256 baud。另两个纯边界案例用 16 和 65535 验证 BRR 的最小、最大可表示值。所有时钟都基于给定的 HSE 和合成就绪信号。时钟源精度、电压稳定性、桥接能力及真实链路容差均未测量。
 
 ### 多节点 C 固件回放
 
