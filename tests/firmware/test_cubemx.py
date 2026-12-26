@@ -10,7 +10,7 @@ CLI = ROOT / "tools/firmware/siant-fw"
 VENDOR, DB, RUN = (Path(sys.argv.pop(1)).resolve() for _ in range(3))
 sys.path.insert(0, str(CLI.parent))
 from config import Invalid  # noqa: E402
-from cubemx import (NAME, PROJECT_FILES, check_csv, check_hal, check_iocs, check_log)  # noqa: E402
+from cubemx import (NAME, PROJECT_FILES, check_csv, check_hal, check_iocs, check_log, timebase)  # noqa: E402
 
 
 class Generated(unittest.TestCase):
@@ -33,6 +33,10 @@ class Generated(unittest.TestCase):
         self.assertEqual(len(report["data_candidates"]["pin_options"]), 61)
         self.assertIsNone(report["data_candidates"]["physical_protocol"])
         self.assertEqual(report["arm"]["data"]["cache_adapter"], "compiled_only")
+        tick = report["hal_timebase"]
+        self.assertFalse(tick["hardware_verified"] or tick["elf_binding_verified"] or tick["deployable"])
+        self.assertEqual(tick["source_complete"], "void SysTick_Handler(void)" in self.files["Src/stm32h7xx_it.c"])
+        self.assertEqual(tick["status"], "source_checked" if tick["source_complete"] else "incomplete")
         self.assertEqual(report["settings"], self.report["settings"])
         self.assertEqual(report["ioc"]["sha256"], self.report["ioc"]["sha256"])
         self.assertEqual(len(report["native_differences"]), 0 if self.hardware[0] == "GPIO_PULLUP" else 4)
@@ -43,6 +47,27 @@ class Generated(unittest.TestCase):
                        csv + '"145","PD8","I/O","USART3_TX",""\n'):
             with self.assertRaises(Invalid):
                 check_csv(broken, report["pin_table"])
+
+    def test_timebase_is_independent_from_pin_and_clock_resources(self):
+        ioc = br"NVIC.SysTick_IRQn=true\:15\:0\:false\:false\:true\:false\:true\:false" + b"\n"
+        irq, header = "Src/stm32h7xx_it.c", "Inc/stm32h7xx_it.h"
+        method = "void SysTick_Handler(void) { HAL_IncTick(); }"
+        files = dict(self.files, **{irq: method, header: "void SysTick_Handler(void);"})
+        valid = timebase(files, ioc)
+        self.assertTrue(valid["source_complete"], valid)
+        for body in ("", "// " + method, "/* " + method + " */", "__weak " + method, "static " + method,
+                     method + "\n" + method, method.replace("HAL_IncTick();", "/* HAL_IncTick(); */"),
+                     method.replace("HAL_IncTick();", "HAL_IncTick(); HAL_IncTick();"),
+                     "#if 0\n" + method + "\n#endif"):
+            bad = timebase(dict(files, **{irq: body}), ioc)
+            self.assertFalse(bad["source_complete"], body)
+        self.assertFalse(timebase(dict(files, **{header: ""}), ioc)["source_complete"])
+        name = "startup_stm32h723xx.s"
+        broken = dict(files, **{name: files[name].replace("SysTick_Handler", "Default_Handler")})
+        self.assertFalse(timebase(broken, ioc)["source_checks"]["vector_slot_15"])
+        self.assertFalse(timebase(files, ioc.replace(b"NVIC.SysTick_IRQn=", b"Unused="))["source_complete"])
+        old = ioc.replace(br"false\:false\:true", br"false\:false\:false")
+        self.assertFalse(timebase(files, old)["source_checks"]["generation_flag"])
 
     def test_rejects_generated_source_drift(self):
         msp, main, irq = "Src/stm32h7xx_hal_msp.c", "Src/main.c", "Src/stm32h7xx_it.c"

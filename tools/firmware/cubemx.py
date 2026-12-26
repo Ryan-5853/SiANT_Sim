@@ -36,7 +36,7 @@ LOCKED = {
     "PH0-OSC_IN.Signal": "RCC_OSC_IN", "PH1-OSC_OUT.Signal": "RCC_OSC_OUT",
 }
 PROJECT_FILES = ("Src/main.c", "Src/stm32h7xx_hal_msp.c", "Src/stm32h7xx_it.c",
-                 "Inc/stm32h7xx_hal_conf.h", "cmake/stm32cubemx/CMakeLists.txt",
+                 "Inc/stm32h7xx_it.h", "Inc/stm32h7xx_hal_conf.h", "cmake/stm32cubemx/CMakeLists.txt",
                  "STM32H723xx_FLASH.ld", "startup_stm32h723xx.s")
 
 
@@ -115,9 +115,51 @@ def compact(text):
     return re.sub(r"\s+", "", re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', "", text, flags=re.S))
 
 
+def timebase(files, project_ioc):
+    """Source-level marker. Only the link audit can confirm strong vector binding."""
+    ioc, _ = properties(project_ioc)
+    configured = ioc.get("NVIC.SysTick_IRQn", "").replace(r"\:", ":").split(":")
+    handler = "SysTick_Handler"
+    irq = files["Src/stm32h7xx_it.c"]
+    header = files["Inc/stm32h7xx_it.h"]
+    conf = files["Inc/stm32h7xx_hal_conf.h"]
+    startup = files["startup_stm32h723xx.s"]
+    targets = files["cmake/stm32cubemx/CMakeLists.txt"]
+
+    def without_comments(raw):
+        return re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', " ", raw, flags=re.S)
+
+    source = without_comments(irq)
+    signature = r"^[ \t]*void\s+SysTick_Handler\s*\(\s*void\s*\)"
+    body = re.findall(signature + r"\s*\{([^{}]*)\}", source, re.M)
+    statements = compact(body[0]) if len(body) == 1 else ""
+    assembly = without_comments(startup)
+    vector = re.search(r"(?m)^g_pfnVectors:\s*$", assembly)
+    words = re.findall(r"(?m)^\s*\.word\s+(\S+)", assembly[vector.end():]) if vector else []
+    checks = dict(
+        nvic_enabled=configured[:3] == ["true", "15", "0"],
+        generation_flag=configured[3:8] == ["false", "false", "true", "false", "true"],
+        tick_priority=len(re.findall(r"(?m)^\s*#define\s+TICK_INT_PRIORITY\s+\(15UL\)\s*$",
+                                     without_comments(conf))) == 1,
+        source_in_target=sum(line.strip().endswith("/Src/stm32h7xx_it.c")
+                             and not line.strip().startswith("#") for line in targets.splitlines()) == 1,
+        vector_slot_15=len(words) >= 16 and words[15] == handler,
+        handler_declared=len(re.findall(signature + r"\s*;", without_comments(header), re.M)) == 1,
+        handler_defined=len(body) == 1 and source.count(handler) == 1 and
+                        not re.search(r"(?m)^\s*#\s*(?!include\b)\w+|\b(?:static|__weak|__attribute__)\b",
+                                      source),
+        increments_tick=statements in ("HAL_IncTick();", "HAL_IncTick();HAL_SYSTICK_IRQHandler();")
+                        and source.count("HAL_IncTick") == 1,
+    )
+    missing = [key for key, passed in checks.items() if not passed]
+    return dict(source="SysTick", source_checks=checks, source_complete=not missing, missing=missing,
+                status="source_checked" if not missing else "incomplete",
+                elf_binding_verified=False, hardware_verified=False, deployable=False)
+
+
 def check_hal(files, report, hardware):
     pull, speed, priority, pllq = hardware
-    main, msp, irq, conf, cmake, linker, startup = [files[f] for f in PROJECT_FILES]
+    main, msp, irq, _, conf, cmake, linker, startup = [files[f] for f in PROJECT_FILES]
     begin, end = "/* USER CODE BEGIN 2 */", "/* USER CODE END 2 */"
     require(main.count(begin) == main.count(end) == 1, "main.user_hook")
     left, right = main.split(begin)
@@ -231,6 +273,7 @@ def verify_cube(run, root, db, output):
     check_csv(text("pinout.csv"), table)
     files = {name: text(NAME + "/" + name) for name in PROJECT_FILES}
     count = check_hal(files, report, hardware)
+    tick = timebase(files, docs[f"{NAME}/{NAME}.ioc"])
     data = data_candidates(mcu, gpio, resources)
     require(data_candidates(*embedded, resources) == data, "DB.6.0.181.OCTOSPI")
     arm = compile_evidence(root, resources, data)
@@ -245,7 +288,7 @@ def verify_cube(run, root, db, output):
                   package=LOCKED["Mcu.Package"], db="DB.6.0.181", firmware_package=LOCKED["ProjectManager.FirmwarePackage"],
                   sha256=hashes, database_sha256=DB181, generator_log=log, settings=report["settings"],
                   ioc=dict(report["ioc"], generator_verified=True), pin_table=table, arm=arm,
-                  data_candidates=data, hal_checks=count, native_differences=differences,
+                  data_candidates=data, hal_checks=count, native_differences=differences, hal_timebase=tick,
                   clock=resources["clock"], changes=report["changes"], resource_changes=report["resource_changes"])
     if output:
         with publish(output) as folder:

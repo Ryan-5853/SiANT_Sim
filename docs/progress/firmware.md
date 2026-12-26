@@ -380,3 +380,9 @@ python3 tests/firmware/test_budget.py -v
 LQFP144 共列出 61 个 OCTOSPIM 引脚与信号组合，带封装脚位、复用号与当前已知占用者。示例通过匹配分配互不重叠的 CLK、NCS、IO0..7，并单列带 DQS 的组合。P1 的 PB10、PC10 和 PC11 有 USART3 冲突可能，PC2_C 和 PC3_C 的模拟开关尚未验证，因此不计入示例分配。示例只核对芯片候选与当前已解析占用。板级走线、未映射的输入字段、电压负载、端口管理器路由、DQS 与差分时钟需要额外资料。未选择控制器、端口、MDMA 通道、内核时钟、时序或外部协议，不能将候选清单作为数据口启用证明。
 
 Linux 两个正式生成目录都交叉比对了公开数据库与 CubeMX 6.18.1 内置库的 61 项候选。在原命令端 68 项 Arm 常量断言之外，新增单列的 52 项数据端常量检查、5 个 HAL 回调签名和 CMSIS 缓存适配器的对象编译。USART3 的接收与发送对应 DMAMUX1 请求 45、46，接收通道 0 或 2、发送通道 1。MDMA 的 16 个通道使用独立请求，OCTOSPI1 的 FIFO 阈值和传输完成请求分别为 22、23，OCTOSPI2 分别为 32、33。交换两类请求会使测试编译失败。适配器仅编译，不运行、不链接到命令镜像。
+
+### CubeMX 的 HAL 时基
+
+`verify-cubemx` 单列 `hal_timebase`。既有 `generator_verified` 只涵盖资源核对。时基检查另查生成工程 .ioc 的中断与代码生成标志、TICK_INT_PRIORITY、目标源文件、向量第 15 项、头文件声明、唯一明确的处理函数及一次 HAL_IncTick 调用。缺项写入 `missing` 并标为 `incomplete`。纯资源比对仍可继续。通过这些限定源码检查时标为 `source_checked`。源码结论不证明 ELF 已把 SysTick 绑定到强符号，也不证明计时实际工作，`elf_binding_verified`、`hardware_verified` 和 `deployable` 均为 false。
+
+首次生成的 rx0、rx2 以及 matched 虽然写有优先级 15，但缺少代码生成标志、声明、定义和计时递增，均被标为时基不完整。启用 SysTick 的 tick01 修订样本通过八项源码检查。测试还覆盖了弱定义、静态定义、注释、条件编译、重复函数、重复递增和向量替换。
