@@ -8,6 +8,7 @@ import { Arbiter } from './debug/arbiter.mjs';
 import { Queue } from './jobs/queue.mjs';
 import { defaultJournal } from './jobs/journal.mjs';
 import { previewConfiguration } from './preview.mjs';
+import { loadSimulation } from './simulation.mjs';
 
 const routes = new Map([
   ['/', 'index.html'], ['/style.css', 'style.css'], ['/app.mjs', 'app.mjs'],
@@ -15,6 +16,7 @@ const routes = new Map([
   ['/terminal.mjs', 'terminal.mjs'], ['/terminal.css', 'terminal.css'],
   ['/jobs.mjs', 'jobs.mjs'], ['/jobs.css', 'jobs.css'],
   ['/configuration.mjs', 'configuration.mjs'], ['/configuration.css', 'configuration.css'],
+  ['/simulation.mjs', 'simulation.mjs'], ['/simulation.css', 'simulation.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
 
@@ -50,7 +52,10 @@ async function body(req) {
   throw new Problem(400, 'BAD_JSON', '请求必须是 JSON 对象');
 }
 
-export function createManager({ cluster = new Cluster(), tickMs = 2000, stageMs = 400, journal, firmware } = {}) {
+export function createManager({
+  cluster = new Cluster(), tickMs = 2000, stageMs = 400, journal, firmware, simulation,
+} = {}) {
+  const report = loadSimulation(simulation);
   const router = new Arbiter(cluster);
   const queue = new Queue(cluster, router, { journal, firmware });
   async function handle(req, res) {
@@ -70,6 +75,10 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000, stageMs 
     const target = /^\/api\/v1\/targets\/([\w-]+)$/.exec(path);
     const job = /^\/api\/v1\/jobs\/([\w-]+)(?:\/(cancel|retry|review))?$/.exec(path);
     if (req.method === 'GET') {
+      if (path === '/api/v1/simulation') {
+        if (req.url !== path) throw new Problem(400, 'NO_PARAMETERS', '仿真结果不接受查询参数');
+        return json(res, report);
+      }
       if (path === '/api/v1/snapshot') return json(res, cluster.snapshot());
       if (path === '/api/v1/routers') return json(res, cluster.routers);
       if (path === '/api/v1/artifacts') return json(res, queue.catalog());
@@ -221,11 +230,13 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000, stageMs 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { values } = parseArgs({ options: { port: { type: 'string', default: '8787' } } });
+  const { values } = parseArgs({ options: {
+    port: { type: 'string', default: '8787' }, simulation: { type: 'string' },
+  } });
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
     throw new Error('端口范围为 0–65535，0 表示自动选择');
   }
-  const manager = createManager({ journal: defaultJournal() });
+  const manager = createManager({ journal: defaultJournal(), simulation: values.simulation });
   console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => manager.stop());
 }

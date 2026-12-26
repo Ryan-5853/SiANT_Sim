@@ -6,13 +6,14 @@ import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createManager } from '../../apps/manager/server.mjs';
+import { fixture } from './report-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
 await mkdir(evidence, { recursive: true });
 
-async function open(t, width = 1440, height = 960) {
-  const service = createManager({ tickMs: 500, stageMs: 180 });
+async function open(t, width = 1440, height = 960, simulation, route = '') {
+  const service = createManager({ tickMs: 500, stageMs: 180, simulation });
   const base = await service.start(0);
   let browser;
   t.after(async () => {
@@ -29,7 +30,7 @@ async function open(t, width = 1440, height = 960) {
     if (msg.type() === 'error' && !msg.text().includes('WebSocket connection') &&
         !msg.text().includes('422 (Unprocessable Entity)')) errors.push(msg.text());
   });
-  await page.goto(base);
+  await page.goto(base + route);
   await page.locator('#connection.connected').waitFor();
   t.after(() => assert.deepEqual(errors, []));
   return { service, base, browser, page };
@@ -38,7 +39,64 @@ async function open(t, width = 1440, height = 960) {
 async function capture(page, name) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.screenshot({ path: evidence + name + '.png', fullPage: ['desktop', 'mobile'].includes(name) });
+  if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
 }
+
+test('P3 report is independent of device inventory on desktop and mobile', async t => {
+  // Point this offline test at an actual four-node full-mode P3 run for evidence.
+  const real = process.env.SIANT_WEBUI_P3;
+  const directory = real || fixture(t).directory;
+  const { page, base, service } = await open(t, 1440, 960, directory);
+  await page.locator('#B01 input').check();
+  await page.locator('#tree-sim-c').click();
+  await page.locator('#refresh').click();
+  await page.locator('#notice').waitFor();
+  const requests = [];
+  service.server.on('request', req => { if (req.url.startsWith('/api/')) requests.push(req.url); });
+  await page.locator('#open-simulation').click();
+  await page.locator('.run-node').first().waitFor();
+  assert.equal(await page.locator('.run-node').count(), 4);
+  assert.equal(await page.locator('#tree, #open-jobs, #open-terminal, #dashboard, #notice').evaluateAll(els =>
+    els.every(el => !el.getClientRects().length)), true);
+  assert.match(await page.locator('#simulation-view').innerText(), /合成参数.*非硬件实测/);
+  assert.match(await page.locator('.run-stats').innerText(), /通过/);
+  assert.equal(await page.locator('.run-node progress').count(), 8);
+  if (real) await capture(page, 'simulation');
+  await page.locator('.run-node summary').first().click();
+  await page.getByText('AXI 峰值').first().waitFor();
+  await page.locator('#read-report').click();
+  await page.locator('.run-node').first().waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await page.locator('.run-node').first().waitFor();
+  if (real) await capture(page, 'simulation-mobile');
+  await page.locator('.run-node summary').first().click();
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.deepEqual(requests, Array(3).fill('/api/v1/simulation'));
+  assert.equal(page.url(), base + '/#/simulation');
+  await page.locator('#open-side').click();
+  await page.locator('#overview').click();
+  await page.locator('#rows tr:visible').first().waitFor();
+  await page.locator('#connection.connected').waitFor();
+  assert.equal(await page.locator('#rows tr:visible').count(), 5);
+  assert.equal(await page.locator('.run-node:visible').count(), 0);
+  assert.equal(service.cluster.jobs.length, 0);
+});
+
+test('Timing suppresses numeric output and unconfigured services describe the offline CLI', async t => {
+  const { page, base } = await open(t, 390, 844, fixture(t, 'timing').directory, '/#/simulation');
+  assert.match(await page.locator('.run-stats').innerText(), /仅时序/);
+  assert.doesNotMatch(await page.locator('#simulation-view').innerText(), /通过|精度/);
+  assert.equal(await page.locator('#tree details').count(), 0);
+  const empty = createManager({ tickMs: 0 });
+  const origin = await empty.start(0);
+  t.after(() => empty.stop());
+  await page.goto(origin + '/#/simulation');
+  assert.match(await page.locator('.run-empty').innerText(), /--simulation/);
+  await page.goto(base + '/#/simulation');
+  await page.locator('.run-node').first().waitFor();
+});
 
 test('desktop renders 4 boards and 5 unique MCUs, filters, drills down and updates', async t => {
   const { page } = await open(t);

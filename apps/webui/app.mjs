@@ -2,6 +2,7 @@ import { applyEvent, fresh, selectedIds, stateOf } from './state.mjs';
 import { Terminal } from './terminal.mjs';
 import { Jobs } from './jobs.mjs';
 import { Configuration } from './configuration.mjs';
+import { showSimulation } from './simulation.mjs';
 
 const $ = selector => document.querySelector(selector);
 const icon = id => `<svg class="icon ${id}" aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`;
@@ -357,7 +358,21 @@ function draw() {
   drawDetails();
 }
 
-$('#overview').onclick = () => { drawer(false); clearFilters(); window.scrollTo(0, 0); };
+$('#overview').onclick = () => {
+  if (location.hash === '#/simulation') location.hash = '/';
+  else { drawer(false); clearFilters(); window.scrollTo(0, 0); }
+};
+$('#open-simulation').onclick = () => {
+  drawer(false);
+  if (location.hash === '#/simulation') window.scrollTo(0, 0);
+  else location.hash = '/simulation';
+};
+for (const button of $('#simulation-nav').querySelectorAll('button')) {
+  button.onclick = () => {
+    drawer(false);
+    document.getElementById(button.dataset.scroll)?.scrollIntoView();
+  };
+}
 $('#open-side').onclick = () => drawer(true);
 $('#scrim').onclick = $('#close-side').onclick = () => drawer(false);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') drawer(false); });
@@ -382,5 +397,38 @@ $('#refresh').onclick = async () => {
   finally { requestInFlight = false; drawDetails(); }
 };
 
-setInterval(requestDraw, 1000);
-connect(true);
+let redraw;
+function navigate() {
+  // A history change must not hide an active lease or confirmation dialog.
+  const modal = document.querySelector('dialog[open]');
+  if (modal) return modal.addEventListener('close', navigate, { once: true });
+  const report = location.hash === '#/simulation';
+  drawer(false);
+  window.scrollTo(0, 0);
+  document.title = (report ? '仿真结果' : '集群总览') + ' · SiANT 模拟管理台';
+  for (const id of ['#tree', '#side > .tree-heading', '#cluster-crumb', '#cluster-view']) $(id).hidden = report;
+  for (const id of ['#simulation-view', '#simulation-crumb']) $(id).hidden = !report;
+  $('#simulation-nav').hidden = true;
+  $('#overview').removeAttribute('aria-current');
+  $('#open-simulation').removeAttribute('aria-current');
+  $(report ? '#open-simulation' : '#overview').setAttribute('aria-current', 'page');
+  $('#open-side').setAttribute('aria-label', report ? '展开导航' : '展开设备树');
+  text($('#source'), report ? '仿真 · 只读' : '模拟数据');
+  text($('#side-source'), report ? 'siant-sim · 合成参数' : '模拟环境 · LAB-01');
+  clearInterval(redraw);
+  if (report) {
+    ++generation;
+    clearTimeout(retry);
+    clearTimeout(watchdog);
+    socket?.close();
+    setConnection(false);
+    const instance = generation;
+    $('#read-report').onclick = () => showSimulation(api, () => instance === generation);
+    $('#read-report').onclick();
+  } else {
+    redraw = setInterval(requestDraw, 1000);
+    connect(true);
+  }
+}
+window.addEventListener('hashchange', navigate);
+navigate();

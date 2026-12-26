@@ -40,7 +40,10 @@ small { font-size: 12px; }
 .brand > svg { height: 34px; color: #52dcc6; }
 .brand > span { font: 680 24px/1 "Segoe UI", sans-serif; letter-spacing: .3px; }
 .brand small { font: 600 11px/1 var(--mono); letter-spacing: 1px; background: #274664; color: #b7d1f1; border-radius: 4px; padding: 4px 5px; }
-.nav-current { color: white; justify-content: start; gap: 12px; background: #245fc4; min-height: 42px; padding: 0 14px; border-radius: 8px; font-weight: 550; }
+.nav-page { justify-content: start; gap: 12px; min-height: 42px; padding: 0 14px; border-radius: 8px; font-weight: 550; }
+.nav-page + .nav-page { margin-top: 4px; }
+.nav-page:hover { background: #ffffff0d; }
+.nav-page[aria-current] { color: white; background: #245fc4; }
 .tree-heading { margin: 25px 12px 11px; display: flex; justify-content: space-between; font-size: 12px; color: #9fb2cc; }
 #tree { margin-bottom: 18px; }
 #tree details + details { margin-top: 8px; }

@@ -2,7 +2,9 @@
 
 ## 运行与复现
 
-在仓库根目录运行。管理服务与测试均独立于 CMake、固件和硬件。Linux 已验证 Node.js 24.24.0、npm 11.21.3、Chromium 147.0.7727.15。运行依赖 ws 8.23.3，浏览器测试依赖 Playwright 1.59.1，版本固定在 [package-lock.json](../../apps/manager/package-lock.json)。静态网页无需打包或公网 CDN。
+在仓库根目录运行。启动管理服务需要 Linux、Node.js 22.15+、npm 和 ws 8.23.3。模拟更新、外设预览和完整测试还需要 Python 3.10+、仓库中的 `tools/firmware` 和 `configs` 样例。运行 `npm test` 需要 Playwright 1.59.1 与匹配的 Chromium。使用已有仿真结果和运行常规网页测试均无需构建模拟器、交叉编译器、探针或实板。
+
+Linux 已验证 Node.js 24.24.0、npm 11.21.3、Chromium 147.0.7727.15。项目依赖固定在 [package-lock.json](../../apps/manager/package-lock.json)。静态网页无需打包或公网 CDN。
 
 ```sh
 npm ci --prefix apps/manager --offline --ignore-scripts --no-audit --no-fund
@@ -90,11 +92,39 @@ ctest --test-dir tests/webui/build -R 'webui.offline|integration.report' --outpu
 
 原生面板接入后，Linux `npm test` 共 39 项通过、0 失败、0 跳过。HTTP 返回的 JSON 已逐字段比对命令行输出，另测不受支持的输入、冲突、低波特率、恢复样例、配置下载和任务隔离。`firmware.preview` 与 `integration.report` 两项 CTest 均通过。浏览器截图为 `configuration.png` 和 `configuration-mobile.png`。
 
-## 最近一次回归
+## UI3 · 维护隔离回归
 
 修正取消重试时错误解除原有维护隔离的问题。自检失败或写入结果未知的目标即使再次进入队列，写前取消也要保留维护状态，直到新的自检通过。
 
 在 Linux 执行 `ctest --test-dir tests/webui/build -R '^(firmware.preview|firmware.mock|integration.report|webui.offline)$' --output-on-failure -V`，四项全部通过。其中 `webui.offline` 包含 40 个 Node 测试，40 通过、0 失败、0 跳过，含 11 项 Chromium 交互。测试使用独立临时回环端口，未在后台保留管理进程。
+
+## P1–P3 · 只读仿真结果
+
+“仿真结果”从独立入口查看一份已有的 siant-sim v0.1 报告。构建并生成结果的步骤见[仿真进度](sim.md)。可先生成四节点样例，再启动管理服务，已有结果目录可直接用于最后一行。
+
+```sh
+cmake --preset offline -B tests/webui/build
+cmake --build tests/webui/build --parallel 4
+mkdir -p tests/webui/build/simulations
+RUN=$(mktemp -d "$PWD/tests/webui/build/simulations/p3.XXXXXX")
+tests/webui/build/bin/siant-sim --experiment configs/experiments/p3-w8a8.json --output "$RUN"
+node apps/manager/server.mjs --simulation "$RUN"
+```
+
+打开[仿真结果](http://127.0.0.1:8787/#/simulation)。也可选择 P1 的 `p1-fill.json` 或 P2 的 `p2-gemv.json`，每次运行指定新的空目录。未指定 `--simulation` 时仍可使用演示管理台，报告页展示离线启动方法。若显式指定空目录、非法结果或不相符的一对文件，服务拒绝启动。
+
+- 进入报告页会停止订阅演示设备事件。此页只请求 `GET /api/v1/simulation`，没有终端、固件更新或设备勾选操作。仿真节点不会加入 LAB-01 清单。返回集群总览重新取快照。已提交的模拟更新仍由服务独立处理。
+- 顶部给出来源、模式、虚拟耗时和运行状态。Full 与 Functional 按报告的数值校验字段显示结果。Timing 固定显示“仅时序”，不返回数值结论。P3 展示流量、窗口、吞吐、CPU 与 DMA 占用、等待及重叠时间，展开节点可看分配行、指令和内存峰值。缺失项显示未知。多轮执行只展示 `result.json` 顶层所记录的末次执行，不求平均值。时间和带宽基于合成参数。
+- 无目录时接口返回 `{"available":false}`。有目录时返回 `available=true`、`source=siant-sim`、`measured_hardware=false`、工作负载和选定摘要。数值沿用结果字段名和单位。数据缺失时指标为 `null`，无分节点数据时 `nodes=[]`，节点总数取清单。Timing 的 `numeric_checked=false`、`numeric_valid=null`。原始帧、向量、日志、主机路径和任意扩展字段不进入响应。
+- 仅支持 Linux 本地目录，启动时固定打开 `manifest.json` 和 `result.json`，分别限 256 KiB 和 16 MiB。校验普通文件、目录与文件链接、UTF-8、重复键、嵌套层数、合成来源、实验标识、模式、单位和节点编号。摘要只接受非负安全整数计数和有限的有效比率。浏览器不能指定路径、切换目录、运行仿真或读取其他文件。重读只取管理服务启动时的摘要，切换报告需重启。
+
+浏览器测试默认使用临时数据，不要求已构建模拟器。如需生成真实四节点截图，停止上面的服务后在同一命令行运行以下测试，或把 `RUN` 设为已有四节点 Full 结果目录的绝对路径。
+
+```sh
+SIANT_WEBUI_P3="$RUN" npm test --prefix apps/manager
+```
+
+Linux 已核对 P1、P2、P3 Full，P3 Timing、超时结果与无参数启动。四节点 Full 样例的虚拟耗时为 104,242,505 ns，乘加 16,777,216 次，数值校验通过。真实报告参与的 48 个 Node 测试全部通过，包含 13 项 Chromium 交互。首次返回总览测试过早检查节点数量，已改为等待设备行可见再断言。桌面 1440×960 和手机 390×844 截图位于 `tests/webui/test-results/simulation.png`、`simulation-mobile.png`，对应全页截图名带 `-full` 后缀。另在 320 px 宽度检查展开节点后无横向溢出。
 
 ## 待验证
 
