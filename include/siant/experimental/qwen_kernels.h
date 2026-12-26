@@ -8,8 +8,9 @@ extern "C" {
 #endif
 
 /* Experimental numeric kernels. These are C function calls, not wire
- * commands. All counts are in floats. Buffers belong to the caller and
- * must be 4-byte aligned. There is no allocation, I/O or process state.
+ * commands. Counts are in floats unless specified in bytes. All buffers
+ * belong to the caller and F32 buffers require 4-byte alignment.
+ * There is no allocation, I/O or process state.
  * Separate outputs cannot alias inputs or each other. Operations explicitly
  * accepting an in/out vector modify only that vector. After any error the
  * caller discards temporary outputs and does not publish the position. */
@@ -20,11 +21,23 @@ enum siant_qwen_status {
 enum { SIANT_QWEN_TILE_FLOATS = 16384, SIANT_QWEN_KEY = 128 };
 typedef struct { const float* data; uint32_t count; } siant_qwen_input;
 typedef struct { float* data; uint32_t count; } siant_qwen_output;
+typedef struct { const uint8_t* data; uint32_t bytes; } siant_qwen_codes;
 
 /* One row-major matrix tile of at most 64 KiB. Output and activation
  * lengths determine the row and column counts, respectively. */
 enum siant_qwen_status siant_qwen_project(siant_qwen_output y, siant_qwen_input matrix,
                                          siant_qwen_input x);
+/* One dynamic symmetric I8 scale per complete activation (zero -> 1).
+ * The integer formats use two's complement and exclude -128 / -8.
+ * Packed I4 stores the even column in the low nibble of each byte.
+ * Each matrix tile occupies at most 64 KiB, excluding row scales. */
+enum siant_qwen_status siant_qwen_quantize(uint8_t* codes, uint32_t bytes,
+                                          siant_qwen_output scale, siant_qwen_input x);
+enum siant_qwen_status siant_qwen_embedding(siant_qwen_output y, siant_qwen_codes row,
+                                           float scale);
+enum siant_qwen_status siant_qwen_qproject(siant_qwen_output y, siant_qwen_codes matrix,
+                                          siant_qwen_input scales, siant_qwen_codes x,
+                                          float x_scale, int bits);
 /* eps=1e-6. Set unit_offset=1 for ordinary Qwen RMSNorm weights. */
 enum siant_qwen_status siant_qwen_rms(siant_qwen_output x, siant_qwen_input gain,
                                      int unit_offset);

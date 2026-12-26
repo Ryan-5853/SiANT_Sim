@@ -63,6 +63,113 @@ Status siant_qwen_project(Output y, Input matrix, Input x) {
     return SIANT_QWEN_OK;
 }
 
+/* The byte buffers may be unaligned. Check them against previously
+ * validated F32 buffers before either kind of output is modified. */
+static Status disjoint(const uint8_t* data, uint32_t bytes, const Input* floats, unsigned n) {
+    const uintptr_t start = (uintptr_t)data;
+    unsigned i;
+    if (!start || !bytes || bytes > SIANT_QWEN_TILE_FLOATS * sizeof(float) ||
+        start > UINTPTR_MAX - bytes) return SIANT_QWEN_SHAPE;
+    for (i = 0; i < n; ++i) {
+        const uintptr_t other = (uintptr_t)floats[i].data;
+        if (start < other + (uintptr_t)floats[i].count * sizeof(float) && other < start + bytes)
+            return SIANT_QWEN_ALIAS;
+    }
+    return SIANT_QWEN_OK;
+}
+
+Status siant_qwen_quantize(uint8_t* codes, uint32_t bytes, Output scale, Input x) {
+    const Input list[] = {view(scale), x};
+    Status status = buffers(list, 2, 1);
+    float peak = 0, factor;
+    uint32_t i;
+    if (status) return status;
+    if (bytes != x.count || scale.count != 1) return SIANT_QWEN_SHAPE;
+    status = disjoint(codes, bytes, list, 2);
+    if (status) return status;
+    for (i = 0; i < bytes; ++i) {
+        const float a = fabsf(x.data[i]);
+        if (!isfinite(a)) return SIANT_QWEN_NUMERIC;
+        if (a > peak) peak = a;
+    }
+    factor = peak == 0 ? 1.0f : peak / 127.0f;
+    if (!(factor > 0)) return SIANT_QWEN_NUMERIC;
+    for (i = 0; i < bytes; ++i) {
+        /* Round the single-precision division to nearest, ties to even,
+         * independent of the rounding mode used by library conversion. */
+        const float a = fabsf(x.data[i] / factor);
+        int q = a >= 127 ? 127 : (int)a;
+        const float remainder = a - (float)q;
+        if (q < 127 && (remainder > 0.5f || (remainder == 0.5f && (q & 1)))) ++q;
+        codes[i] = (uint8_t)(x.data[i] < 0 ? -q : q);
+    }
+    scale.data[0] = factor;
+    return SIANT_QWEN_OK;
+}
+
+static int signed_byte(uint8_t b) {
+    return b >= 128 ? (int)b - 256 : b;
+}
+
+Status siant_qwen_embedding(Output y, siant_qwen_codes row, float scale) {
+    const Input output = view(y);
+    Status status = buffers(&output, 1, 1);
+    uint32_t i;
+    if (status) return status;
+    if (row.bytes != y.count) return SIANT_QWEN_SHAPE;
+    status = disjoint(row.data, row.bytes, &output, 1);
+    if (status) return status;
+    if (!(scale > 0) || !isfinite(scale)) return SIANT_QWEN_NUMERIC;
+    for (i = 0; i < y.count; ++i) {
+        if (row.data[i] == 128) return SIANT_QWEN_NUMERIC;
+        y.data[i] = (float)signed_byte(row.data[i]) * scale;
+        if (!isfinite(y.data[i])) return SIANT_QWEN_NUMERIC;
+    }
+    return SIANT_QWEN_OK;
+}
+
+Status siant_qwen_qproject(Output y, siant_qwen_codes matrix, Input scales,
+                           siant_qwen_codes x, float x_scale, int bits) {
+    const Input list[] = {view(y), scales};
+    Status status = buffers(list, 2, 1);
+    uint32_t i, j, stride;
+    if (status) return status;
+    if (y.count != scales.count || (bits != 4 && bits != 8) ||
+        !x.bytes || x.bytes > SIANT_QWEN_TILE_FLOATS || (bits == 4 && (x.bytes & 1)))
+        return SIANT_QWEN_SHAPE;
+    stride = bits == 4 ? x.bytes / 2 : x.bytes;
+    if (matrix.bytes != stride * y.count) return SIANT_QWEN_SHAPE;
+    status = disjoint(matrix.data, matrix.bytes, list, 1);
+    if (status) return status;
+    status = disjoint(x.data, x.bytes, list, 1);
+    if (status) return status;
+    if (!(x_scale > 0) || !isfinite(x_scale)) return SIANT_QWEN_NUMERIC;
+    for (j = 0; j < x.bytes; ++j)
+        if (x.data[j] == 128) return SIANT_QWEN_NUMERIC;
+    for (i = 0; i < y.count; ++i) {
+        /* At most 16384 terms, each bounded in absolute value by 127^2. */
+        const uint8_t* row = matrix.data + i * stride;
+        int32_t sum = 0;
+        if (!(scales.data[i] > 0) || !isfinite(scales.data[i])) return SIANT_QWEN_NUMERIC;
+        if (bits == 8) {
+            for (j = 0; j < stride; ++j) {
+                if (row[j] == 128) return SIANT_QWEN_NUMERIC;
+                sum += signed_byte(row[j]) * signed_byte(x.data[j]);
+            }
+        } else {
+            for (j = 0; j < stride; ++j) {
+                const int low = row[j] & 15, high = row[j] >> 4;
+                if (low == 8 || high == 8) return SIANT_QWEN_NUMERIC;
+                sum += (low > 7 ? low - 16 : low) * signed_byte(x.data[2 * j]);
+                sum += (high > 7 ? high - 16 : high) * signed_byte(x.data[2 * j + 1]);
+            }
+        }
+        y.data[i] = ((float)sum * scales.data[i]) * x_scale;
+        if (!isfinite(y.data[i])) return SIANT_QWEN_NUMERIC;
+    }
+    return SIANT_QWEN_OK;
+}
+
 Status siant_qwen_rms(Output x, Input gain, int unit_offset) {
     const Input list[] = {view(x), gain};
     const Status status = buffers(list, 2, 1);

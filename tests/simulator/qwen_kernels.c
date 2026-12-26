@@ -13,9 +13,65 @@ static siant_qwen_output out(float* x, uint32_t n) {
     const siant_qwen_output b = {x, n};
     return b;
 }
+static siant_qwen_codes codes(const uint8_t* x, uint32_t n) {
+    const siant_qwen_codes b = {x, n};
+    return b;
+}
+
+static int quantized(void) {
+    const float ties[] = {-127, -3.5f, -2.5f, -0.5f, 0.5f, 1.5f, 2.5f, 127};
+    const uint8_t expected[] = {129, 252, 254, 0, 0, 2, 2, 127};
+    float zero[8] = {0}, scales[] = {0.5f, 0.25f}, y[4], s = 0;
+    uint8_t q[8], w8[] = {255, 2, 253, 4, 249, 6, 251, 1};
+    uint8_t w4[] = {0x2f, 0x4d, 0x69, 0x1b}, a[] = {1, 2, 255, 3};
+    uint32_t j;
+    TEST(siant_qwen_quantize(q, 8, out(&s, 1), in(ties, 8)) == SIANT_QWEN_OK);
+    TEST(s == 1);
+    for (j = 0; j < 8; ++j) TEST(q[j] == expected[j]);
+    TEST(siant_qwen_quantize(q, 8, out(&s, 1), in(zero, 8)) == SIANT_QWEN_OK);
+    TEST(s == 1);
+    for (j = 0; j < 8; ++j) TEST(q[j] == 0);
+    TEST(siant_qwen_quantize(q, 7, out(&s, 1), in(zero, 8)) == SIANT_QWEN_SHAPE);
+    TEST(siant_qwen_quantize((uint8_t*)zero, 8, out(&s, 1), in(zero, 8)) == SIANT_QWEN_ALIAS);
+    TEST(siant_qwen_quantize(q, 8, out(zero, 1), in(zero, 8)) == SIANT_QWEN_ALIAS);
+    zero[0] = FLT_TRUE_MIN;
+    TEST(siant_qwen_quantize(q, 8, out(&s, 1), in(zero, 8)) == SIANT_QWEN_NUMERIC);
+    zero[0] = INFINITY;
+    TEST(siant_qwen_quantize(q, 8, out(&s, 1), in(zero, 8)) == SIANT_QWEN_NUMERIC);
+    TEST(siant_qwen_embedding(out(y, 4), codes(w8, 4), 2) == SIANT_QWEN_OK);
+    TEST(y[0] == -2 && y[1] == 4 && y[2] == -6 && y[3] == 8);
+    TEST(siant_qwen_embedding(out(y, 4), codes(w8, 4), 0) == SIANT_QWEN_NUMERIC);
+    TEST(siant_qwen_embedding(out(y, 4), codes(w8, 3), 1) == SIANT_QWEN_SHAPE);
+#define PROJECT(w, b, h) siant_qwen_qproject(out(y,2), codes(w,b), in(scales,2), codes(a,4), 2, h)
+    TEST(PROJECT(w8, 8, 8) == SIANT_QWEN_OK);
+    TEST(y[0] == 18 && y[1] == 6.5f);
+    TEST(PROJECT(w4, 4, 4) == SIANT_QWEN_OK);
+    TEST(y[0] == 18 && y[1] == 6.5f);
+    TEST(PROJECT(w8, 8, 4) == SIANT_QWEN_SHAPE);
+    TEST(PROJECT(w8, 8, 6) == SIANT_QWEN_SHAPE);
+    TEST(PROJECT((uint8_t*)y, 8, 8) == SIANT_QWEN_ALIAS);
+    w8[0] = 128;
+    TEST(PROJECT(w8, 8, 8) == SIANT_QWEN_NUMERIC);
+    TEST(siant_qwen_embedding(out(y, 4), codes(w8, 4), 2) == SIANT_QWEN_NUMERIC);
+    w4[3] = 0x8f;
+    TEST(PROJECT(w4, 4, 4) == SIANT_QWEN_NUMERIC);
+    w4[3] = 0x18;
+    TEST(PROJECT(w4, 4, 4) == SIANT_QWEN_NUMERIC);
+    w4[3] = 0x1b;
+    a[3] = 128;
+    TEST(PROJECT(w4, 4, 4) == SIANT_QWEN_NUMERIC);
+    a[3] = 3;
+    scales[1] = NAN;
+    TEST(PROJECT(w4, 4, 4) == SIANT_QWEN_NUMERIC);
+    scales[1] = FLT_MAX;
+    TEST(PROJECT(w4, 4, 4) == SIANT_QWEN_NUMERIC);
+#undef PROJECT
+    return 0;
+}
 
 int main(void) {
     float x[256] = {2, -1, 3}, y[256] = {0};
+    TEST(quantized() == 0);
     const float matrix[6] = {1, 2, 3, -1, 0, 4};
     TEST(siant_qwen_project(out(y, 2), in(matrix, 6), in(x, 3)) == SIANT_QWEN_OK);
     TEST(y[0] == 9 && y[1] == 10);
