@@ -127,6 +127,16 @@ target_compile_options(siant-fw-bench PRIVATE -Wall -Wextra -Werror -ffp-contrac
 add_test(NAME firmware.bench COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bench/report.py"
          "$<TARGET_FILE:siant-fw-bench>" --summary)
 set_tests_properties(firmware.bench PROPERTIES LABELS "firmware;offline;fw-compute;fw-bench" TIMEOUT 90)
+set(port_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../firmware/port")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/console")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/console/config.h" "/* Board API only, no peripheral defaults */\n")
+add_executable(siant-fw-console-test port/test_console.c "${port_dir}/console.c")
+target_link_libraries(siant-fw-console-test PRIVATE siant_fw_compute)
+target_include_directories(siant-fw-console-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${port_dir}"
+                           "${port_dir}/../h723" "${CMAKE_CURRENT_BINARY_DIR}/console")
+target_compile_options(siant-fw-console-test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME firmware.compute_console COMMAND siant-fw-console-test)
+set_tests_properties(firmware.compute_console PROPERTIES LABELS "firmware;offline;fw-compute;fw-runtime" TIMEOUT 15)
 set(SIANT_FW_OSPI_CAPTURE "" CACHE PATH "Optional isolated H723 CPU replay export directory")
 if(SIANT_FW_OSPI_CAPTURE AND (NOT SIANT_FW_ST_ROOT OR NOT SIANT_FW_UNICORN_WHEEL))
   message(FATAL_ERROR "SIANT_FW_OSPI_CAPTURE requires SIANT_FW_ST_ROOT and SIANT_FW_UNICORN_WHEEL")
