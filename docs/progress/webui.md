@@ -251,6 +251,12 @@ SIANT_WEBUI_MODEL="$MODEL_RUN" npm test --prefix apps/manager
 
 Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 项测试和 7 项相关 CTest 通过。`SIANT_WEBUI_DESIGN="$DESIGN" node --test --test-name-pattern=design tests/webui/browser.test.mjs tests/webui/design.test.mjs` 可重跑。证据为 `tests/webui/test-results/simulation-design.png`、`simulation-design-mobile.png` 和 `simulation-design-precision-mobile.png`。
 
+## P7 · 批次保留与归一化权重
+
+模型页显示 `ledger=digest` 或 `full`、计划日志字节数、全程及单位置批次编号和 SHA-256，以及归一化权重的流送、驻留或分布策略与读写成本。管理服务检查模式、声明的可回放标记、文件名、逐位置连续范围与总字节数。不会打开 `batches.jsonl`，也不声称已经重算原始批次摘要。若方案索引和运行摘要都声明此项，两者必须一致。
+
+计划批次不计启动探测。失败或取消后保留的计划行可能尚未提交，页面另列已提交批次。Linux 已核对同一运行的两种保留模式，合计均为 39,853,750 B，声明摘要相同。91 项网页测试与 7 项相关 CTest 通过。可用 `SIANT_WEBUI_LEDGER="$DIGEST" SIANT_WEBUI_LEDGER_FULL="$FULL" node --test --test-name-pattern=ledger tests/webui/reference.test.mjs tests/webui/browser.test.mjs` 重跑，手机截图为 `tests/webui/test-results/simulation-ledger-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

@@ -48,3 +48,19 @@ export function decoderFixture(t, mode = 'full') {
     validation_summary_sha256: hash('validation-summary.json') });
   return { ...base, reference, attach };
 }
+
+export function ledgerFixture(t, ledger = 'digest') {
+  const f = decoderFixture(t);
+  Object.assign(f.manifest.experiment, { ledger, norm_policy: 'resident' });
+  Object.assign(f.summary, {
+    ledger, frame_replayable: ledger === 'full', batches_file: ledger === 'full' ? 'batches.jsonl' : null,
+    batches_bytes: 4000000, batches_sha256: 'a'.repeat(64), norm_policy: 'resident',
+    norm_read_bytes: 140544, norm_reserved_bytes_per_node: 36864, norm_reused_bytes: 421632,
+  });
+  for (const [i, p] of f.summary.positions.entries()) Object.assign(p, {
+    batch_count: 30000, first_batch: i * 30000 + 1, last_batch: (i + 1) * 30000,
+    batches_bytes: 1000000, batches_sha256: String(i).repeat(64),
+  });
+  f.write();
+  return f;
+}

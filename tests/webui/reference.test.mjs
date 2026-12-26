@@ -2,7 +2,34 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, symlinkSync } from 'node:fs';
 import { openSimulation } from '../../apps/manager/simulation.mjs';
-import { decoderFixture } from './reference-fixture.mjs';
+import { decoderFixture, ledgerFixture } from './reference-fixture.mjs';
+
+test('batch ledger retention, position ranges and normalization traffic are explicit without reading frame files', t => {
+  for (const ledger of ['full', 'digest']) {
+    const f = ledgerFixture(t, ledger);
+    symlinkSync('manifest.json', f.directory + '/batches.jsonl');
+    const actual = ledger === 'full' ? process.env.SIANT_WEBUI_LEDGER_FULL : process.env.SIANT_WEBUI_LEDGER;
+    for (const path of [f.directory, actual].filter(Boolean)) {
+      const { index, extras } = openSimulation(path);
+      assert.equal(index.frame_replayable, ledger === 'full');
+      assert.equal(index.ledger, ledger);
+      assert.equal(index.norm_policy, 'resident');
+      assert.equal(index.batches_file, undefined);
+      const steps = index.positions.map(p => extras.get('validation/' + p.position));
+      assert.equal(steps.reduce((n, p) => n + p.batches_bytes, 0), index.batches_bytes);
+      assert.equal(steps.at(-1).last_batch, index.batch_count);
+    }
+  }
+  for (const edit of [
+    s => s.frame_replayable = true, s => s.batches_file = '/private', s => s.batches_sha256 = 'bad',
+    s => s.batch_count--, s => s.batches_bytes++, s => s.positions[2].first_batch++,
+    s => s.positions[0].batches_sha256 = 'bad', s => s.positions[3].last_batch--,
+  ]) {
+    const f = ledgerFixture(t);
+    edit(f.summary);
+    assert.throws(() => openSimulation(f.write()), /ledger/);
+  }
+});
 
 test('decoder summaries display batch provenance independently of numerical validation', t => {
   const f = decoderFixture(t);

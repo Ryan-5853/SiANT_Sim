@@ -10,7 +10,7 @@ import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
-import { decoderFixture } from './reference-fixture.mjs';
+import { decoderFixture, ledgerFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
@@ -131,6 +131,18 @@ test('design explorer switches verified runs, metrics and position details witho
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
+test('digest-only ledger keeps long SHA values bounded and marks raw frames unavailable', async t => {
+  const source = process.env.SIANT_WEBUI_LEDGER;
+  const { page } = await open(t, 390, 844, source || ledgerFixture(t).directory, '/#/simulation');
+  await page.locator('.batch-ledger summary').click();
+  await page.locator('.position-ledger summary').click();
+  assert.match(await page.locator('.batch-ledger').innerText(), /未保留可回放/);
+  assert.match(await page.locator('.position-ledger').innerText(), /SHA-256 [a-f0-9]{64}/);
+  await page.locator('.batch-ledger').evaluate(el => el.scrollIntoView());
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  if (source) await capture(page, 'simulation-ledger-mobile');
+});
+
 test('two-window decoder shows asynchronous scheduling and separate control frames', async t => {
   const real = process.env.SIANT_WEBUI_PIPELINE;
   const f = decoderFixture(t);
@@ -151,7 +163,7 @@ test('two-window decoder shows asynchronous scheduling and separate control fram
 test('decoder execution without a reference exposes layer batches without a verdict', async t => {
   const real = process.env.SIANT_WEBUI_DECODER;
   const { page } = await open(t, 1440, 960, real || decoderFixture(t).directory, '/#/simulation');
-  await page.locator('.reference-batches summary').click();
+  await page.locator('.reference-batches:not(.position-ledger) summary').click();
   assert.equal(await page.locator('.reference-grid .model-stat').count(), 30);
   assert.match(await page.locator('.run-stats').innerText(), /未独立验证/);
   assert.doesNotMatch(await page.locator('#simulation-view').innerText(), /校验通过|最大绝对误差/);
@@ -178,7 +190,7 @@ test('decoder independent verification uses field aggregates, not per-layer prec
     await traffic.click();
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('.reference-batches summary').click();
+  await page.locator('.reference-batches:not(.position-ledger) summary').click();
   await page.locator('#sim-steps').evaluate(el => el.scrollIntoView());
   assert.equal(await page.locator('.reference-grid .model-stat').count(), 30);
   if (real) await capture(page, 'simulation-reference-mobile');

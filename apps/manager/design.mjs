@@ -66,6 +66,7 @@ function loadRow(dir, summary, data, item, runs, extras) {
   const maxAxi = Math.max(...r.nodes.map(n => n.peak_axi_bytes));
   const maxDtcm = Math.max(...r.nodes.map(n => n.peak_dtcm_bytes));
   check(maxAxi <= params.axi_bytes && maxDtcm <= params.dtcm_bytes, 'design.memory');
+  if (r.batches_sha256 != null) check(r.batches_sha256 === item.ledger_sha256, 'design.ledger');
   r.design_key = item.key;
   r.ledger_sha256 = item.ledger_sha256; // Declared digest. No access to the optional, large batch log.
   runs.set(item.key, r);

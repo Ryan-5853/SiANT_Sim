@@ -125,6 +125,37 @@ function validation(v, r, report, model, extras) {
   return { positions, validation: review };
 }
 
+function batchAccounting(experiment, result, report, extras) {
+  if (result.norm_policy != null) {
+    check(['stream', 'resident', 'distributed'].includes(result.norm_policy) &&
+      result.norm_policy === experiment.norm_policy, 'norm_policy');
+    Object.assign(report, { norm_policy: result.norm_policy },
+      fields(result, ['norm_read_bytes', 'norm_reserved_bytes_per_node', 'norm_reused_bytes']));
+  }
+  if (experiment.ledger == null && result.ledger == null) return;
+  const full = result.ledger === 'full';
+  const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  check((full || result.ledger === 'digest') && result.ledger === experiment.ledger &&
+    result.frame_replayable === full && result.batches_file === (full ? 'batches.jsonl' : null) &&
+    nonnegative(result.batches_bytes) && digest(result.batches_sha256), 'ledger');
+  let count = 0;
+  let size = 0;
+  for (const p of result.positions) {
+    check(positive(p.batch_count) && positive(p.batches_bytes) && digest(p.batches_sha256) &&
+      p.first_batch === count + 1 && p.last_batch === count + p.batch_count, 'ledger.position');
+    count += p.batch_count;
+    size += p.batches_bytes;
+    const detail = extras.get(`validation/${p.position}`);
+    Object.assign(detail, fields(p, ['first_batch', 'last_batch', 'batch_count', 'batches_bytes']),
+      { batches_sha256: p.batches_sha256 });
+  }
+  // Startup exchanges are outside the workload ledger. A cancelled position
+  // retains its planned rows even when some were not submitted.
+  check(count === report.batch_count && size === result.batches_bytes, 'ledger.total');
+  Object.assign(report, { ledger: result.ledger, frame_replayable: full,
+    batches_bytes: size, batches_sha256: result.batches_sha256 });
+}
+
 export function readModel(dir, manifest, extras, summary, digests, limit = 2 * 1024 * 1024) {
   const r = readJSON(dir, 'summary.json', Math.min(limit, 512 * 1024), digests);
   const v = readJSON(dir, 'validation-summary.json', limit, digests);
@@ -144,7 +175,10 @@ export function readModel(dir, manifest, extras, summary, digests, limit = 2 * 1
     check(v.executed_numeric === report.executed_numeric, 'decoder.validation');
   }
   Object.assign(report, validation(v, r, report, model, extras));
-  if (!internal) verifyReference(dir, manifest, digests, report, extras, limit);
+  if (!internal) {
+    verifyReference(dir, manifest, digests, report, extras, limit);
+    batchAccounting(manifest.experiment, r, report, extras);
+  }
   // Tiny can provide a bounded trace. Never open a model plan, result or raw
   // validation file. No fallback to endpoint batches from unknown summaries.
   if (internal && manifest.experiment.trace && manifest.experiment.repetitions === 1) {

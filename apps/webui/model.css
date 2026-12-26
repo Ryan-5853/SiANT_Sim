@@ -38,6 +38,9 @@
 .model-layers :is(th,td) { padding: 5px 0; border-bottom: 1px solid var(--line); }
 .model-layers :is(th,td):first-child { text-align: left; }
 
+.batch-ledger p, .position-ledger p { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+.batch-ledger p { padding: 0 var(--gutter) 6px; }
+.batch-ledger p:last-child { padding-bottom: 13px; }
 .model-id { margin: -3px var(--gutter) 11px; }
 .model-id summary, .reference-batches summary { font-size: 13px; color: #1857ad; cursor: pointer; }
 .model-id p { font-size: 12px; color: var(--dim); line-height: 1.65; }

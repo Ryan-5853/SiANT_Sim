@@ -99,6 +99,25 @@ function inference(r) {
     }
     panel.append(more);
   }
+  if (r.norm_policy) {
+    const labels = { resident: '节点驻留', distributed: '分布驻留', stream: '流式读取' };
+    const details = el('details', 'model-output');
+    const stats = el('div');
+    stats.append(stat('实际读取', bytes(r.norm_read_bytes)), stat('复用字节', bytes(r.norm_reused_bytes)),
+      stat('每节点预留', bytes(r.norm_reserved_bytes_per_node)));
+    details.append(el('summary', '', '归一化权重 · ' + labels[r.norm_policy]), stats);
+    panel.append(details);
+  }
+  if (r.ledger) {
+    const record = el('details', 'model-output batch-ledger');
+    const state = r.frame_replayable ? '完整记录' : '仅摘要';
+    record.append(el('summary', '', `批次记录 · ${state} · ${bytes(r.batches_bytes)}`),
+      el('p', '', r.frame_replayable ? '仿真器标记可回放，网页未核验原始记录是否仍保留。' :
+        '只保存计划批次的摘要，未保留可回放的原始帧。'),
+      el('p', '', '按计划批次计算，不含启动探测。网页未读取日志正文。'),
+      el('p', 'mono', 'SHA-256 ' + r.batches_sha256));
+    panel.append(record);
+  }
   const sample = r.host_sample_ns === 0 ? '采样成本设为 0' : '采样成本 ' + ms(r.host_sample_ns);
   panel.append(el('p', 'run-note',
     `从已加载的模型开始计时，含共享 DDR 和模拟 Host 读取，${sample}，不含分词。` +
@@ -132,7 +151,14 @@ function referenceDetails(step) {
     const errors = el('div', 'reference-errors');
     for (const [key, value] of Object.entries(ref.max_abs_by_field)) errors.append(stat(key, sci(value)));
     area.append(el('p', 'position-error', '各字段最大绝对误差'), errors);
-  } else area.append(el('p', 'position-skip', '此位置无独立参考记录，以下仅列出每层结果的生产批次。'));
+  } else area.append(el('p', 'position-skip', step.layers.length ?
+    '此位置无独立参考记录，以下仅列出每层结果的生产批次。' : '此位置未提供逐层校验。'));
+  if (step.batches_sha256) {
+    const record = el('details', 'reference-batches position-ledger');
+    record.append(el('summary', '', `计划批次 ${num(step.first_batch)}–${num(step.last_batch)} · ${bytes(step.batches_bytes)}`),
+      el('p', 'mono', 'SHA-256 ' + step.batches_sha256));
+    area.append(record);
+  }
   if (step.layers.length) {
     const production = el('details', 'reference-batches');
     production.append(el('summary', '', `逐层生产批次 · ${step.layers.length} 层`));
@@ -184,7 +210,7 @@ function positions(api, run, path) {
     const timing = el('p', 'position-range', `${num(p.start_ns)} – ${num(p.end_ns)} ns · Host 读取 ${host}`);
     const layers = el('div', 'layer-area');
     detail.replaceChildren(title, timing, layers);
-    if (!run.numeric_checked && !run.executed_numeric) {
+    if (!run.numeric_checked && !run.executed_numeric && !run.ledger) {
       layers.append(el('p', 'position-skip', run.mode === 'timing' ? '仅记录时序，未执行逐层校验。' : '本次运行未提供逐层校验。'));
       return;
     }
@@ -194,7 +220,7 @@ function positions(api, run, path) {
       if (id !== revision || !detail.isConnected) return;
       if (step.id !== run.id || step.repetition !== run.repetition ||
           !Object.entries(p).every(([key, value]) => value === step[key])) throw new Error();
-      if (run.executed_numeric) {
+      if (run.executed_numeric || run.ledger) {
         layers.replaceChildren(referenceDetails(step));
         return;
       }
