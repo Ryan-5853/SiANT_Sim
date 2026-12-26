@@ -28,7 +28,7 @@
     "apb_div": 2,
     "vos": "VOS0",
     "boost": false,
-    "flash_latency": 4,
+    "flash_latency": 3,
     "uart_source": "PLL2_Q"
   },
   "debug": {

@@ -1,0 +1,54 @@
+ENTRY(Reset_Handler)
+MEMORY
+{
+    FLASH   (rx)  : ORIGIN = @FLASH_BASE@, LENGTH = @FLASH_SIZE@
+    ITCM    (rwx) : ORIGIN = 0x00000000, LENGTH = @ITCM_SIZE@
+    AXI     (rw)  : ORIGIN = 0x24000000, LENGTH = @AXI_SIZE@
+    VALID   (rw)  : ORIGIN = 0x24000000 + @AXI_SIZE@, LENGTH = @AXI_RESERVED@
+    DTCM    (rw)  : ORIGIN = 0x20000000, LENGTH = @DTCM_SIZE@
+    SYSTEM  (rw)  : ORIGIN = 0x20000000 + @DTCM_SIZE@, LENGTH = @DTCM_RESERVED@ - @STACK_SIZE@
+    STACK   (rw)  : ORIGIN = 0x20020000 - @STACK_SIZE@, LENGTH = @STACK_SIZE@
+    RX      (rw)  : ORIGIN = @RX_ADDRESS@, LENGTH = @RX_BYTES@
+    TX      (rw)  : ORIGIN = @TX_ADDRESS@, LENGTH = @TX_BYTES@
+}
+
+SECTIONS
+{
+    .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
+    .text : { *(.text*) *(.rodata*) . = ALIGN(8); } > FLASH
+    .identity : { KEEP(*(.identity)) . = ALIGN(8); } > FLASH
+    .itcm : {
+        _itcm = .;
+        *(.itcm*)
+        . = ALIGN(8);
+        _eitcm = .;
+    } > ITCM AT > FLASH
+    _sitcm = LOADADDR(.itcm);
+
+    .data : {
+        _data = .;
+        *(.data*)
+        . = ALIGN(8);
+        _edata = .;
+    } > SYSTEM AT > FLASH
+    _sdata = LOADADDR(.data);
+
+    .diagnostic (NOLOAD) : { KEEP(*(.diagnostic)) } > SYSTEM
+    .bss (NOLOAD) : { *(.bss*) *(COMMON) . = ALIGN(8); } > SYSTEM
+    .stack (NOLOAD) : { _stack_bottom = .; . += LENGTH(STACK); _estack = .; } > STACK
+    .axi_pool (NOLOAD) : { KEEP(*(.axi_pool)) } > AXI
+    .dtcm_pool (NOLOAD) : { KEEP(*(.dtcm_pool)) } > DTCM
+    .valid (NOLOAD) : { KEEP(*(.valid)) } > VALID
+    .dma_rx (NOLOAD) : { KEEP(*(.dma_rx)) } > RX
+    .dma_tx (NOLOAD) : { KEEP(*(.dma_tx)) } > TX
+    _axi_end = ORIGIN(VALID) + LENGTH(VALID);
+    /DISCARD/ : { *(.comment*) *(.note*) *(.ARM.exidx*) *(.ARM.extab*) }
+}
+
+ASSERT(SIZEOF(.isr_vector) == (16 + 163) * 4, "H723 vector size mismatch")
+ASSERT(SIZEOF(.axi_pool) == LENGTH(AXI), "AXI tensor pool mismatch")
+ASSERT(SIZEOF(.dtcm_pool) == LENGTH(DTCM), "DTCM tensor pool mismatch")
+ASSERT(SIZEOF(.dma_rx) == LENGTH(RX), "RX allocation mismatch")
+ASSERT(SIZEOF(.dma_tx) == LENGTH(TX), "TX allocation mismatch")
+ASSERT(SIZEOF(.valid) <= LENGTH(VALID), "validity bitmap overflow")
+ASSERT(_estack == 0x20020000, "unexpected reset stack")

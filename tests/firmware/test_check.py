@@ -60,6 +60,7 @@ class Check(unittest.TestCase):
         self.assertEqual((r["pins"]["PD8"], r["pins"]["PD9"]), ("command.tx", "command.rx"))
         self.assertEqual((r["clock"]["cpu_hz"], r["clock"]["ahb_hz"], r["clock"]["apb_hz"]),
                          (520000000, 260000000, 130000000))
+        self.assertEqual((r["clock"]["flash_latency"], r["clock"]["flash_wrhighfreq"]), (3, 3))
         self.assertEqual((r["uart"]["kernel_hz"], r["uart"]["brr"], r["uart"]["actual_baud"]),
                          (120000000, 40, 3000000))
         self.assertEqual([r["dma"][k]["request_id"] for k in ("rx", "tx")], [45, 46])

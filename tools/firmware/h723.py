@@ -12,7 +12,7 @@ def clocks(clock):
     path = "board.clock"
     fields(clock, path, "source hse_hz bypass pll1 pll2 ahb_div apb_div vos boost flash_latency uart_source")
     fixed(clock, path, source="HSE", hse_hz=25000000, bypass=False, vos="VOS0",
-          boost=False, flash_latency=4, ahb_div=2, apb_div=2)
+          boost=False, flash_latency=3, ahb_div=2, apb_div=2)
     fixed(fields(clock["pll1"], path + ".pll1", "m n p"), path + ".pll1", m=5, n=104, p=1)
     fixed(fields(clock["pll2"], path + ".pll2", "m n q"), path + ".pll2", m=5, n=96, q=4)
     source = choose(clock["uart_source"], path + ".uart_source", "PLL2_Q", "PCLK1")
@@ -25,7 +25,7 @@ def clocks(clock):
     uart = apb if source == "PCLK1" else vco2 // pll2["q"]
     return dict(clock, pll1_in_hz=ref1, pll2_in_hz=ref2, pll1_vco_hz=vco1, pll2_vco_hz=vco2,
                 cpu_hz=cpu, axi_hz=ahb, ahb_hz=ahb, apb_hz=apb, uart_hz=uart,
-                provenance="synthetic-nominal")
+                flash_wrhighfreq=3, provenance="synthetic-nominal")
 
 
 def serial(command, clock):
@@ -209,6 +209,7 @@ def check(target_path):
                         profile=fw["profile"], ops=OPS, max_batch=16, pools=memory["pools"],
                         status="planned", deployable=False, hardware_verified=False, synthetic=True,
                         driver="h723ze-registers-v1", data_port=False, mdma_channels=0,
+                        references=["DS13313 Rev 5", "RM0468 Rev 3", "CMSIS Device H7 1.10.8", "HAL H7 1.11.7"],
                         unsupported=["HAL", "CubeMX", "deployment", "fabric", "events", "inference"],
                         simulation_inputs_missing=["cost", "fabric", "data", "control", "ddr", "scheduler", "host"])
     hardware = dict(schema_version="0.1", isa_version=fw["isa"], id=board["board_id"], node_count=1,

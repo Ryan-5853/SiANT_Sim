@@ -1,0 +1,218 @@
+"""Independent standard-library verifier for generated GNU Arm H723 command images."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import sys
+
+
+class ImageError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise ImageError(message)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read_hex(path, base, limit, entry):
+    """Parse and checksum Intel HEX. A second byte at the same address is ambiguous."""
+    data = {}
+    high = 0
+    eof = False
+    for number, line in enumerate(path.read_text(encoding="ascii").splitlines(), 1):
+        where = f"HEX line {number}"
+        require(not eof and line.startswith(":"), where)
+        record = bytes.fromhex(line[1:])
+        require(len(record) >= 5 and record[0] + 5 == len(record) and sum(record) % 256 == 0, where)
+        size, address, kind = struct.unpack_from(">BHB", record)
+        payload = record[4:-1]
+        if kind == 0:
+            start = high + address
+            require(base <= start and start + size <= limit and address + size <= 65536, where)
+            for i, byte in enumerate(payload):
+                require(start + i not in data, where)
+                data[start + i] = byte
+        elif kind == 1:
+            require(not size and not address, where)
+            eof = True
+        elif kind in (2, 4):
+            require(size == 2 and not address, where)
+            high = int.from_bytes(payload, "big") << (4 if kind == 2 else 16)
+        elif kind == 5:
+            require(size == 4 and not address and int.from_bytes(payload, "big") == entry, where)
+        else:
+            raise ImageError(f"{where}: unsupported record type {kind}")
+    require(eof, "missing HEX EOF")
+    return data
+
+
+def unpack_elf(data):
+    header = struct.unpack_from("<16sHHIIIIIHHHHHH", data)
+    ident, kind, cpu, version, entry, phoff, shoff, flags, hsize, psize, pn, ssize, sn, names = header
+    require(ident[:7] == b"\x7fELF\x01\x01\x01" and (kind, cpu, version) == (2, 40, 1),
+            "expected ELF32 little-endian ARM executable")
+    require(flags & 0x400 and (hsize, psize, ssize) == (52, 32, 40), "expected hard-float EABI")
+    require(pn > 0 and 0 < names < sn, "incomplete ELF table")
+    sections = [struct.unpack_from("<10I", data, shoff + i * ssize) for i in range(sn)]
+    programs = [struct.unpack_from("<8I", data, phoff + i * psize) for i in range(pn)]
+
+    def string(table, index):
+        require(table < sn and index < sections[table][5], "bad string-table index")
+        pos = sections[table][4] + index
+        end = data.find(b"\x00", pos, sections[table][4] + sections[table][5])
+        require(end >= pos, "unterminated name")
+        return data[pos:end].decode("ascii")
+
+    allocated, symbols = {}, {}
+    for name_idx, typ, attrs, addr, pos, length, link, _, _, entsize in sections:
+        if attrs & 2 and length:
+            name = string(names, name_idx)
+            require(name not in allocated, "duplicate section " + name)
+            require(typ == 8 or pos + length <= len(data), "truncated " + name)
+            allocated[name] = dict(base=addr, bytes=length, noload=typ == 8, offset=pos)
+        if typ == 2:
+            require(entsize == 16 and length % 16 == 0 and pos + length <= len(data), "bad symtab")
+            for i in range(pos, pos + length, entsize):
+                idx, value, _, info, _, sh = struct.unpack_from("<IIIBBH", data, i)
+                if sh and (info >> 4):
+                    symbols[string(link, idx)] = value
+    return entry, programs, allocated, symbols
+
+
+def inspect_image(project, folder):
+    try:
+        return _inspect(project, folder)
+    except ImageError:
+        raise
+    except (IndexError, KeyError, ValueError, TypeError, OSError, struct.error) as exc:
+        raise ImageError(str(exc)) from exc
+
+
+def _inspect(project, folder):
+    manifest = json.loads((project / "manifest.json").read_text(encoding="utf-8"))
+    for name, expected in manifest["source_sha256"].items():
+        require(Path(name).name == name and digest(project / name) == expected, f"source changed: {name}")
+    resources = json.loads((project / "resources.json").read_text(encoding="utf-8"))
+    capabilities = json.loads((project / "capabilities.json").read_text(encoding="utf-8"))
+    flash, mem, dma = (resources[k] for k in ("flash", "memory", "dma"))
+    base, limit = flash["origin"], flash["origin"] + flash["bytes"]
+    require(base == 0x08000000 and base < limit <= base + 524288, "invalid application Flash")
+    paths = {e: folder / ("siant-command." + e) for e in ("elf", "hex", "bin", "map")}
+    elf = paths["elf"].read_bytes()
+    entry, programs, sections, sym = unpack_elf(elf)
+    linkmap = paths["map"].read_text(encoding="utf-8")
+    pools = mem["pools"]
+    stack = 0x20020000 - mem["stack_bytes"]
+    axi_end = 0x24000000 + pools["axi"]["region_bytes"]
+    axi_free = 0x24000000 + pools["axi"]["bytes"]
+    dtcm_free = 0x20000000 + pools["dtcm"]["bytes"]
+    regions = {".isr_vector": (base, limit), ".text": (base, limit), ".identity": (base, limit),
+               ".itcm": (0, mem["itcm_bytes"]), ".data": (dtcm_free, stack),
+               ".diagnostic": (dtcm_free, stack), ".bss": (dtcm_free, stack),
+               ".valid": (axi_free, axi_end)}
+    exact = {".stack": (stack, mem["stack_bytes"]),
+             ".axi_pool": (0x24000000, pools["axi"]["bytes"]),
+             ".dtcm_pool": (0x20000000, pools["dtcm"]["bytes"]),
+             ".dma_rx": (dma["rx"]["address"], dma["rx"]["bytes"]),
+             ".dma_tx": (dma["tx"]["address"], dma["tx"]["bytes"])}
+    require(set(sections) == set(regions) | set(exact), "unexpected/missing allocated sections")
+    previous = 0
+    for name, section in sorted(sections.items(), key=lambda item: item[1]["base"]):
+        start, size = section["base"], section["bytes"]
+        require(start >= previous, f"overlap at {name}")
+        previous = start + size
+        if name in exact:
+            require((start, size) == exact[name], f"allocation mismatch: {name}")
+        else:
+            lo, hi = regions[name]
+            require(lo <= start and start + size <= hi, f"outside region: {name}")
+        require(section["noload"] == (name not in (".isr_vector", ".text", ".identity", ".itcm", ".data")),
+                "load type mismatch: " + name)
+        match = re.search(r"^" + re.escape(name) + r"\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)", linkmap, re.M)
+        require(match and tuple(int(n, 16) for n in match.groups()) == (start, size),
+                "MAP section mismatch: " + name)
+    require(sections[".valid"]["bytes"] >= sum(p["bytes"] // 8 for p in pools.values()), "short validity map")
+    require(sections[".diagnostic"]["base"] == sym["siant_diagnostic"], "diagnostic address")
+    require(sym["_estack"] == 0x20020000 and sym["_stack_bottom"] == stack, "stack symbols")
+    require(sym["_axi_end"] == axi_end, "AXI physical boundary")
+    require("fw_request" in sym and "fw_crc32" in sym and "fw_stream_take" in sym, "missing command runtime")
+    require(capabilities["build_id"] == manifest["build_id"], "configuration identity mismatch")
+    require(capabilities["pools"] == pools, "pool manifest mismatch")
+
+    # Validate VMA and LMA independently. The linker can pack ITCM and .data into Flash.
+    image = {}
+    intervals = []
+    covered = set()
+    for typ, pos, vma, lma, filesz, memsz, _, _ in programs:
+        if typ != 1:
+            continue
+        require(filesz <= memsz and pos + filesz <= len(elf), "invalid PT_LOAD")
+        members = []
+        for name, section in sections.items():
+            start, size = section["base"], section["bytes"]
+            if vma <= start and start + size <= vma + memsz:
+                require(name not in covered, "multiple PT_LOAD mappings")
+                covered.add(name)
+                members.append(name)
+                if not section["noload"]:
+                    require(section["offset"] == pos + start - vma and start - vma + size <= filesz,
+                            "section outside segment: " + name)
+                    if name in (".itcm", ".data"):
+                        load_sym = "_sitcm" if name == ".itcm" else "_sdata"
+                        require(sym[load_sym] == lma + start - vma, "invalid startup copy " + name)
+                    else:
+                        require(vma == lma, "Flash VMA mismatch")
+        require(members and min(sections[n]["base"] for n in members) == vma and
+                max(sections[n]["base"] + sections[n]["bytes"] for n in members) == vma + memsz,
+                "segment has unaccounted space")
+        if filesz:
+            require(base <= lma and lma + filesz <= limit, "ELF load outside application")
+            intervals.append(dict(base=lma, bytes=filesz, runtime=vma))
+            for i, byte in enumerate(elf[pos:pos + filesz]):
+                require(lma + i not in image, "overlap in Flash")
+                image[lma + i] = byte
+    require(covered == sections.keys(), "unmapped section")
+    require(image and min(image) == base, "wrong image base")
+    high = max(image) + 1
+    flat = bytes(image.get(i, 0) for i in range(base, high))
+    require(paths["bin"].read_bytes() == flat, "BIN differs from ELF")
+    require(read_hex(paths["hex"], base, limit, entry) == image, "HEX differs from ELF")
+
+    def content(name):
+        section = sections[name]
+        pos = section["offset"]
+        return elf[pos:pos + section["bytes"]]
+
+    require(content(".identity").rstrip(b"\x00") == manifest["build_id"].encode("ascii"), "build ID")
+    require(sections[".isr_vector"]["base"] == base, "vector base")
+    vectors = struct.unpack("<179I", content(".isr_vector"))
+    require(vectors[0] == sym["_estack"] and entry == vectors[1] and entry & 1 and
+            base <= (entry & ~1) < high, "invalid reset vector")
+    handlers = {1: "Reset_Handler", 15: "SysTick_Handler", 55: "USART3_IRQHandler"}
+    for desc in dma.values():
+        handlers[16 + desc["irq_number"]] = f"DMA1_Stream{desc['stream']}_IRQHandler"
+    for i in range(1, len(vectors)):
+        expected = 0 if i in (7, 8, 9, 10, 13) else sym[handlers.get(i, "Default_Handler")] | 1
+        require(vectors[i] == expected, f"vector {i} differs from resources")
+    sectors = list(range((high - base + flash["sector_bytes"] - 1) // flash["sector_bytes"]))
+    require(not set(sectors).intersection(flash["reserved_sectors"]), "reserved sector overlap")
+    return dict(schema_version=1, build_id=manifest["build_id"], verified=True, deployable=False,
+                hardware_verified=False, bin_base=base, entry=entry, initial_stack=vectors[0],
+                flash_used=high - base, flash_free=limit - high, affected_sectors=sectors,
+                diagnostic_address=sym["siant_diagnostic"], loads=intervals, sections=sections,
+                sha256={p.name: digest(p) for p in paths.values()})
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: python3 verify.py <build directory>")
+    try:
+        print(json.dumps(inspect_image(Path(__file__).resolve().parent, Path(sys.argv[1])), indent=2))
+    except ImageError as exc:
+        sys.exit(f"image check failed: {exc}")
