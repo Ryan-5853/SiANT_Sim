@@ -67,6 +67,35 @@ test('calibration compares train and holdout in separate units and cannot select
   assert.equal(service.router.adapter.history.length, 0);
 });
 
+test('REPORT reachability stays separate from execution state on desktop and mobile, then recovers', async t => {
+  const { page, service: { cluster, router } } = await open(t, 1440, 960, undefined, '', { tickMs: 0 });
+  const state = structuredClone(cluster.get('sim-c').fields.state);
+  await page.locator('#sim-c .node').click();
+  router.reports.faults.set('sim-c', 'timeout');
+  for (let count = 1; count <= 3; count++) {
+    await page.locator('#refresh').click();
+    await page.locator('#properties').filter({ hasText: count + ' 次 · 阈值 3 次' }).waitFor();
+    assert.deepEqual(cluster.get('sim-c').fields.state, state);
+    if (count < 3) assert.doesNotMatch(await page.locator('#properties').innerText(), /不可达/);
+  }
+  await page.locator('#filter').selectOption('unreachable');
+  await page.locator('#sim-c .origin').filter({ hasText: '通路不可达' }).waitFor();
+  assert.equal(await page.locator('#rows tr:visible').count(), 1);
+  assert.equal(await page.locator('#sim-c .badge').innerText(), '就绪');
+  assert.match(await page.locator('#properties').innerText(), /未应答/);
+  assert.match(await page.locator('#properties').innerText(), /上次状态/);
+  await capture(page, 'report-offline');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#router').evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture(page, 'report-offline-mobile');
+  router.reports.faults.clear();
+  await page.locator('#refresh').click();
+  await page.locator('#sim-c').waitFor({ state: 'hidden' });
+  await page.locator('#properties').filter({ hasText: '0 次 · 阈值 3 次' }).waitFor();
+  assert.equal(await page.locator('#rows tr:visible').count(), 0);
+  assert.equal(cluster.get('sim-c').fields.communication.value, 'online');
+});
+
 test('age, REPORT-only state, exact version and update filters use distinct evidence', async t => {
   const { page, service: { cluster, queue } } = await open(t, 1440, 960, undefined, '', { tickMs: 0 });
   const filter = page.locator('#filter');
@@ -714,7 +743,7 @@ test('three observing pages share one polling cycle and merge refreshes during a
   }));
   const { router, cluster } = service;
   const initial = router.adapter.history.length;
-  router.due = cluster.clock();
+  router.polls.bringForward(cluster.clock());
   router.tick();
   assert.equal(router.adapter.history.length, initial + 1);
   await page.locator('#open-terminal').click();

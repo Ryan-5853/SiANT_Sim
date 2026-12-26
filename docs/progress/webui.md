@@ -365,6 +365,16 @@ node --test tests/webui/rebuild-browser.mjs
 
 Linux 实测两种 RX 的 BIN、HEX 与正式命令基线一致。终止管理服务时已检查 Python、bwrap、Xvfb 和 Java 后代进程均结束，内核锁已释放。浏览器截图在 `tests/webui/test-results/cubemx-build-{confirm,running,matched,digests,matched-mobile,digests-mobile}.png`。
 
+## UI4 · 共享调试通路的可达性
+
+`Arbiter` 每组只维护一个轮询调度器。启动时从明确声明允许安全 REPORT 的模拟端点建立计划，当前演示清单仅含 MCU 02。每次取一个可用目标，优先处理按目标去重的手动刷新，后台按下次到期时间调度。每次查询均须确认身份、发出探测并确认断开。终端独占、部署预约、维护暂停、排队以及选路或断开异常均不累计目标失败。
+
+- `routers[].poll.targets` 按目标给出最近探测、上次有效回复、实际时间间隔、等待、暂停、累计尝试、连续失败次数及最近的失败原因。模拟默认周期 6000 ms，默认连续 3 次无有效应答才标记通信不可达。测试可在创建 `Arbiter` 时传入 `periodMs` 与 `failureLimit`。
+- 失败时保留 MCU 执行状态、容量和来源时间。达到阈值才更新通信字段并告警一次。后续有效回复会恢复通信并清零连续次数。“通路不可达”只筛选仍在有效期内的明确记录。
+- 离线测试通过模拟应答器注入无回复与错误校验码，另以两颗声明安全探测能力的模拟端点验证调度。这些测试开关不向 HTTP 和网页提供。
+
+Linux 136 项网页及 7 项 CTest 通过。运行 `node --test tests/webui/report-polls.test.mjs` 和 `node --test --test-name-pattern='REPORT reachability' tests/webui/browser.test.mjs` 可重放关键情形。桌面与手机截图分别为 `tests/webui/test-results/report-offline.png` 和 `report-offline-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

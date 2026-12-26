@@ -19,6 +19,8 @@ const selected = new Set();
 const selection = () => selectedIds(snapshot, [], selected);
 const target = () => snapshot.targets.find(t => t.target_id === focus);
 const now = () => serverAt + performance.now() - localAt;
+const unreachable = t => t.fields.communication?.value === 'offline' && fresh(t.fields.communication, now());
+const probeErrors = { NO_RESPONSE: '未应答', INVALID_REPORT: '应答校验失败' };
 let snapshot, socket, retry, serverAt, localAt, watchdog, generation = 0;
 let focus, online = false, requestInFlight = false;
 const terminal = new Terminal({ api, sendSubscription: data => socket.send(JSON.stringify(data)) });
@@ -285,7 +287,9 @@ function drawRow(t, state, version) {
     : ['build_only', 'verified'].includes(version) ? '' : versions[version];
   text(part('.different'), label);
   part('.different').hidden = !label;
-  text(part('.origin'), sources[fields.state?.source] ?? '无数据');
+  const source = sources[fields.state?.source] ?? '无数据';
+  text(part('.origin'), source + (unreachable(t) ? '\n通路不可达' : ''));
+  part('.origin').classList.toggle('unreachable', unreachable(t));
   text(part('.age'), age(fields.state));
   text(part('.time'), fields.state ? clock(fields.state.received_at_ms) : '—');
 }
@@ -305,7 +309,7 @@ function drawDetails() {
       ['身份核验', snapshot.routers[0]?.confirmed_target === focus ? '模拟回读通过' : '待选路核验'],
     ], [
       ['通信链路', value('communication', v => v === 'online' ? '可达' : v === 'offline' ? '不可达' : '未知')],
-      [t.maintenance ? '上次状态' : '设备状态', value('state', s => names[s] ?? names.UNKNOWN)],
+      [t.maintenance || unreachable(t) ? '上次状态' : '设备状态', value('state', s => names[s] ?? names.UNKNOWN)],
       ['观测来源', f.state ? `${source} · 有效期 ${f.state.ttl_ms / 1000} 秒` : '无数据'],
       ['温度', value('temperature')],
     ], [
@@ -314,6 +318,15 @@ function drawDetails() {
       ['版本核对', versions[versionState(t, now())]],
     ],
   ];
+  const poll = snapshot.routers[0]?.poll;
+  const observation = poll?.targets?.find(row => row.target_id === t.target_id);
+  if (observation) {
+    const last = observation.last_at_ms == null ? '尚未轮询' :
+      clock(observation.last_at_ms) + ' · ' + (probeErrors[observation.last_error] ?? '有应答');
+    sections[1].push(['上次轮询', last], ['连续失败',
+      `${observation.consecutive_failures} 次 · 阈值 ${poll.failure_limit} 次`]);
+    if (observation.last_valid_ms != null) sections[1].push(['有效应答', clock(observation.last_valid_ms)]);
+  }
   if (t.pending_update) {
     const update = t.pending_update;
     sections[2].push(['待完成更新', `${update.count} 项 · ${update.job_id.slice(0,8)}`]);
@@ -362,8 +375,11 @@ function drawRouter() {
     router.owner ? `${node(router.confirmed_target)} · ${{ terminal: '终端独占', deployment: '更新独占', poll: '轮询中' }[router.owner]}` :
       router.waiting_job ? '更新作业已预约' : '调试通路空闲');
   $('#router').classList.toggle('faulted', !!router.fault);
-  text($('#poll-status'), `${node(poll.target_id)} · ${poll.pending ? '等待刷新' : poll.paused ? '轮询暂停' :
-    '只读轮询 ' + poll.period_ms / 1000 + ' 秒'}`);
+  const failure = poll.targets?.find(row => row.target_id === poll.target_id)?.consecutive_failures ?? 0;
+  const detail = poll.pending ? '等待刷新' : poll.paused ? '轮询暂停' : failure ?
+    '连续失败 ' + failure + ' 次' : '只读轮询 ' + poll.period_ms / 1000 + ' 秒';
+  text($('#poll-status'), poll.target_id ? node(poll.target_id) + ' · ' + detail : '无安全轮询目标');
+  $('#poll-status').classList.toggle('unreachable', failure >= poll.failure_limit);
   text($('#poll-age'), poll.measured_ms === null ? '实际周期待测' : `上轮间隔 ${(poll.measured_ms / 1000).toFixed(1)} 秒`);
   const oldest = snapshot.targets.reduce((a,b) =>
     (a.fields.state?.received_at_ms ?? -Infinity) <= (b.fields.state?.received_at_ms ?? -Infinity) ? a : b);
@@ -395,7 +411,8 @@ function draw() {
     const searchable = `${t.name} ${t.target_id} ${t.board_id} 计算板 ${t.board_id.slice(1)} ${t.mcu_slot}`;
     const match = searchable.toLowerCase().includes(query)
       && (filter === 'all' || filter === state || (filter === 'version' && different) ||
-        (filter === 'unverified' && unverified) || (filter === 'pending' && !!t.pending_update));
+        (filter === 'unverified' && unverified) || (filter === 'pending' && !!t.pending_update) ||
+        (filter === 'unreachable' && unreachable(t)));
     $('#' + t.target_id).hidden = !match;
     if (match) visible.push(t.target_id);
     drawRow(t, state, version);

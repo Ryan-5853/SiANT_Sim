@@ -100,6 +100,7 @@ main { margin: 0 auto; max-width: 1650px; padding: 25px clamp(20px, 2.7vw, 48px)
 [data-state="IDLE"] { --color:#52627b; --mark:#6a89a6; --tint:#eef4f9; }
 [data-state="HALTED"] { --color:#8c4910; --mark:#e87725; --tint:#ffefdf; }
 #router #oldest { font-size: 12px; padding: 0; margin-left: 2px; white-space: nowrap; }
+#poll-status.unreachable, #rows .origin.unreachable { color: #ae4917; white-space: pre-line; font-weight: 550; }
 @media (max-width: 1260px) {
   main #router { flex-wrap: wrap; }
 }

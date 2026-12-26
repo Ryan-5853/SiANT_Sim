@@ -4,12 +4,12 @@ import { EventEmitter } from 'node:events';
 import { Problem } from '../cluster.mjs';
 import { reportProbe, mockReport, decodeReport } from '../isa.mjs';
 import { MockRouter, routes } from './mock-router.mjs';
+import { MockReports, ReportPolls } from './report-polls.mjs';
 
 const conflict = (code, message) => new Problem(409, code, message);
 const bad = message => new Problem(400, 'INVALID_MESSAGE', message);
 const MAX_LOG = 64;
 const LEASE_MS = 20000;
-const POLL_MS = 6000;
 const SWITCH_MS = 1000;
 const simulatedUid = value => typeof value === 'string' && /^DEMO-UID-[A-Z0-9-]{1,32}$/.test(value) ? value : null;
 
@@ -40,13 +40,10 @@ export class Arbiter extends EventEmitter {
   #generation = 0n;
   #revision = 0n;
   #fault = null;
-  #pending = null;
   #reservation = null;
-  #pollAt = null;
-  #interval = null;
   #lastChange = null;
 
-  constructor(cluster, adapter = new MockRouter(cluster.targets.values(), cluster.clock), journal) {
+  constructor(cluster, adapter = new MockRouter(cluster.targets.values(), cluster.clock), journal, pollOptions) {
     super();
     this.cluster = cluster;
     this.adapter = adapter;
@@ -65,8 +62,8 @@ export class Arbiter extends EventEmitter {
         };
       }
     }
-    this.due = cluster.clock() + POLL_MS;
-    this.pollTarget = [...cluster.targets.values()].find(t => t.safe_probe)?.target_id;
+    this.polls = new ReportPolls(cluster, pollOptions);
+    this.reports = new MockReports();
     this.cluster.routers = [this.status()];
   }
 
@@ -121,11 +118,7 @@ export class Arbiter extends EventEmitter {
       confirmed_target: active?.binding.target_id ?? null,
       owner: active?.purpose ?? null, fault: this.#fault,
       waiting_job: this.#reservation,
-      poll: {
-        target_id: this.pollTarget, period_ms: POLL_MS, measured_ms: this.#interval,
-        last_at_ms: this.#pollAt, paused: !!(active || this.#fault || this.#reservation),
-        pending: this.#pending?.target_id ?? null,
-      },
+      poll: this.polls.status(!!(active || this.#fault || this.#reservation)),
     };
   }
 
@@ -380,12 +373,21 @@ export class Arbiter extends EventEmitter {
     const target = this.#verify();
     let report;
     if (target.uart_role === 'siant') {
-      report = decodeReport(bytes, target.endpoint);
-      if (report.epoch !== 0 || report.seq !== 0) throw bad('探测应答不匹配');
+      try {
+        report = decodeReport(bytes, target.endpoint);
+        if (report.epoch !== 0 || report.seq !== 0) throw bad('探测应答不匹配');
+      } catch (error) {
+        if (this.#session.purpose === 'poll') return false;
+        throw error;
+      }
       this.cluster.observe(target.target_id, 'report', {
         state: report.state, epoch: report.current_epoch, next_seq: report.next_seq,
         axi: report.axi_bytes, dtcm: report.dtcm_bytes, communication: 'online',
       });
+      if (this.#session.purpose === 'terminal') {
+        this.polls.successfulReport(target.target_id, this.cluster.clock());
+        this.#changed(target.target_id);
+      }
     }
     this.#frame('rx', bytes, messageId, report);
     return true;
@@ -409,6 +411,12 @@ export class Arbiter extends EventEmitter {
     this.#frame('tx', bytes, id);
     // The mock console echoes the exact bytes. REPORT gets a separate encoded
     // reply. Neither operation opens a serial port or invokes external tools.
+    if (session.purpose === 'poll') {
+      const reply = this.reports.answer(target);
+      const error = reply === null ? 'NO_RESPONSE' : this.receive(binding, reply, id) ? null : 'INVALID_REPORT';
+      this.#authorized(binding, token);
+      return { ...accepted, duplicate: false, probe_error: error };
+    }
     const reply = session.role === 'console' ? bytes : mockReport(target.endpoint, 'READY', 1, 2);
     this.receive(binding, reply, id);
     return { ...accepted, duplicate: false };
@@ -428,40 +436,36 @@ export class Arbiter extends EventEmitter {
   refresh(id) {
     const target = this.cluster.get(id);
     if (!target.safe_probe) return this.cluster.refresh(id);
-    if (target.terminal_reason || target.maintenance || id !== this.pollTarget) {
-      throw conflict('UNSAFE_QUERY', '此目标当前不允许探测');
-    }
+    if (!this.polls.ready(id)) throw conflict('UNSAFE_QUERY', '此目标当前不允许探测');
     if (this.#fault) throw conflict('QUARANTINED', this.#fault.message);
-    this.#pending ??= { request_id: randomUUID(), target_id: id };
-    const request = this.#pending;
+    const request = this.polls.request(id);
     if (this.#session || this.#reservation) {
       this.#changed(id);
       return { ...request, queued: true, reason: '通路独占中，已合并排队，释放后刷新' };
     }
-    this.tick();
-    return { ...request, queued: false, reason: '已收到模拟 REPORT' };
+    const result = this.tick();
+    if (result?.target_id !== id) return { ...request, queued: true, reason: '已合并排队，等待此前请求完成' };
+    const reason = { NO_RESPONSE: '模拟 REPORT 未应答，保留上次观测',
+      INVALID_REPORT: '模拟 REPORT 校验失败，保留上次观测' };
+    return { ...request, queued: false, error: result.error, reason: reason[result.error] ?? '已收到模拟 REPORT' };
   }
 
   // Exactly one timer per service, independent of the number of observers.
   tick() {
     this.#expire();
     if (this.#session && this.#session.purpose !== 'deployment') this.#verify();
-    if (this.#session || this.#reservation || this.#fault || !this.pollTarget) return;
-    const now = this.cluster.clock();
-    if (!this.#pending && now < this.due) return;
-    const target = this.cluster.get(this.pollTarget);
-    if (!target.safe_probe || target.terminal_reason || target.maintenance) return;
-    const session = this.acquire(this.pollTarget, 'siant', 'poll');
+    if (this.#session || this.#reservation || this.#fault) return;
+    const id = this.polls.next(this.cluster.clock());
+    if (!id) return;
+    const session = this.acquire(id, 'siant', 'poll');
+    let result;
     try {
-      this.exchange(session, session.token, {
-        client_message_id: 'poll', format: 'report', length: 52,
-      });
-      this.#interval = this.#pollAt === null ? null : now - this.#pollAt;
-      this.#pollAt = now;
-      this.due = now + POLL_MS;
-      this.#pending = null;
+      result = this.exchange(session, session.token, { client_message_id: 'poll', format: 'report', length: 52 });
     } finally {
       if (this.#session) this.release(session, session.token);
     }
+    this.polls.complete(id, this.cluster.clock(), result.probe_error);
+    this.#changed(id);
+    return { target_id: id, error: result.probe_error };
   }
 }
