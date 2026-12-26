@@ -1,0 +1,162 @@
+{
+  "clock": {
+    "ahb_div": 2,
+    "ahb_hz": 260000000,
+    "apb_div": 2,
+    "apb_hz": 130000000,
+    "axi_hz": 260000000,
+    "boost": false,
+    "bypass": false,
+    "cpu_hz": 520000000,
+    "flash_latency": 3,
+    "flash_wrhighfreq": 3,
+    "hse_hz": 25000000,
+    "pll1": {
+      "m": 5,
+      "n": 104,
+      "p": 1
+    },
+    "pll1_in_hz": 5000000,
+    "pll1_vco_hz": 520000000,
+    "pll2": {
+      "m": 5,
+      "n": 96,
+      "q": 4
+    },
+    "pll2_in_hz": 5000000,
+    "pll2_vco_hz": 480000000,
+    "provenance": "synthetic-nominal",
+    "source": "HSE",
+    "uart_hz": 120000000,
+    "uart_source": "PLL2_Q",
+    "vos": "VOS0"
+  },
+  "fixtures": {
+    "clock_model.py": "5e64247b8de265566edb0db425e2135c3774500e7b621eb5ee8d68339c2c110c",
+    "clock_probe.c": "644f821a9f89e2c670e74f6137461be82776cd2d71d52c953a50457057bd2707",
+    "h723_clock.py": "25495bff6b96a0387f1dd0b2ec379ef2cff38ecca7cd949237c46e910f02b52e",
+    "hal_clock_model.py": "c536aa2693aa1d9e2b971feb423ae83ac75ed5e846199ec3389a14b884c3ea66"
+  },
+  "octospi": {
+    "divisor": 4,
+    "kernel": "D1HCLK",
+    "mdma_request": 22,
+    "nominal_hz": 65000000,
+    "registers": {
+      "MDMA_C0TBR": 22,
+      "OCTOSPI1_DCR2": 3,
+      "RCC_AHB3ENR": 2113537,
+      "RCC_D1CCIPR": 0
+    }
+  },
+  "reader": {
+    "entry": 134218921,
+    "inputs": {
+      "CMSIS/Device/ST/STM32H7xx/Source/Templates/system_stm32h7xx.c": "29459e922f8c9e99fbee1008c09d5242fcd5ac4ceff4125b0133a73fc5731302",
+      "STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc.c": "d94087028f3cfde2ce9e5d5c38b4daa594823c452052d1455a56e07cd33bd7c8",
+      "STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc_ex.c": "ba3ffa42989a60a93e8de7f148cde4fa22c6853223d00d5d9954ad370c6012fe"
+    },
+    "samples": 536870920,
+    "sections": {
+      ".bss": {
+        "base": 536870920,
+        "bytes": 36,
+        "noload": true,
+        "offset": 131080
+      },
+      ".data": {
+        "base": 536870912,
+        "bytes": 8,
+        "noload": false,
+        "offset": 131072
+      },
+      ".rodata": {
+        "base": 134219032,
+        "bytes": 16,
+        "noload": false,
+        "offset": 66840
+      },
+      ".text": {
+        "base": 134217728,
+        "bytes": 1304,
+        "noload": false,
+        "offset": 65536
+      }
+    },
+    "sha256": "a56e558dd573c1e80031c623313afc770a17ea094c9e9637a448b7b706cd91f4"
+  },
+  "snapshot": {
+    "nominal": {
+      "actual_baud": 3000000,
+      "ahb_hz": 260000000,
+      "apb1_hz": 130000000,
+      "apb2_hz": 130000000,
+      "apb3_hz": 130000000,
+      "apb4_hz": 130000000,
+      "axi_hz": 260000000,
+      "boost": false,
+      "brr": 40,
+      "cpu_hz": 520000000,
+      "flash_latency": 3,
+      "flash_wrhighfreq": 3,
+      "hse_hz": 25000000,
+      "partition": "00",
+      "pll1": {
+        "m": 5,
+        "n": 104,
+        "p": 1
+      },
+      "pll1_in_hz": 5000000,
+      "pll1_vco_hz": 520000000,
+      "pll2": {
+        "m": 5,
+        "n": 96,
+        "q": 4
+      },
+      "pll2_in_hz": 5000000,
+      "pll2_vco_hz": 480000000,
+      "sysclk_hz": 520000000,
+      "systick_cycles": 520000,
+      "uart_hz": 120000000,
+      "uart_source": "PLL2_Q",
+      "vos_bits": 0
+    },
+    "registers": {
+      "FLASH_ACR": 51,
+      "FLASH_OPTSR2_CUR": 0,
+      "PWR_CR3": 2,
+      "PWR_CSR1": 8192,
+      "PWR_D3CR": 8192,
+      "RCC_APB1LENR": 262144,
+      "RCC_CFGR": 27,
+      "RCC_CR": 251854885,
+      "RCC_D1CFGR": 72,
+      "RCC_D2CCIP2R": 1,
+      "RCC_D2CFGR": 1088,
+      "RCC_D3CFGR": 64,
+      "RCC_PLL1DIVR": 16842855,
+      "RCC_PLL1FRACR": 0,
+      "RCC_PLL2DIVR": 16974431,
+      "RCC_PLL2FRACR": 0,
+      "RCC_PLLCFGR": 33489049,
+      "RCC_PLLCKSELR": 33574994,
+      "SYST_CSR": 7,
+      "SYST_RVR": 519999,
+      "USART3_BRR": 40,
+      "USART3_CR1": 13,
+      "USART3_CR2": 0,
+      "USART3_PRESC": 0
+    },
+    "st_readback": {
+      "ahb_hz": 260000000,
+      "apb1_hz": 130000000,
+      "apb2_hz": 130000000,
+      "apb3_hz": 130000000,
+      "apb4_hz": 130000000,
+      "axi_hz": 260000000,
+      "cpu_hz": 520000000,
+      "sysclk_hz": 520000000,
+      "uart_hz": 120000000
+    }
+  }
+}

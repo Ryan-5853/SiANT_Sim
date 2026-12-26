@@ -66,10 +66,10 @@ async function body(req, limit = 8192) {
 
 export function createManager({
   cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation, cubeReport,
-  cubeRoot, cubeRunner,
+  cubeRoot, cubeRunner, cubeClocks,
 } = {}) {
   const reports = openSimulation(simulation);
-  const cube = loadCubeReport(cubeReport);
+  const cube = loadCubeReport(cubeReport, cubeClocks);
   const previews = new PreviewService();
   const builds = new CubeBuilds(cube, previews, cluster.serviceId, cubeRoot, cubeRunner);
   const db = journal ?? new Journal();
@@ -254,14 +254,14 @@ export function createManager({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: '8787' }, simulation: { type: 'string' }, 'cubemx-report': { type: 'string' },
-    'cubemx-root': { type: 'string' },
+    'cubemx-root': { type: 'string' }, 'cubemx-clocks': { type: 'string' },
   } });
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
     throw new Error('端口范围为 0–65535，0 表示自动选择');
   }
   const manager = createManager({
     journal: defaultJournal(), simulation: values.simulation, cubeReport: values['cubemx-report'],
-    cubeRoot: values['cubemx-root'],
+    cubeRoot: values['cubemx-root'], cubeClocks: values['cubemx-clocks'],
   });
   console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => manager.stop());

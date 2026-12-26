@@ -12,9 +12,32 @@
 .cube-suite-groups button[aria-pressed=true] { background: #eff5ff; border-color: #2263c8; color: #1657bb; }
 .cube-suite-groups span { color: var(--dim); font: 12px/1.4 var(--mono); }
 .cube-suite .cube-suite-proof { margin-top: 12px; }
+.cube-clock { margin-top: 10px; border: 1px solid var(--line); border-radius: 9px; padding: 12px 14px; }
+.cube-clock-head, .cube-clock-caption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.cube-clock-head span { color: #275eaf; background: #eff5ff; font-size: 12px; padding: 2px 7px; border-radius: 5px; }
+.cube-clock-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0; }
+.cube-clock-metrics > div { background: #f3f7fb; display: grid; gap: 3px; padding: 8px 10px; border-radius: 6px; }
+.cube-clock-metrics span, .cube-clock-caption, .cube-clock-note { color: var(--dim); font-size: 12px; }
+.cube-clock-metrics strong { font: 600 15px/1.4 var(--mono); }
+.cube-clock-bus { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.cube-clock-caption { justify-content: flex-start; margin-bottom: 4px; }
+.cube-clock-row { display: grid; grid-template-columns: 82px minmax(0,1fr) auto; align-items: center; padding: 5px 10px; border-radius: 5px; }
+.cube-clock-row code { color: #294c75; font: 13px/1.5 var(--mono); }
+.cube-clock-row strong { color: #046954; }
+.cube-clock-row.warning { background: #fff4de; }
+.cube-clock-row.warning :is(strong,code) { color: #885516; }
+.cube-clock-note { margin-top: 5px; }
+.cube-clock .cube-section { margin-top: 9px; padding-top: 8px; }
 @media (max-width: 650px) {
   .cube-suite-groups { grid-template-columns: repeat(2, 1fr); gap: 6px; }
   .cube-suite-groups button { padding: 7px 8px; gap: 2px; }
+  .cube-clock { padding: 9px; }
+  .cube-clock-metrics { grid-template-columns: repeat(2,1fr); margin: 8px 0; }
+  .cube-clock-metrics > div { padding: 5px 8px; gap: 1px; }
+  .cube-clock-metrics strong { font-size: 14px; }
+  .cube-clock-row { grid-template-columns: 58px minmax(0,1fr) auto; padding: 5px 4px; font-size: 12px; }
+  .cube-clock-row code { font-size: 12px; }
+  .cube-clock-bus { font-size: 12px; }
 }
 .cube-report { display: grid; gap: 12px; margin-top: 10px; min-width: 0; }
 .cube-report > * { min-width: 0; }

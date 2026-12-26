@@ -17,7 +17,7 @@ import { costFixture } from './cost-fixture.mjs';
 import { calibrationFixture } from './calibration-fixture.mjs';
 import { cubeBundle } from './cubemx-fixture.mjs';
 import { ospiFixture } from './ospi-fixture.mjs';
-import { suiteFixture } from './cube-suite-fixture.mjs';
+import { clockFixture, suiteFixture } from './cube-suite-fixture.mjs';
 
 import { fixtureRunner } from './rebuild-fixture.mjs';
 import { checkRebuildPage } from './rebuild-flow.mjs';
@@ -1097,6 +1097,65 @@ test('target history links archived deployment, observation receipts and termina
   assert.equal(cluster.cursor, cursor);
 });
 
+test('H723 clocks follow the selected archive without attributing bind recovery to vendor images', async t => {
+  const fallback = process.env.SIANT_WEBUI_CLOCKS ? null : clockFixture(t);
+  const cubeReport = fallback?.directory ?? process.env.SIANT_WEBUI_SUITE;
+  const cubeClocks = fallback?.file ?? process.env.SIANT_WEBUI_CLOCKS;
+  const { page, service } = await open(t, 1440, 970, undefined, '', { cubeReport, cubeClocks, tickMs: 0 });
+  await page.locator('#open-configuration').click();
+  await page.locator('#cube-tab').click();
+  const root = page.locator('.cube-suite');
+  const choose = label => root.locator('.cube-suite-groups button').filter({ hasText: label }).click();
+  const panel = root.locator('.cube-clock');
+  const head = panel.locator('.cube-clock-head');
+  const first = page.locator('#configuration');
+  const top = () => first.evaluate(x => x.scrollTop = 0);
+  const fits = () => first.evaluate(x => x.scrollWidth <= x.clientWidth &&
+    [...x.querySelectorAll('.cube-clock-row code')].every(c => c.scrollWidth <= c.clientWidth));
+  await head.filter({ hasText: '命令工程 RX0' }).waitFor();
+  assert.match(await head.innerText(), /M7 模拟 · 未实测/);
+  assert.match(await panel.innerText(), /520 MHz[\s\S]*260 MHz[\s\S]*120 MHz[\s\S]*3 周期/);
+  assert.equal(await panel.locator('.warning').count(), 0);
+  assert.match(await panel.innerText(), /0x07 → 0x37 → 0x33/);
+  assert.doesNotMatch(await panel.innerText(), /65 MHz/);
+  assert.equal(await root.locator('.rebuild').count(), 0);
+  assert.equal(await fits(), true);
+  await capture(page, 'cubemx-clocks');
+  await choose('基础板');
+  assert.match(await panel.locator('.warning').innerText(), /0x07 → 0x07 → 0x03/);
+  assert.match(await root.innerText(), /空循环/);
+  assert.doesNotMatch(await root.innerText(), /M7 自检通过|只验证生成和链接/);
+  await root.locator('.cube-choices button').last().click();
+  await choose('RAM 自检');
+  assert.match(await head.innerText(), /RAM 自检 RX2/);
+  assert.match(await panel.innerText(), /已修正/);
+  await choose('OSPI 资源');
+  assert.match(await head.innerText(), /OSPI 资源 RX2/);
+  assert.match(await panel.innerText(), /65 MHz[\s\S]*未测带宽/);
+  assert.match(await panel.locator('.warning').innerText(), /时序不符/);
+  assert.match(await panel.locator('.cube-clock-row').last().innerText(), /临时绑定[\s\S]*已修正/);
+  await top();
+  await capture(page, 'cubemx-clocks-ospi');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await top();
+  assert.equal(await fits(), true);
+  await capture(page, 'cubemx-clocks-mobile');
+  await panel.locator('summary').click();
+  assert.match(await panel.innerText(), /BRR 40 · 3,000,000 baud/);
+  assert.match(await panel.innerText(), /临时 BIN/);
+  assert.match(await panel.innerText(), /ST 例程的 9 项标称频率/);
+  await panel.locator('summary').evaluate(x => x.scrollIntoView({ block: 'center' }));
+  assert.equal(await fits(), true);
+  await capture(page, 'cubemx-clocks-detail-mobile');
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert.equal(await fits(), true);
+  await choose('命令工程');
+  assert.match(await head.innerText(), /命令工程 RX2/);
+  assert.equal(await panel.locator('.warning').count(), 0);
+  assert.equal(await panel.locator('details[open]').count(), 0);
+  assert.equal(service.router.adapter.history.length, 0);
+});
+
 test('H723 suite keeps the selected DMA stream, command-only rebuild and OSPI resource limits', async t => {
   const cubeReport = process.env.SIANT_WEBUI_SUITE || suiteFixture(t).directory;
   const { page } = await open(t, 1440, 970, undefined, '', { cubeReport, cubeRunner: fixtureRunner(t).run });
@@ -1106,6 +1165,7 @@ test('H723 suite keeps the selected DMA stream, command-only rebuild and OSPI re
   const buttons = root.locator('.cube-suite-groups button');
   await root.filter({ hasText: '8 个工程' }).waitFor();
   assert.equal(await buttons.count(), 4);
+  assert.equal(await root.locator('.cube-clock').count(), 0);
   assert.equal(await root.locator('.rebuild').count(), 1);
   assert.match(await root.locator('.cube-stages').innerText(), /M7 自检通过/);
   await capture(page, 'cubemx-suite');

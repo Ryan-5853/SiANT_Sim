@@ -173,6 +173,62 @@ function ospiEvidence(data) {
   return card;
 }
 
+function clockEvidence(clocks, group, title, rx) {
+  const { nominal: n } = clocks;
+  const mhz = hz => hz / 1e6 + ' MHz';
+  const image = clocks.images.find(i => i.name === group + '-rx' + rx);
+  const binding = group === 'ospi' && clocks.images.find(i => i.name === 'bind-rx' + rx);
+  const panel = el('div', null, 'cube-clock');
+  const head = el('div', null, 'cube-clock-head');
+  head.append(el('strong', '时钟复核 · ' + title + ' RX' + rx), el('span', 'M7 模拟 · 未实测'));
+  const metrics = el('div', null, 'cube-clock-metrics');
+  metrics.append(badge('SYSCLK', mhz(n.sysclk_hz)), badge('HCLK', mhz(n.ahb_hz)),
+    badge('USART3', mhz(n.uart_hz)), badge('Flash 等待', n.flash_latency + ' 周期'));
+  panel.append(head, metrics);
+  const bus = image.octospi;
+  if (bus) panel.append(el('p',
+    `OSPI 标称 ${mhz(bus.nominal_hz)} · ${bus.kernel} ÷ ${bus.divisor} · 未测带宽`, 'cube-clock-bus'));
+  const caption = el('div', null, 'cube-clock-caption');
+  caption.append(el('span', 'FLASH_ACR'), el('span', '初值 → 切换 SYSCLK → 结束'));
+  panel.append(caption);
+
+  const hex = w => '0x' + w.toString(16).toUpperCase().padStart(2, '0');
+  function transition(label, values, verdict, warning) {
+    const row = el('div', null, 'cube-clock-row' + (warning ? ' warning' : ''));
+    row.append(el('span', label), el('code', values.map(hex).join(' → ')), el('strong', verdict));
+    panel.append(row);
+  }
+  transition('复位启动', [clocks.flash_acr_reset, image.flash_acr_at_switch, image.flash_acr_after],
+    '时序符合');
+  function inherited(label, test) {
+    transition(label, [test.initial, test.at_switch, test.after],
+      test.timing_valid ? '已修正' : '时序不符', !test.timing_valid);
+  }
+  inherited('异常继承', image.inherited_test);
+  if (binding) inherited('临时绑定', binding.inherited_test);
+  const note = image.inherited_test.timing_valid
+    ? '继承 WRHIGHFREQ = 0 时，运行时在切换前恢复为 3。'
+    : '原始 HAL 镜像未修正继承的 WRHIGHFREQ = 0。' +
+      (binding ? '仅临时绑定镜像完成修正。' : '引导程序交接需另验。');
+  panel.append(el('p', note, 'cube-clock-note'));
+  const details = section('时钟来源与摘要 · 8 个工程 + 2 个临时镜像', facts([
+    ['时钟假设', `HSE ${mhz(n.hse_hz)} · 合成 MMIO`],
+    ['系统时钟', `PLL1P · ${mhz(n.hse_hz)} ÷ ${n.pll1.m} × ${n.pll1.n} ÷ ${n.pll1.p} = ${mhz(n.sysclk_hz)}`],
+    ['外设总线', `APB1–4 均为 ${mhz(n.apb1_hz)} · AXI ${mhz(n.axi_hz)}`],
+    ['串口来源', `PLL2Q · ${mhz(n.pll2_vco_hz)} ÷ ${n.pll2.q} = ${mhz(n.uart_hz)}`],
+    ['串口分频', `BRR ${n.brr} · ${num(n.actual_baud)} baud`],
+    ['SysTick', `${num(n.systick_cycles)} 周期 · 单次中断计数 +${image.systick_irq_increment}`],
+    ['模拟终点', (image.endpoint === 'main_loop' ? 'HAL 空循环' : '命令接收入口') + ' · 两次输出一致'],
+    ['独立读回', `ST 例程的 ${Object.keys(clocks.st_readback).length} 项标称频率与解码一致`],
+    ['镜像 BIN', image.bin_sha256],
+    ...(binding ? [['临时 BIN', binding.bin_sha256]] : []),
+    ['ST 读回程序', clocks.reader_sha256], ['时钟报告', clocks.report_sha256],
+    ['验收清单', clocks.acceptance_sha256],
+  ]), el('p', '仅核对归档记录。未测晶振频率、启动耗时或板级通信，未执行任何镜像。'));
+  panel.append(details);
+  return panel;
+}
+
 function suiteEvidence(data, candidate, rebuild) {
   const root = el('div', null, 'cube-suite');
   const head = el('div', null, 'cube-suite-head');
@@ -215,7 +271,9 @@ function suiteEvidence(data, candidate, rebuild) {
       ]),
     ]), el('p', '已核对 8 份工程报告和 3 份启动记录的文件摘要。ELF、BIN 和 HEX 摘要与报告一致。MAP 摘要取自清单，网页未读取镜像、源码和 MAP 文件。'));
     proof.classList.add('cube-suite-proof');
-    detail.replaceChildren(cubeEvidence(selected, candidate, family === 'commands' ? rebuild : null), proof);
+    const clock = data.clocks && clockEvidence(data.clocks, family, titles[family], selected.settings.rx_stream);
+    detail.replaceChildren(...(clock ? [clock] : []),
+      cubeEvidence(selected, candidate, family === 'commands' ? rebuild : null, !!clock), proof);
   }
   head.append(el('strong', '8 个工程 · 3 份模拟启动记录'), options);
   root.append(head, group, detail);
@@ -223,7 +281,7 @@ function suiteEvidence(data, candidate, rebuild) {
   return root;
 }
 
-export function cubeEvidence(data, candidate, rebuild) {
+export function cubeEvidence(data, candidate, rebuild, clockChecked = false) {
   if (data.kind === 'siant-h723-linux-lab') return suiteEvidence(data, candidate, rebuild);
   if (data.reports) return reportChoices(data.reports, candidate, rebuild);
   if (data.kind === 'cubemx-ospi-resources') return ospiEvidence(data);
@@ -240,13 +298,15 @@ export function cubeEvidence(data, candidate, rebuild) {
   status.append(badge('资源生成', '已核对', true),
     badge('ELF 链接', linked || data.board_build ? '已链接' : command ? '未绑定' : '无报告',
       linked || !!data.board_build),
-    badge('模拟启动', data.boot ? data.boot.cpu_model_verified ? 'M7 自检通过' : '内核未核验' : '无报告',
-      !!data.boot?.cpu_model_verified), badge('实板验证', '未验证'));
+    clockChecked && data.board_build ? badge('命令自检', '无运行时') :
+      badge('模拟启动', data.boot ? data.boot.cpu_model_verified ? 'M7 自检通过' : '内核未核验' : '无报告',
+        !!data.boot?.cpu_model_verified), badge('实板验证', '未验证'));
   card.append(identity(data, candidate));
   if (rebuild) card.append(rebuild.select(data), el('strong', '原有归档 · RX' + s.rx_stream));
   card.append(status);
-  if (data.board_build) card.append(el('p',
-    'HAL 基础板工程只验证生成和链接，不含 SiANT 命令运行时。启动证据归属其他工程。', 'cube-note'));
+  if (data.board_build) card.append(el('p', clockChecked
+    ? 'HAL 基础板镜像在 M7 模型中运行到空循环，不含 SiANT 命令运行时。'
+    : 'HAL 基础板工程只验证生成和链接，不含 SiANT 命令运行时。启动证据归属其他工程。', 'cube-note'));
   if (command?.ram_boot_check) card.append(ramEvidence(data.boot));
   if (command && !linked) card.append(el('p', '编译报告缺少与资源文件的摘要绑定，未采用其链接结果。', 'cube-caution'));
   if (!data.source_complete) {

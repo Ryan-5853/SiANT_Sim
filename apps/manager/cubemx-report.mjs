@@ -178,9 +178,10 @@ function command(report, evidence, owner) {
     diagnostic_address: runtime.diagnostic_address, dtcm_free_after_stack_heap: runtime.dtcm_free_after_stack_heap };
 }
 
-function readResources(dir) {
+function readResources(dir, clocks) {
   const digests = new Map();
   const evidence = readJSON(dir, generated, 256 * 1024, digests);
+  clocks?.declaration(evidence.clock);
   const report = resources(evidence);
   report.evidence_sha256 = digests.get(generated);
   if (hasEntry(dir, linked)) {
@@ -193,9 +194,10 @@ function readResources(dir) {
 const bootLog = 'runtime_boot.json';
 const faults = ['partition','boost','dcache','icache','mpu','supply','vos_timeout','hse_timeout'];
 const errors = ['overflow','tx_timeout','uart_overrun','rx_transfer_error','tx_transfer_error'];
-function bundle(dir) {
+function bundle(dir, clocks) {
   const hashes = new Map();
   const log = readJSON(dir, bootLog, 32 * 1024, hashes);
+  clocks?.model(log.fixture_sha256, log.base_fixture_sha256);
   const names = ['rx0','rx2'];
   const ram = log.kind === 'cubemx-ram-boot';
   const failureTypes = ram ? [...errors, 'ram_operand_corruption'] : errors;
@@ -242,16 +244,22 @@ function bundle(dir) {
   return { available: true, hardware_verified: false, deployable: false, reports };
 }
 
-function suite(dir) {
-  return readSuite(dir, readResources, bundle, child => readOSPIBundle(child, memoryLayout));
-}
-
-export function loadCubeReport(path) {
-  if (path === undefined) return { available: false };
+export function loadCubeReport(path, clockPath) {
+  const suite = dir => readSuite(dir, readResources, bundle,
+    (child, clocks) => readOSPIBundle(child, memoryLayout, clocks), clockPath);
+  if (path === undefined) {
+    if (clockPath !== undefined) throw new Error('Linux CubeMX 时钟复核需同时指定 --cubemx-report 验收套件');
+    return { available: false };
+  }
   requireReport(typeof path === 'string' && path.trim(), 'directory');
   try {
     const file = basename(path);
     if (file === acceptance) return inDirectory(dirname(path), suite);
+    if (clockPath !== undefined) return inDirectory(path, dir => {
+      requireReport(hasEntry(dir, acceptance) &&
+        ![generated, bootLog, ospiResource, ospiBoot].some(name => hasEntry(dir, name)), 'clock_suite');
+      return suite(dir);
+    });
     if (file === generated) return inDirectory(dirname(path), readResources);
     if (file === bootLog) return inDirectory(dirname(path), bundle);
     if (file === ospiResource) return inDirectory(dirname(path), readOSPIResources);

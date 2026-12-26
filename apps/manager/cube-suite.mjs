@@ -1,4 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util';
+import { readClocks } from './cube-clocks.mjs';
 import { inChild, nonnegative, object, readJSON } from './report-files.mjs';
 
 export const acceptance = 'acceptance.json';
@@ -15,10 +16,11 @@ function proof(ok, label) {
   if (!ok) throw new Error(`Linux CubeMX 离线报告不匹配（suite.${label}）`);
 }
 
-function board(dir, rx, resources) {
+function board(dir, rx, resources, clocks) {
   const hashes = new Map();
   const raw = readJSON(dir, boardReport, 128 * 1024, hashes);
-  const result = resources(dir);
+  clocks?.declaration(raw.clock);
+  const result = resources(dir, clocks);
   const b = raw.build;
   proof(raw.schema_version === 1 && raw.generator_verified === true && raw.hardware_verified === false &&
     raw.deployable === false && raw.flashed === false && raw.native_runtime_linked === false &&
@@ -113,7 +115,7 @@ function match(group, rx, data, boardData, index) {
 }
 
 // The eight paths are constants, never derived from acceptance.json or HTTP.
-export function readSuite(dir, resources, bundle, ospi) {
+export function readSuite(dir, resources, bundle, ospi, clockPath) {
   const hashes = new Map();
   const index = readJSON(dir, acceptance, 128 * 1024, hashes);
   const projects = Object.keys(families).flatMap(k => streams.map(rx => project(k, rx)));
@@ -124,18 +126,20 @@ export function readSuite(dir, resources, bundle, ospi) {
     index.measured_bandwidth === null && index.measured_power === null &&
     equal(index.matched_formats, formats) && sha(index.wheel_sha256) &&
     complete(index.boot_sha256, ['commands','ram','ospi']) && complete(index.projects, projects), 'acceptance');
+  const clocks = clockPath === undefined ? null : readClocks(clockPath, hashes.get(acceptance), index.wheel_sha256);
   const groups = {
     boards: inChild(dir, 'boards', child => streams.map(rx =>
-      inChild(child, 'hal-tick-rx' + rx, item => board(item, rx, resources)))),
-    commands: inChild(dir, 'commands', bundle).reports,
-    ram: inChild(dir, 'ram', bundle).reports,
-    ospi: inChild(dir, 'ospi', ospi).reports,
+      inChild(child, 'hal-tick-rx' + rx, item => board(item, rx, resources, clocks)))),
+    commands: inChild(dir, 'commands', child => bundle(child, clocks)).reports,
+    ram: inChild(dir, 'ram', child => bundle(child, clocks)).reports,
+    ospi: inChild(dir, 'ospi', child => ospi(child, clocks)).reports,
   };
   for (const [key, reports] of Object.entries(groups)) {
     reports.forEach((r, i) => match(key, streams[i], r, groups.boards[i], index));
   }
   return {
     available: true, kind: index.kind, groups, acceptance_sha256: hashes.get(acceptance),
+    ...(clocks ? { clocks: clocks.finish(index.projects, groups) } : {}),
     wheel_sha256: index.wheel_sha256, boot_sha256: index.boot_sha256, hardware_verified: false,
     deployable: false, flashed: false, external_access: false, physical_protocol: null,
     measured_bandwidth: null, measured_power: null,

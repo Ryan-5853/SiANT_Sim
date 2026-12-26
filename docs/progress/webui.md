@@ -453,6 +453,27 @@ Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对�
 - `GET /api/v1/firmware/cubemx-report` 返回 `acceptance_sha256`、`boot_sha256`、`groups`。四组各两项，切换组时保留 RX 通道。HAL 基础板只有生成与链接证据。OSPI 工程的 Flash 与临时 M7 绑定镜像的 Flash、DTCM 分开显示。仅命令工程可在另行配置 `--cubemx-root` 时申请受限重建，默认只读。
 - 可用 `SIANT_WEBUI_SUITE=<套件根目录> node --test --test-name-pattern='H723 suite' tests/webui/{cube-suite,browser}.test.mjs` 核对。浏览器测试使用进程内替身检查重建入口归属，不执行生成。截图见 `tests/webui/test-results/cubemx-suite.png` 和 `cubemx-suite-mobile.png`。
 
+### 可选的时钟复核
+
+Linux 管理服务可在启动时同时指定已生成的套件目录和 `board_suite.py --clocks` 保存的 JSON。未提供时钟报告时，套件和单工程入口保持原样。
+
+```sh
+node apps/manager/server.mjs --cubemx-report "$SUITE" --cubemx-clocks "$CLOCKS"
+```
+
+在“外设配置预览 → Linux CubeMX 证据”选择工程与 DMA1 RX0 / RX2。`GET /api/v1/firmware/cubemx-report` 仅在载入时钟报告后增加 `clocks`。服务启动时只读本地文件并固定摘要，HTTP 不接收文件名。时钟文件须为单链接常规 JSON，最多 64 KiB。文件缺失、声明冲突、格式不符或摘要错配会阻止启动。此参数不启动 CubeMX、模拟器、编译器或探针。
+
+- 以 `acceptance.json` 原始字节的 SHA-256 和模拟器包摘要绑定套件。8 份工程 BIN 对应清单中的固定工程，另外 2 份临时 BIN 对应 OSPI 绑定报告且 `project=null`。临时镜像的结果单列，不能移给基础资源工程。管理台核对归档记录，不重新读取 BIN 或重放镜像。
+- 支持 STM32H723ZE 实验配置和当前独立 ST 读回程序。按 `tests/firmware/test_clock.py` 的三份 ST 源码及读回程序标识、时钟夹具版本、启动模型摘要、24 个模拟寄存器和 9 项读回值核对。更换读回程序或时钟夹具需要重新审查其约定。应用镜像的摘要从实际套件获取。
+- 以 HSE 25 MHz 为假设。SYSCLK 520 MHz、HCLK 260 MHz、USART3 120 MHz 和 OSPI 65 MHz 均为标称值。复位启动时 Flash 等待周期在切换后由 7 降至 3。异常继承 `FLASH_ACR=0x07` 时，原始 HAL 基础板和 OSPI 资源镜像未修正 `WRHIGHFREQ`，命令、RAM 与临时绑定镜像在切换前完成修正。只验证模拟条件，不推断其他引导环境、物理带宽或实板表现。
+
+可用以下命令核对。第二套 `SIANT_WEBUI_SUITE_ALT` 与 `SIANT_WEBUI_CLOCKS_ALT` 仅在跨套件比对时提供。省略全部变量会用合成标识和 `tests/webui/h723-clock-snapshot.json` 中的公共读回样本。桌面与手机截图在 `tests/webui/test-results/cubemx-clocks*.png`。
+
+```sh
+SIANT_WEBUI_SUITE="$SUITE" SIANT_WEBUI_CLOCKS="$CLOCKS" \
+  node --test --test-name-pattern='H723 clocks|H723 suite' tests/webui/{cube-clocks,cube-suite,browser}.test.mjs
+```
+
 ## P3 至 P6 · 主因统计与 Host 派发
 
 载入带 `primary_ns` 的既有实验目录时，“节点耗时主因”按全体或单节点展示九类互斥时长。检查每个节点之和等于虚拟时长，全体各项等于对应节点之和。CPU、DMA 原始占用可重叠，单列展示。有效与执行乘加、最长窗口、AXI 和 DTCM 有效字节、高水位按报告给出。没有对应字段的历史报告仍按原样读取。

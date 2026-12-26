@@ -48,11 +48,12 @@ function compiled(build, rx) {
 
 // Accept only the two pinned resource experiments. Do not infer a physical
 // protocol, memory type, bandwidth or wiring from the mux choices.
-export function readOSPIResources(dir) {
+export function readOSPIResources(dir, clocks) {
   const hashes = new Map();
   const r = readJSON(dir, ospiResource, 128 * 1024, hashes);
   const rx = r.uart_rx_stream;
   const { clock, uart, dma } = r.command_resources ?? {};
+  clocks?.declaration(clock);
   requireProof(r.schema_version === 1 && r.kind === 'cubemx-ospi-resources' && offline(r) &&
     r.flashed === false && r.physical_protocol === null && r.measured_bandwidth === null &&
     r.command_runtime_linked === false && r.part === 'STM32H723ZET6' && r.package === 'LQFP144' &&
@@ -93,9 +94,10 @@ export function readOSPIResources(dir) {
   };
 }
 
-export function readOSPIBundle(dir, memoryLayout) {
+export function readOSPIBundle(dir, memoryLayout, clocks) {
   const hashes = new Map();
   const log = readJSON(dir, ospiBoot, 64 * 1024, hashes);
+  clocks?.model(log.fixtures?.['hal_model.py'], log.fixtures?.['boot_model.py']);
   requireProof(log.schema_version === 1 && log.kind === 'cubemx-ospi-bind' && offline(log) &&
     log.scope === 'synthetic_mmio' && log.external_access === false && log.physical_protocol === null &&
     log.cpu_model === 'Cortex-M7' && log.cpu_model_verified === true &&
@@ -107,7 +109,7 @@ export function readOSPIBundle(dir, memoryLayout) {
   requireProof(!bound || (log.double_probe === 'vcvt.f64.f32' && log.repeat_matched === true), 'double_probe');
   const reports = [0,2].map(rx => {
     const name = 'rx' + rx;
-    const resource = inChild(dir, 'ospi-' + name, readOSPIResources);
+    const resource = inChild(dir, 'ospi-' + name, item => readOSPIResources(item, clocks));
     const image = log.images.find(row => row?.rx_stream === rx);
     requireProof(resource.settings.rx_stream === rx && image?.profile === 'h723ze-cubemx-ospi-resource-test-v1' &&
       image.vendor_tree_sha256 === resource.vendor_tree_sha256 && image.board_ioc_sha256 === resource.ioc.sha256 &&
