@@ -25,7 +25,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
-add_executable(siant-sim-engine apps/simulator/main.cpp apps/simulator/gemv.cpp)
+add_executable(siant-sim-engine apps/simulator/main.cpp apps/simulator/gemv.cpp
+    apps/simulator/w8a8.cpp)
 target_link_libraries(siant-sim-engine PRIVATE siant_core)
 
 # The standard-library CLI and the native engine form a relocatable pair.
@@ -40,6 +41,8 @@ endif()
 configure_file(apps/simulator/siant_sim.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
     FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
                      WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
+configure_file(apps/simulator/siant_profile.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_profile.py"
+    COPYONLY)
 add_custom_target(siant-sim ALL DEPENDS siant-sim-engine)
 
 include(CTest)

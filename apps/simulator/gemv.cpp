@@ -123,27 +123,35 @@ void write_plan() {
         std::cout << ",\"writes\":";
         write_names(batch.writes);
         std::cout << ",\"records\":[";
-        bool first_record = true;
-        for (const auto& inst : batch.records) {
-            if (!first_record) std::cout << ',';
-            first_record = false;
-            std::cout << "{\"op\":" << static_cast<unsigned>(inst.op) << ",\"fmt\":" << +inst.fmt
-                      << ",\"flags\":" << +inst.flags << ",\"args\":[";
-            for (unsigned j = 0; j < inst.a.size(); ++j) {
-                if (j) std::cout << ',';
-                std::cout << inst.a[j];
-            }
-            std::cout << "]}";
-        }
+        write_records(batch.records);
         std::cout << "]}";
     }
     std::cout << "]}";
 }
 
+} // namespace
+
+void write_records(std::span<const Instruction> records) {
+    bool first_record = true;
+    for (const auto& inst : records) {
+        if (!first_record) std::cout << ',';
+        first_record = false;
+        std::cout << "{\"op\":" << static_cast<unsigned>(inst.op) << ",\"fmt\":" << +inst.fmt
+                  << ",\"flags\":" << +inst.flags << ",\"args\":[";
+        for (unsigned j = 0; j < inst.a.size(); ++j) {
+            if (j) std::cout << ',';
+            std::cout << inst.a[j];
+        }
+        std::cout << "]}";
+    }
+}
+
 void write_batch(const Transaction& tx, Time start, std::size_t id) {
     std::cout << "{\"batch\":" << id << ",\"epoch\":" << tx.route.epoch
               << ",\"seq\":" << tx.route.seq << ",\"endpoint\":" << +tx.route.endpoint
-              << ",\"start_ns\":" << start << ",\"end_ns\":" << plus_ns(start, tx.elapsed)
+              << ",\"ready_ns\":" << plus_ns(start, tx.ready_ns)
+              << ",\"start_ns\":" << plus_ns(start, tx.start_ns)
+              << ",\"end_ns\":" << plus_ns(start, tx.end_ns)
               << ",\"status\":\"" << name(tx.status) << "\",\"instructions\":" << tx.instructions
               << ",\"request_frames\":" << tx.request_frames << ",\"response_frames\":" << tx.response_frames
               << ",\"request_bytes\":" << tx.request_bytes << ",\"response_bytes\":" << tx.response_bytes
@@ -158,7 +166,6 @@ void write_batch(const Transaction& tx, Time start, std::size_t id) {
     else std::cout << "null";
     std::cout << ",\"detail\":" << (tx.reply ? tx.reply->detail : tx.route.seq) << '}';
 }
-} // namespace
 
 int run_gemv(const Hardware& hardware, Policy policy, bool numeric) {
     Fabric fabric(hardware.storage, numeric);
