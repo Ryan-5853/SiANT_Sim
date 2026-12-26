@@ -70,12 +70,24 @@ class MockStageTest(unittest.TestCase):
         self.assertEqual(outputs["startup"]["running_build"], "cmd.043")
         self.assertEqual(outputs["self_test"]["destination_hex"], "a5" * 32)
         self.assertTrue(outputs["self_test"]["command_passed"])
+        self.assertEqual(outputs["self_test"]["executions_after_retry"], 2)
+        self.assertTrue(outputs["self_test"]["bad_crc_dropped"])
+        self.assertTrue(outputs["self_test"]["next_frame_accepted"])
 
     def test_all_registered_mock_targets(self):
         with patch("subprocess.run", side_effect=AssertionError("no process launches")):
             replies = [stage(until("self_test", node)) for node in range(5)]
         self.assertTrue(all(r["ok"] for r in replies))
         self.assertEqual(len({r["artifact"]["image_sha256"] for r in replies}), 5)
+
+    def test_frozen_input_changes(self):
+        req = until("identity")
+        with patch("mock_stage.check") as swapped:
+            from h723 import check
+            changed = check(ROOT / "configs/targets/node0.json")
+            changed["resolved"]["board"]["command"]["timeout_ms"] += 1
+            swapped.return_value = changed
+            self.assertEqual(stage(req)["code"], "ARTIFACT_MISMATCH")
 
     def test_reject_non_mock_unknown_fields_and_duplicate_keys(self):
         for key, item in (("simulated", False), ("schema_version", True), ("phase", "deploy"),
@@ -159,6 +171,10 @@ class MockStageTest(unittest.TestCase):
         self.assertEqual(footprint(sector - 1, 2), [0, 1])
         self.assertEqual(footprint(4 * sector - 1, 1), [3])
         self.assertEqual(footprint(sector, sector, reserved_sectors=[0, 2]), [1])
+        image = [dict(base=start, bytes=4)]
+        self.assertEqual(affected_sectors(flash, image, [dict(base=start + sector, bytes=1)]), [0])
+        with self.assertRaises(ImageError):
+            affected_sectors(flash, image, [dict(base=start + sector - 1, bytes=1)])
         for offset, size, changes in ((0, 0, {}), (-1, 1, {}), (4 * sector - 1, 2, {}),
                                       (0, sector + 1, {"reserved_sectors": [1]}),
                                       (sector, 1, {"bytes": sector + 1}),

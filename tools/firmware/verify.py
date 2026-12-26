@@ -20,7 +20,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def affected_sectors(flash, loads):
+def affected_sectors(flash, loads, protected=()):
     """Every byte, then the full erase footprint, must belong to writable Flash."""
     origin, sector = flash["origin"], flash["sector_bytes"]
     size, capacity = flash["bytes"], flash["device_bytes"]
@@ -36,6 +36,13 @@ def affected_sectors(flash, loads):
         require((last + 1) * sector <= size, "erase outside application")
         seen.update(range(first, last + 1))
     require(seen and not seen.intersection(flash["reserved_sectors"]), "empty or reserved erase range")
+    # Installer metadata may protect a few bytes inside an otherwise valid sector.
+    # Even when the data intervals are disjoint, an erase must not touch those bytes.
+    for region in protected:
+        offset, length = region["base"] - origin, region["bytes"]
+        require(0 <= offset < capacity and 0 < length <= capacity - offset, "invalid protected range")
+        first, last = offset // sector, (offset + length - 1) // sector
+        require(not seen.intersection(range(first, last + 1)), "erase would touch a protected range")
     return sorted(seen)
 
 

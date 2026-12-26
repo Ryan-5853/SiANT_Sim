@@ -58,12 +58,13 @@ def validate(request):
     return t, phase, request["fault"]
 
 
-def descriptor(t, board):
+def descriptor(t, board, resolved):
     """Fingerprint a text fixture, never an executable or a programming image."""
+    selected = dict(resolved, target=dict(resolved["target"], target_id=t["target_id"], node_id=t["node_id"]))
     desc = dict(target_id=t["target_id"], node_id=t["node_id"], part=board["device"]["part"],
                 board_id=board["board_id"], board_revision=board["revision"],
                 profile="command", build_id="cmd.043", simulated=True, deployable=False,
-                format="siant-mock-text-v1")
+                format="siant-mock-text-v1", input_sha256=sha256(encode(selected).encode()).hexdigest())
     payload = b"SIANT OFFLINE FIXTURE\n" + encode(desc).encode("utf-8")
     return desc, payload
 
@@ -116,31 +117,58 @@ def mock_self_test(node, pools, fault):
     evidence = dict(report=report, method="mock-sram", fill_copy_ok=False)
     if (report["axi_bytes"], report["dtcm_bytes"]) != (pools["axi"]["bytes"], pools["dtcm"]["bytes"]):
         return "REPORT_MISMATCH", evidence
-    if any(len(frame) != 52 or frame[5] != node or zlib.crc32(frame[:-4]) != int.from_bytes(frame[-4:], "little")
-           for frame in tx):
+    def valid(frame):
+        return (len(frame) == 52 and frame[5] == node and
+                zlib.crc32(frame[:-4]) == int.from_bytes(frame[-4:], "little"))
+
+    if (not all(valid(frame) for frame in tx)
+            or [frame[16] for frame in tx] != [2, 0x13, 0x12]
+            or [struct.unpack_from("<II", frame, 8) for frame in tx] != [(1, 0), (1, 1), (1, 2)]):
         return "VECTOR_MISMATCH", evidence
     base, n, byte = struct.unpack_from("<III", tx[1], 20)
     dest, source, count = struct.unpack_from("<III", tx[2], 20)
     if (base, n, byte, dest, source, count) != (0x01000000, 32, 0xa5, 0x02000000, 0x01000000, 32):
         return "VECTOR_MISMATCH", evidence
-    axi[:] = bytes([byte]) * n
-    dtcm[:] = axi[:count]
+    # Play only the fixed test sequence against an isolated byte-array double.
+    # The production wire parser is exercised separately in firmware.runtime.
+    executions = 0
+    cached = tx[0]
+
+    def transfer(frame):
+        nonlocal cached, executions
+        if not valid(frame):
+            return fault == "CRC_FAILED"
+        if frame == cached and fault != "REPLAY_FAILED":
+            return True
+        if frame == tx[1]:
+            axi[:] = bytes([byte]) * n
+        elif frame == tx[2]:
+            dtcm[:] = axi[:count]
+        else:
+            return False
+        executions += 1
+        cached = frame
+        return True
+
+    transfer(tx[1])
+    transfer(tx[2])
     if fault == "SELF_TEST_FAILED":
         dtcm[-1] ^= 1
     evidence.update(source_hex=axi.hex(), destination_hex=dtcm.hex(),
                     fill_copy_ok=axi.hex() == dtcm.hex() == fixture["expected_copy_hex"])
     if not evidence["fill_copy_ok"]:
         return "SELF_TEST_FAILED", evidence
-    evidence["executions_after_retry"] = 3 if fault == "REPLAY_FAILED" else 2
+    transfer(tx[2])
+    evidence["executions_after_retry"] = executions
     if evidence["executions_after_retry"] != 2:
         return "REPLAY_FAILED", evidence
     damaged = bytearray(tx[2])
     damaged[20] ^= 1
-    evidence["bad_crc_dropped"] = (fault != "CRC_FAILED" and
-                                   zlib.crc32(damaged[:-4]) != int.from_bytes(damaged[-4:], "little"))
-    if not evidence["bad_crc_dropped"]:
+    evidence["bad_crc_dropped"] = not transfer(damaged)
+    evidence["next_frame_accepted"] = transfer(tx[2]) and executions == 2
+    if not evidence["bad_crc_dropped"] or not evidence["next_frame_accepted"]:
         return "CRC_FAILED", evidence
-    evidence.update(command_passed=True, profile="command", returned_epoch=2)
+    evidence.update(command_passed=True, profile="command")
     return "OK", evidence
 
 
@@ -149,7 +177,7 @@ def stage(request):
     target, phase, fault = validate(request)
     sample = check(SAMPLE)
     board, resources = sample["resolved"]["board"], sample["resources"]
-    artifact, payload = descriptor(target, board)
+    artifact, payload = descriptor(target, board, sample["resolved"])
     flash = resources["flash"].copy()
     digest = sha256(payload).hexdigest()
     artifact.update(flash=flash, image_sha256=digest, image_bytes=len(payload), affected_sectors=[])
