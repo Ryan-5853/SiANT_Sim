@@ -27,7 +27,9 @@ function field(label, value, note, cls) {
 function overview(r) {
   const panel = el('section', 'panel run-overview');
   const title = el('div', 'run-title');
-  const flags = [modeName[r.mode], r.precision?.toUpperCase(), scheduleName[r.schedule], unit(r.node_count, '个虚拟节点')];
+  const policy = r.kind === 'model' ? { ...scheduleName, pipeline: '异步合帧', batched: '同步合帧' } : scheduleName;
+  const flags = [modeName[r.mode], r.precision?.toUpperCase(), policy[r.schedule], unit(r.node_count, '个虚拟节点')];
+  if (r.kind === 'model' && r.windows_per_node != null) flags.push('每节点 ' + r.windows_per_node + ' 个窗口');
   if (r.rows != null && r.columns != null) flags.push(`${r.rows} × ${r.columns}`);
   const summary = el('div', 'run-meta');
   summary.append(el('h2', 'mono', r.id));
@@ -109,6 +111,9 @@ function nodeLine(n) {
     field('计算忙时', unit(n.compute_busy_ns, 'ns')), field('DMA 重叠占比', percent(n.overlap_fraction)),
     field('读取', unit(n.data_read_bytes, 'B')), field('写入', unit(n.data_write_bytes, 'B')),
     field('AXI 峰值', unit(n.peak_axi_bytes, 'B')), field('DTCM 峰值', unit(n.peak_dtcm_bytes, 'B')));
+  if (n.uart_busy_ns != null) extra.append(field('UART 忙时', millis(n.uart_busy_ns)),
+    field('DMA 排队', millis(n.dma_queue_ns)), field('最长 DMA', millis(n.longest_dma_ns)),
+    field('结束时刻', millis(n.end_ns)));
   line.append(row, extra);
   return line;
 }

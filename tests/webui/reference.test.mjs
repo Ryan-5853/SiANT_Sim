@@ -76,6 +76,25 @@ test('external mismatches include first numerical difference, never mark an unch
   assert.equal(openSimulation(greedy.attach()).index.validation.first_mismatch.expected, 11);
 });
 
+test('decoder schedules bind policy and window count before exposing per-node costs', t => {
+  for (const [schedule, n] of [['serial',1], ['row-sharded',1], ['batched',2], ['pipeline',1], ['pipeline',2]]) {
+    const f = decoderFixture(t);
+    const setup = { schedule, windows_per_node: n };
+    Object.assign(f.manifest.experiment, setup);
+    Object.assign(f.summary, setup, { submitted_batches: 120000, mcu_request_frames: 48000,
+      control_request_frames: 72000, mcu_instructions: 190000 });
+    const { index } = openSimulation(f.write());
+    assert.equal(index.windows_per_node, n);
+    assert.equal(index.mcu_request_frames, 48000);
+    assert.equal(index.schedule, schedule);
+    f.summary.windows_per_node = n === 2 ? 1 : 2;
+    assert.throws(() => openSimulation(f.write()), /windows_per_node/);
+    f.summary.windows_per_node = n;
+    f.manifest.experiment.schedule = 'unknown';
+    assert.throws(() => openSimulation(f.write()), /schedule/);
+  }
+});
+
 test('inconsistent checks, Timing numerical claims and arbitrary reference links are rejected', t => {
   const timing = decoderFixture(t, 'timing');
   const r = openSimulation(timing.directory).index;

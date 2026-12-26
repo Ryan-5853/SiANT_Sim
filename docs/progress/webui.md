@@ -223,6 +223,14 @@ SIANT_WEBUI_MODEL="$MODEL_RUN" npm test --prefix apps/manager
 
 `node --test tests/webui/route-audit.test.mjs tests/webui/jobs.test.mjs tests/webui/router.test.mjs` 覆盖单独进程异常退出、旧会话拒绝、错误恢复对象、超时和外部切换、主动断开、作业复核与日志上限。Linux 实测 79 项网页测试和 7 项相关 CTest 通过。桌面和手机证据为 `tests/webui/test-results/audit.png` 与 `audit-mobile.png`。
 
+## P6 · 调度与窗口
+
+模型页支持 `serial` 串行、`row-sharded` 按行分片、`batched` 同步合帧和 `pipeline` 异步合帧。前两项只允许每节点一个窗口，后两项支持一个或两个。清单和摘要中的调度、窗口数必须一致。兼容没有显式调度选项的早期单窗口报告。
+
+展开“调度开销、权重流量与 CPU 负载”查看提交批次、MCU 与控制请求帧、指令数，以及累计重叠与等待时间。多节点累计忙时可能超过虚拟耗时。节点详情还包含 UART 忙时、DMA 排队、最长 DMA 和结束时刻。缺失值保留为未知。
+
+已检查 16 个实际运行目录，包含 1/2/4/8 节点、三种精度及 Full 和 Timing。双窗口 W8A8 单位置样例提交 14,218 批次，包括 6,192 个 MCU 请求帧与 8,026 个控制请求帧。`SIANT_WEBUI_PIPELINE` 指定已有的双窗口异步合帧目录后，`npm test --prefix apps/manager` 会写出 `tests/webui/test-results/simulation-pipeline.png` 与 `simulation-pipeline-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

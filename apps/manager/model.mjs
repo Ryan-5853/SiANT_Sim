@@ -24,7 +24,9 @@ function inference(r, summary, model) {
     replayed_ids: ids(r.replayed_ids, model.vocab_size),
     ...fields(r, ['past', 'ttft_ns', 'kv_block', 'kv_read_bytes', 'kv_write_bytes',
       'kv_capacity_bytes', 'host_ddr_read_bytes', 'host_read_ns', 'host_sample_ns', 'ddr_allocated_bytes']),
-    ...fields(r, ['weight_read_bytes', 'distinct_weight_bytes']),
+    ...fields(r, ['weight_read_bytes', 'distinct_weight_bytes', 'compute_busy_ns', 'submitted_batches',
+      'mcu_instructions', 'control_instructions', 'mcu_request_frames', 'control_request_frames',
+      'mcu_response_frames', 'control_response_frames']),
     ...fields(r, ['tokens_per_second', 'weight_read_factor', 'cpu_busy_max_over_mean',
       'token_interval_median_ns', 'token_interval_p95_ns'], metric),
   };

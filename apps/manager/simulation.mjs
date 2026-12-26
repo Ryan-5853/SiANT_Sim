@@ -21,9 +21,22 @@ function summary(manifest, result) {
   check(['functional', 'timing', 'full'].includes(mode) && mode === experiment.mode && mode === manifest.mode, 'mode');
   const model = isModel(manifest);
   check(model || ['fill32', 'gemv-2x3', 'gemv-4096-w8a8'].includes(experiment.workload), 'workload');
-  check(model ? result.schedule === 'row-sharded' :
-    (result.schedule == null || (['serial', 'pipeline'].includes(result.schedule) &&
-     result.schedule === experiment.schedule)), 'schedule');
+  if (model) {
+    const schedule = result.schedule;
+    const multi = ['pipeline', 'batched'].includes(schedule);
+    check((multi || ['row-sharded', 'serial'].includes(schedule)) &&
+      schedule === (experiment.schedule ?? 'row-sharded'), 'schedule');
+    const n = result.windows_per_node;
+    // Original Tiny and decoder summaries had no schedule / window policy
+    // in their experiment. Those only used the single-window row scheduler.
+    if (experiment.schedule != null || experiment.windows_per_node != null || n != null) {
+      check((n === 1 || (multi && n === 2)) &&
+        n === (experiment.windows_per_node ?? (multi ? 2 : 1)), 'windows_per_node');
+    }
+  } else {
+    check(result.schedule == null || (['serial', 'pipeline'].includes(result.schedule) &&
+      result.schedule === experiment.schedule), 'schedule');
+  }
   const count = hardware.node_count;
   check([1, 2, 4, 8].includes(count) && (result.node_count == null || count === result.node_count), 'node_count');
   const seen = new Set();

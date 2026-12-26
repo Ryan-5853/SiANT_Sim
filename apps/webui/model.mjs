@@ -90,6 +90,13 @@ function inference(r) {
       stat('读取倍数', rate(r.weight_read_factor), '读取量 / 去重后大小'),
       stat('CPU 忙时比', rate(r.cpu_busy_max_over_mean), '最忙节点 / 节点均值'));
     more.append(traffic);
+    if (r.submitted_batches != null) {
+      more.firstChild.textContent = '调度开销、权重流量与 CPU 负载';
+      traffic.append(stat('已提交批次', num(r.submitted_batches), '共 ' + num(r.batch_count) + ' 个批次'),
+        stat('MCU 请求帧', num(r.mcu_request_frames), num(r.mcu_instructions) + ' 条指令'),
+        stat('控制请求帧', num(r.control_request_frames), num(r.control_instructions) + ' 条指令'),
+        stat('各节点累计重叠', ms(r.overlap_ns), '等待 DMA ' + ms(r.wait_ns)));
+    }
     panel.append(more);
   }
   const sample = r.host_sample_ns === 0 ? '采样成本设为 0' : '采样成本 ' + ms(r.host_sample_ns);

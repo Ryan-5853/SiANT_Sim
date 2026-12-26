@@ -72,6 +72,23 @@ test('route audit requires fresh, explicit confirmation and shows a verified dis
   await page.getByRole('button', { name: '关闭通路审计' }).click();
 });
 
+test('two-window decoder shows asynchronous scheduling and separate control frames', async t => {
+  const real = process.env.SIANT_WEBUI_PIPELINE;
+  const f = decoderFixture(t);
+  Object.assign(f.manifest.experiment, { schedule: 'pipeline', windows_per_node: 2 });
+  Object.assign(f.summary, { schedule: 'pipeline', windows_per_node: 2, submitted_batches: 120000,
+    mcu_request_frames: 48000, control_request_frames: 72000, mcu_instructions: 190000 });
+  const { page } = await open(t, 1440, 960, real || f.write(), '/#/simulation');
+  assert.match(await page.locator('.run-flags').innerText(), /异步合帧/);
+  assert.match(await page.locator('.run-flags').innerText(), /每节点 2 个窗口/);
+  await page.locator('.model-output summary').filter({ hasText: '调度开销' }).click();
+  assert.match(await page.locator('#sim-model').innerText(), /控制请求帧/);
+  if (real) await capture(page, 'simulation-pipeline');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#sim-model').evaluate(el => el.scrollIntoView());
+  if (real) await capture(page, 'simulation-pipeline-mobile');
+});
+
 test('decoder execution without a reference exposes layer batches without a verdict', async t => {
   const real = process.env.SIANT_WEBUI_DECODER;
   const { page } = await open(t, 1440, 960, real || decoderFixture(t).directory, '/#/simulation');
@@ -95,10 +112,11 @@ test('decoder independent verification uses field aggregates, not per-layer prec
   assert.match(await page.locator('.reference-details').innerText(), /binary32/);
   if (real) {
     await capture(page, 'simulation-reference');
-    await page.getByText('权重流量与 CPU 负载', { exact: true }).click();
+    const traffic = page.locator('.model-output summary').filter({ hasText: '权重流量与 CPU 负载' });
+    await traffic.click();
     await page.evaluate(() => scrollTo(0, 0));
     await capture(page, 'simulation-reference-overview');
-    await page.getByText('权重流量与 CPU 负载', { exact: true }).click();
+    await traffic.click();
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('.reference-batches summary').click();
