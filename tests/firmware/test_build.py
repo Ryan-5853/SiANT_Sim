@@ -161,6 +161,42 @@ class OfflineBuild(unittest.TestCase):
         self.assertFalse((self.work / "failed").exists())
         self.assertEqual(before, (self.work / "baseline/artifacts/siant-command.bin").read_bytes())
 
+    def test_generated_identity_and_startup_symbols(self):
+        self.run_cli("build", "integrity")
+        project = self.work / "integrity/project"
+        output = self.work / "integrity/artifacts"
+        manifest = project / "manifest.json"
+        original = manifest.read_bytes()
+        for name, key, value in (("capabilities.json", "deployable", True),
+                                 ("capabilities.json", "hardware_verified", True),
+                                 ("resources.json", "clock", {"cpu_hz": 1}),
+                                 ("resolved.json", "target", {"node_id": 9})):
+            with self.subTest(name=name, key=key):
+                path = project / name
+                old_data = path.read_bytes()
+                data, expected = read(path), read(manifest)
+                data[key] = value
+                path.write_text(json.dumps(data))
+                expected["source_sha256"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                manifest.write_text(json.dumps(expected))
+                with self.assertRaises(ImageError):
+                    inspect_image(project, output)
+                path.write_bytes(old_data)
+                manifest.write_bytes(original)
+        incomplete = read(manifest)
+        del incomplete["source_sha256"]["config.h"]
+        manifest.write_text(json.dumps(incomplete))
+        with self.assertRaises(ImageError):
+            inspect_image(project, output)
+        manifest.write_bytes(original)
+        linker_map = output / "siant-command.map"
+        map_data = linker_map.read_bytes()
+        linker_map.write_bytes(map_data.replace(b"_eitcm =", b"_wrong ="))
+        with self.assertRaises(ImageError):
+            inspect_image(project, output)
+        linker_map.write_bytes(map_data)
+        self.assertTrue(inspect_image(project, output)["verified"])
+
     def test_corruption(self):
         self.run_cli("build", "good")
         project = self.work / "good/project"

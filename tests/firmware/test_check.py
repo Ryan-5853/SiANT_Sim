@@ -141,6 +141,14 @@ class Check(unittest.TestCase):
         self.reject("board.clock.boost", True, "UNSUPPORTED")
         self.reject("board.clock.flash_latency", 0, "UNSUPPORTED")
 
+    def test_baud_near_divider_midpoint(self):
+        self.change("board.command.baud", 4706000)
+        self.change("board.command.max_error_ppm", 19500)
+        # The closer integer divisor 25 has a larger actual baud error (19975 ppm).
+        uart = self.run_cli()["resources"]["uart"]
+        self.assertEqual((uart["brr"], uart["actual_baud"], uart["error_ppm_ceil"]), (26, 4615385, 19256))
+        self.reject("board.command.max_error_ppm", 19255, "BAUD")
+
     def test_partitions(self):
         for i in range(4):
             with self.subTest(partition=i):
