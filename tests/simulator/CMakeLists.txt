@@ -21,6 +21,18 @@ if(SIANT_MODEL_DIR)
         TIMEOUT 1800 RUN_SERIAL TRUE)
 endif()
 
+add_test(NAME p6.paired_scan
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/paired_scan.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim" "missing" "Sweep.matrix" "Sweep.invalid")
+set_tests_properties(p6.paired_scan PROPERTIES LABELS "p6" TIMEOUT 90)
+if(SIANT_MODEL_DIR AND SIANT_REFERENCE_PYTHON)
+    add_test(NAME p6.paired_scan_assets
+        COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/paired_scan.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim" "${SIANT_MODEL_DIR}" "Sweep.assets")
+    set_tests_properties(p6.paired_scan_assets PROPERTIES
+        LABELS "p6;model-assets" TIMEOUT 2400 RUN_SERIAL TRUE)
+endif()
+
 add_executable(siant-qwen-test qwen.cpp)
 add_executable(siant-qwen-device-test qwen_device.cpp)
 target_link_libraries(siant-qwen-device-test PRIVATE siant_qwen_device)
