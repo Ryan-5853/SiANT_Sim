@@ -44,6 +44,14 @@ function inference(r) {
   panel.id = 'sim-model';
   panel.append(heading(name, [model.layers + ' 层', model.heads + ' 个注意力头', model.kv_heads + ' 个 KV 头',
     '上下文 ' + num(model.context)].join(' · ')));
+  if (model.model_id) {
+    const identity = el('details', 'model-id');
+    identity.append(el('summary', '', `${model.model_id} · ${num(r.batch_count)} 个批次`),
+      el('p', 'mono', '模型修订 ' + model.revision),
+      el('p', 'mono', '映像 SHA-256 ' + model.image_sha256),
+      el('p', '', '映像 ' + bytes(model.image_bytes) + ' · DDR 已分配 ' + bytes(r.ddr_allocated_bytes)));
+    panel.append(identity);
+  }
   const stats = el('div', 'model-metrics');
   stats.append(stat('已提交位置', num(r.past) + ' / ' + num(model.context), stops[r.stop_reason]),
     stat('KV 读取', bytes(r.kv_read_bytes), '写入 ' + bytes(r.kv_write_bytes)),
@@ -59,7 +67,8 @@ function inference(r) {
   if (ids.length) {
     const output = el('details', 'model-output');
     const gaps = r.token_times_ns.slice(1).map((n, i) => n - r.token_times_ns[i]).sort((a, b) => a - b);
-    const percentile = q => ms(gaps[Math.ceil(gaps.length * q) - 1]);
+    const percentile = q => ms((q === .5 ? r.token_interval_median_ns : r.token_interval_p95_ns) ??
+      gaps[Math.ceil(gaps.length * q) - 1]);
     const tail = gaps.length ? ` · 间隔 P50 ${percentile(.5)} · P95 ${percentile(.95)}` : '';
     output.append(el('summary', '', `${timing ? '回放' : '生成'} ${ids.length} 个 token${tail}`));
     const list = el('div');
@@ -70,6 +79,18 @@ function inference(r) {
     });
     output.append(list);
     panel.append(output);
+  }
+  if (r.weight_read_bytes != null || r.cpu_busy_max_over_mean != null) {
+    const more = el('details', 'model-output');
+    const rate = x => x == null ? '未知' : x.toFixed(3) + ' ×';
+    more.append(el('summary', '', '权重流量与 CPU 负载'));
+    const traffic = el('div');
+    traffic.append(stat('读取权重', bytes(r.weight_read_bytes)),
+      stat('权重去重后', bytes(r.distinct_weight_bytes)),
+      stat('读取倍数', rate(r.weight_read_factor), '读取量 / 去重后大小'),
+      stat('CPU 忙时比', rate(r.cpu_busy_max_over_mean), '最忙节点 / 节点均值'));
+    more.append(traffic);
+    panel.append(more);
   }
   const sample = r.host_sample_ns === 0 ? '采样成本设为 0' : '采样成本 ' + ms(r.host_sample_ns);
   panel.append(el('p', 'run-note',
@@ -91,6 +112,29 @@ function layerTable(step) {
     line.insertCell().textContent = num(layer.producer_batch);
   }
   return table;
+}
+
+function referenceDetails(step) {
+  const area = el('div', 'reference-details');
+  const ref = step.reference;
+  if (ref) {
+    area.append(el('p', 'position-error',
+      `${num(ref.elements)} 项 · binary32 不同 ${num(ref.differing_binary32)} 项 · 位置校验${ref.numeric_valid ? '通过' : '未通过'}`));
+    if (ref.greedy && ref.reference_greedy) area.append(el('p', 'position-error',
+      `最高分 ID ${ref.greedy.id} · 参考 ID ${ref.reference_greedy.id} · 前两项分差 ${sci(ref.greedy.margin)}`));
+    const errors = el('div', 'reference-errors');
+    for (const [key, value] of Object.entries(ref.max_abs_by_field)) errors.append(stat(key, sci(value)));
+    area.append(el('p', 'position-error', '各字段最大绝对误差'), errors);
+  } else area.append(el('p', 'position-skip', '此位置无独立参考记录，以下仅列出每层结果的生产批次。'));
+  if (step.layers.length) {
+    const production = el('details', 'reference-batches');
+    production.append(el('summary', '', `逐层生产批次 · ${step.layers.length} 层`));
+    const grid = el('div', 'reference-grid');
+    for (const item of step.layers) grid.append(stat('层 ' + item.layer, '#' + num(item.producer_batch)));
+    production.append(grid);
+    area.append(production);
+  }
+  return area;
 }
 
 function mismatchText(m) {
@@ -133,7 +177,7 @@ function positions(api, run) {
     const timing = el('p', 'position-range', `${num(p.start_ns)} – ${num(p.end_ns)} ns · Host 读取 ${host}`);
     const layers = el('div', 'layer-area');
     detail.replaceChildren(title, timing, layers);
-    if (!run.numeric_checked) {
+    if (!run.numeric_checked && !run.executed_numeric) {
       layers.append(el('p', 'position-skip', run.mode === 'timing' ? '仅记录时序，未执行逐层校验。' : '本次运行未提供逐层校验。'));
       return;
     }
@@ -143,6 +187,10 @@ function positions(api, run) {
       if (id !== revision || !detail.isConnected) return;
       if (step.id !== run.id || step.repetition !== run.repetition ||
           !Object.entries(p).every(([key, value]) => value === step[key])) throw new Error();
+      if (run.executed_numeric) {
+        layers.replaceChildren(referenceDetails(step));
+        return;
+      }
       layers.replaceChildren(step.layers.length ? layerTable(step) :
         el('p', 'position-skip', '此位置无已记录的层。'));
       layers.append(el('p', 'position-error', '位置最大绝对误差 ' + sci(p.max_abs_error)));
@@ -165,6 +213,8 @@ function positions(api, run) {
     plot.append(button);
   });
   select(positions[first?.position ?? 0]);
+  if (review.independent) root.append(el('p', 'run-note',
+    `独立参考已核对三份摘要 · 已比较 ${review.positions_checked} / ${positions.length} 个位置 · ${num(review.elements)} 项 · binary32 不同 ${num(review.differing_binary32)} 项。误差按位置和字段汇总。`));
   if (review.numeric_checked) root.append(el('p', 'run-note',
     `参考 ${review.reference} · 全局最大绝对误差 ${sci(review.max_abs_error)} · atol ${sci(review.atol)} · rtol ${sci(review.rtol)}`));
   return root;

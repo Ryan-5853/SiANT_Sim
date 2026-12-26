@@ -200,6 +200,18 @@ SIANT_WEBUI_MODEL="$MODEL_RUN" npm test --prefix apps/manager
 
 已用两套 Tiny 模型、F32/W8A8/W4A8、Full/Timing 共 12 项真实仿真目录，以及两套带轨迹的 Full 和一个超时样例检查。可选环境变量 `SIANT_WEBUI_MATRIX` 指向含 `tiny-{zero,dense}-{f32,w8a8,w4a8}-{full,timing}` 子目录的矩阵，`SIANT_WEBUI_TIMEOUT` 指向初始位置超时的样例。实测 68 项 WebUI 测试通过，覆盖延迟响应、窄屏生产批次可见性与异常输入。截图见 `tests/webui/test-results/simulation-model.png`、`simulation-model-mobile.png`、`simulation-model-replay-mobile.png`。
 
+## P5 · 解码器与独立参考
+
+`--simulation` 接受 SmolLM2-135M 的 `decoder` 目录。只载入三份摘要，以及可选的 `reference-check.json`（上限 2 MiB）。报告保留模型修订、映像摘要、映像大小、批次数、权重流量、CPU 忙时比和各层的生产批次。不读取映像、分词文件、批次明细、轨迹、计划或向量，不返回生成文本和输入路径。
+
+1. 无独立检查记录时，完整执行标为“已执行数值运算、未独立验证”。探测超时和 Timing 模式均不显示独立校验结论。
+2. 附独立检查记录时，核对 `manifest.json`、`summary.json`、`validation-summary.json` 三份原始字节的 SHA-256，以及实验、精度、模型修订、映像、输入和生成 ID。检查逐位置计数、最大误差和首差。内容不匹配时拒绝加载。管理服务不会重新运行参考计算，也不会读取完整 `validation.json` 验证向量。运行目录来自操作者信任的本地来源。
+3. `GET /api/v1/simulation` 的 `executed_numeric` 标明执行与否，`validation.independent=true` 表明具有匹配的独立参考记录。位置接口 `GET /api/v1/simulation/validation/{position}` 的 `reference` 含八个字段各自的最大绝对误差、binary32 差异数、最高分 ID 与参考 ID。自由生成发生首差时仅标注已经比较的位置。层记录只展示生产批次。
+
+已用 F32、W8A8、W4A8 各一套固定前缀、贪心生成和 Timing 回放目录联调，另读初始探测失败样例。六份独立检查报告均匹配。固定前缀每次比较 1,029,504 项，贪心生成每次比较 1,176,576 项。最大批次数为 468,216，浏览器每次仅取一个位置的 30 层记录。
+
+运行 `npm test --prefix apps/manager` 可复现测试。可选环境变量 `SIANT_WEBUI_DECODER` 指向未附独立检查的 Full 成功目录，`SIANT_WEBUI_PROBE` 指向首个探测超时目录，`SIANT_WEBUI_REFERENCE` 指向附有独立检查的 Full 成功目录。实际截图为 `tests/webui/test-results/simulation-decoder.png`、`simulation-reference-overview.png`、`simulation-reference.png` 和 `simulation-reference-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

@@ -50,8 +50,10 @@ function overview(r) {
     stats.append(field('Timing 模式', '仅时序', '未执行数值校验'));
   } else {
     const verified = r.numeric_checked && r.numeric_valid != null;
-    const status = verified ? (r.numeric_valid ? '通过' : '未通过') : r.numeric_checked === false ? '未校验' : '未知';
-    stats.append(field('数值校验', status, modeName[r.mode] + ' 模式',
+    const status = verified ? (r.numeric_valid ? '通过' : '未通过') : r.executed_numeric ? '未独立验证' :
+      r.numeric_checked === false ? '未校验' : '未知';
+    const note = r.executed_numeric && !verified && success ? '已执行数值运算' : modeName[r.mode] + ' 模式';
+    stats.append(field(r.validation?.independent ? '独立参考校验' : '数值校验', status, note,
       verified ? (r.numeric_valid ? 'run-valid' : 'run-invalid') : null));
   }
   if (r.kind === 'model' && r.token_times_ns.length) {

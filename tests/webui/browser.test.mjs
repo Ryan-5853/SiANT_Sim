@@ -10,6 +10,7 @@ import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
+import { decoderFixture } from './reference-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
@@ -44,6 +45,43 @@ async function capture(page, name) {
   await page.screenshot({ path: evidence + name + '.png', fullPage: ['desktop', 'mobile'].includes(name) });
   if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
 }
+
+test('decoder execution without a reference exposes layer batches without a verdict', async t => {
+  const real = process.env.SIANT_WEBUI_DECODER;
+  const { page } = await open(t, 1440, 960, real || decoderFixture(t).directory, '/#/simulation');
+  await page.locator('.reference-batches summary').click();
+  assert.equal(await page.locator('.reference-grid .model-stat').count(), 30);
+  assert.match(await page.locator('.run-stats').innerText(), /未独立验证/);
+  assert.doesNotMatch(await page.locator('#simulation-view').innerText(), /校验通过|最大绝对误差/);
+  assert.equal(await page.locator('.model-layers').count(), 0);
+  if (real) await capture(page, 'simulation-decoder');
+});
+
+test('decoder independent verification uses field aggregates, not per-layer precision claims', async t => {
+  const real = process.env.SIANT_WEBUI_REFERENCE;
+  const { page } = await open(t, 1440, 960, real || decoderFixture(t).attach(), '/#/simulation');
+  await page.locator('.reference-errors').waitFor();
+  assert.match(await page.locator('.run-stats').innerText(), /独立参考校验/);
+  assert.equal(await page.locator('.reference-errors .model-stat').count(), 8);
+  await page.locator('.position-chart button').last().click();
+  await page.locator('.reference-errors').waitFor();
+  assert.equal(await page.locator('.model-layers').count(), 0);
+  assert.match(await page.locator('.reference-details').innerText(), /binary32/);
+  if (real) {
+    await capture(page, 'simulation-reference');
+    await page.getByText('权重流量与 CPU 负载', { exact: true }).click();
+    await page.evaluate(() => scrollTo(0, 0));
+    await capture(page, 'simulation-reference-overview');
+    await page.getByText('权重流量与 CPU 负载', { exact: true }).click();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.reference-batches summary').click();
+  await page.locator('#sim-steps').evaluate(el => el.scrollIntoView());
+  assert.equal(await page.locator('.reference-grid .model-stat').count(), 30);
+  if (real) await capture(page, 'simulation-reference-mobile');
+  await page.setViewportSize({ width: 320, height: 860 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
 
 test('model position selection rejects a late response and displays the right producer on mobile', async t => {
   const real = process.env.SIANT_WEBUI_MODEL;

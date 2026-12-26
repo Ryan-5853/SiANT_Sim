@@ -60,8 +60,9 @@ function summary(manifest, result) {
 }
 
 function readRun(dir, extras, comparison = false) {
-  const manifest = readJSON(dir, 'manifest.json', 256 * 1024);
-  if (!comparison && isModel(manifest)) return readModel(dir, manifest, extras, summary);
+  const digests = new Map();
+  const manifest = readJSON(dir, 'manifest.json', 256 * 1024, digests);
+  if (!comparison && isModel(manifest)) return readModel(dir, manifest, extras, summary, digests);
   const { repetitions, ...latest } = readJSON(dir, 'result.json', 16 * 1024 * 1024);
   const records = repetitions ?? [latest];
   check(Array.isArray(records) && records.length > 0 && records.length <= 64 &&

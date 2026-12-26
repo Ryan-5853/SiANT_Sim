@@ -1,8 +1,10 @@
 import { check, fields, nonnegative, object, readJSON } from './report-files.mjs';
 import { timelines } from './timeline.mjs';
+import { decoder, verifyReference } from './reference.mjs';
 
 const tiny = new Set(['tiny-zero', 'tiny-dense']);
-export const isModel = manifest => tiny.has(manifest.experiment?.workload);
+export const isModel = manifest => tiny.has(manifest.experiment?.workload) ||
+  ['decoder', 'smollm2-135m'].includes(manifest.experiment?.workload);
 const positive = value => nonnegative(value) && value > 0;
 const metric = value => Number.isFinite(value) && value >= 0;
 const maxPositions = 512;
@@ -22,10 +24,17 @@ function inference(r, summary, model) {
     replayed_ids: ids(r.replayed_ids, model.vocab_size),
     ...fields(r, ['past', 'ttft_ns', 'kv_block', 'kv_read_bytes', 'kv_write_bytes',
       'kv_capacity_bytes', 'host_ddr_read_bytes', 'host_read_ns', 'host_sample_ns', 'ddr_allocated_bytes']),
-    ...fields(r, ['tokens_per_second'], metric),
+    ...fields(r, ['weight_read_bytes', 'distinct_weight_bytes']),
+    ...fields(r, ['tokens_per_second', 'weight_read_factor', 'cpu_busy_max_over_mean',
+      'token_interval_median_ns', 'token_interval_p95_ns'], metric),
   };
   check(['max_new_tokens', 'prefix_complete', 'eos', 'probe', 'reset', 'error'].includes(r.stop_reason) &&
     nonnegative(total) && nonnegative(result.past) && result.past <= model.context, 'inference');
+  if (result.weight_read_factor != null) {
+    check(positive(result.distinct_weight_bytes) && nonnegative(result.weight_read_bytes) &&
+      Math.abs(result.weight_read_bytes / result.distinct_weight_bytes - result.weight_read_factor) <= 1e-7,
+    'weight_read_factor');
+  }
   const timing = mode === 'timing';
   const outputs = timing ? result.replayed_ids : result.generated_ids;
   check(!(timing ? result.generated_ids : result.replayed_ids).length, 'output_mode');
@@ -78,7 +87,15 @@ function validation(v, r, report, model, extras) {
       ...fields(item, ['position', 'input_id', 'start_ns', 'end_ns', 'host_start_ns', 'past_after']) };
     check(Object.keys(position).every(k => (step[k] ?? null) === position[k]), 'validation.step');
     const layers = [];
-    if (checked) {
+    if (report.executed_numeric) {
+      check(Array.isArray(step.layers) && step.layers.length <= model.layers &&
+        (r.status !== 'OK' || step.layers.length === model.layers), 'validation.batches');
+      for (const row of step.layers) {
+        check(object(row) && row.layer === layers.length && positive(row.producer_batch) &&
+          row.valid == null && row.max_abs_error == null, 'validation.batch');
+        layers.push({ layer: row.layer, producer_batch: row.producer_batch });
+      }
+    } else if (checked) {
       check(Array.isArray(step.layers) && step.layers.length <= model.layers &&
         (!valid || step.layers.length === model.layers), 'validation.layers');
       for (const layer of step.layers) {
@@ -106,22 +123,29 @@ function validation(v, r, report, model, extras) {
   return { positions, validation: review };
 }
 
-export function readModel(dir, manifest, extras, summary) {
-  const r = readJSON(dir, 'summary.json', 512 * 1024);
-  const v = readJSON(dir, 'validation-summary.json', 2 * 1024 * 1024);
+export function readModel(dir, manifest, extras, summary, digests) {
+  const r = readJSON(dir, 'summary.json', 512 * 1024, digests);
+  const v = readJSON(dir, 'validation-summary.json', 2 * 1024 * 1024, digests);
   const report = summary(manifest, r);
   const m = manifest.model;
-  check(object(m) && m.id === report.workload && ['f32', 'w8a8', 'w4a8'].includes(r.precision) &&
+  const internal = tiny.has(report.workload);
+  check(object(m) && (!internal || m.id === report.workload) && ['f32', 'w8a8', 'w4a8'].includes(r.precision) &&
     m.precision === r.precision && manifest.experiment.precision === r.precision &&
     positive(m.context) && positive(m.vocab_size) && positive(m.layers) && m.layers <= 64 &&
     positive(m.heads) && positive(m.kv_heads) && m.kv_heads <= m.heads && positive(r.repetition),
   'model');
   const model = fields(m, ['context', 'layers', 'hidden_size', 'heads', 'kv_heads', 'head_dim',
     'vocab_size', 'image_bytes'], positive);
-  Object.assign(report, { model }, inference(r, report, model), validation(v, r, report, model, extras));
+  Object.assign(report, { model }, inference(r, report, model));
+  if (!internal) {
+    decoder(manifest, r, report);
+    check(v.executed_numeric === report.executed_numeric, 'decoder.validation');
+  }
+  Object.assign(report, validation(v, r, report, model, extras));
+  if (!internal) verifyReference(dir, manifest, digests, report, extras);
   // Tiny can provide a bounded trace. Never open a model plan, result or raw
   // validation file. No fallback to endpoint batches from unknown summaries.
-  if (manifest.experiment.trace && manifest.experiment.repetitions === 1) {
+  if (internal && manifest.experiment.trace && manifest.experiment.repetitions === 1) {
     const [trace] = timelines(dir, manifest, [{}], [report]);
     if (trace) extras.set('timeline', trace);
   }

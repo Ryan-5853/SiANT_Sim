@@ -1,5 +1,6 @@
 import { openSync, closeSync, constants, fstatSync, readSync, realpathSync, lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 
 const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
 export const object = item => item && typeof item === 'object' && !Array.isArray(item);
@@ -36,7 +37,7 @@ function parse(text, name) {
 // The CLI selects a trusted local directory once. Pin its descriptor while
 // opening fixed names on Linux. Never follow report links, named
 // pipes, manifest references or a filename received from the HTTP client.
-export function readJSON(dir, name, limit) {
+export function readJSON(dir, name, limit, digests) {
   let fd;
   try {
     fd = openSync(`/proc/self/fd/${dir}/${name}`, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
@@ -50,7 +51,11 @@ export function readJSON(dir, name, limit) {
       size += count;
     }
     check(size === stat.size, name);
-    return parse(new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, size)), name);
+    const bytes = data.subarray(0, size);
+    // Hash exactly the bytes parsed from this descriptor. Do not reopen a
+    // path to validate a reference report after the contents may have changed.
+    digests?.set(name, createHash('sha256').update(bytes).digest('hex'));
+    return parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes), name);
   } catch {
     throw new Error(`仿真结果无效，检查 ${name} 的文件类型、大小、UTF-8 与 JSON 格式`);
   } finally {

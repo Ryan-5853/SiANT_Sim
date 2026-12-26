@@ -38,6 +38,18 @@
 .model-layers :is(th,td) { padding: 5px 0; border-bottom: 1px solid var(--line); }
 .model-layers :is(th,td):first-child { text-align: left; }
 
+.model-id { margin: -3px var(--gutter) 11px; }
+.model-id summary, .reference-batches summary { font-size: 13px; color: #1857ad; cursor: pointer; }
+.model-id p { font-size: 12px; color: var(--dim); line-height: 1.65; }
+.model-id p:first-of-type { margin-top: 5px; }
+.reference-errors, .reference-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; margin: 7px 0; }
+.reference-errors .model-stat, .reference-grid .model-stat { padding: 3px 5px; border-radius: 5px; background: #eaf1fc; }
+.reference-details .model-stat b { font-size: 12px; font-weight: 500; }
+.reference-batches summary { padding: 5px 0; }
+@media (max-width: 480px) {
+  .reference-grid, .reference-errors { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .reference-details .model-stat b { font-size: 11px; }
+}
 @media (max-width: 1060px) {
   .model-split { grid-template-columns: minmax(0,1fr); }
   .position-detail { border-left: 0; border-top: 1px solid var(--line); }
