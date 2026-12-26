@@ -9,7 +9,10 @@
 .job-tabs button { height: 45px; color: var(--muted); border-bottom: 2px solid transparent; }
 .job-tabs [aria-pressed="true"] { color: var(--primary); border-color: var(--primary); font-weight: 620; }
 .job-body { padding: 18px 22px 22px; font-size: 13px; }
-#job-warning, #review-note { background: #fff3d8; color: #8d5410; padding: 10px 14px; margin-bottom: 14px; border-radius: 7px; }
+#job-warning, #review-note, #admission-note { background: #fff3d8; color: #8d5410; padding: 10px 14px; margin-bottom: 14px; border-radius: 7px; }
+#admission-note { margin-top: 14px; }
+#admission-ttl { font-weight: 600; margin: 0 0 6px; }
+.job-phase[data-phase="awaiting_host"] { background: #fff3d8; color: #8d5410; }
 #catalog, #job-summary { background: #f0f5fd; border-radius: 9px; padding: 14px 16px; display: grid; gap: 4px; }
 #catalog strong, #job-summary strong { font-size: 15px; }
 #catalog small, #job-summary small, .job-row small, #digest { color: var(--muted); overflow-wrap: anywhere; }

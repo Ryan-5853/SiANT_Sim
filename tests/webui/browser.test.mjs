@@ -128,6 +128,34 @@ test('age, REPORT-only state, exact version and update filters use distinct evid
   await page.locator('#sim-a .different').filter({ hasText: '摘要不符' }).waitFor();
 });
 
+test('Host admission separates command evidence from return to service on desktop and mobile', async t => {
+  const { page, service: { cluster, router, queue } } = await open(t, 1440, 960, undefined, '', { tickMs: 0 });
+  cluster.host.allowAdmission('sim-a', false);
+  const plan = queue.preview({ target_ids: ['sim-a', 'sim-b'], profile: 'command' });
+  const job = queue.submit({ preview_id: plan.preview_id, plan_digest: plan.plan_digest,
+    idempotency_key: 'admission-test' });
+  for (let i = 0; i < 12; i++) queue.tick();
+  await page.locator('#last-job').filter({ hasText: '待 Host 接纳' }).click();
+  await page.locator('#admission-note').waitFor();
+  assert.match(await page.locator('#job-summary').innerText(), /调试通路已释放/);
+  assert.equal(await page.locator('#review-job').isVisible(), false);
+  assert.equal(await page.locator('#retry-job').isVisible(), false);
+  assert.equal(await page.locator('#admit-host').isDisabled(), true);
+  await page.locator('#admission-ttl').filter({ hasText: '还可用' }).waitFor();
+  await capture(page, 'host-admission');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('#jobs').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.locator('#confirm-host').check();
+  await capture(page, 'host-admission-mobile');
+  cluster.host.allowAdmission('sim-a', true);
+  await page.locator('#admit-host').click();
+  await page.locator('#job-summary').filter({ hasText: '已停止后续任务' }).waitFor();
+  assert.match(await page.locator('#job-items').innerText(), /模拟 Host 已接纳/);
+  assert.equal(queue.get(job.job_id).items[0].writes, 1);
+  assert.equal(router.adapter.history.length, 1);
+  assert.equal(cluster.get('sim-a').maintenance, false);
+});
+
 test('host drain is visible before selection and a later callback cannot reopen the MCU', async t => {
   const { page, service } = await open(t);
   const { cluster, queue, router } = service;

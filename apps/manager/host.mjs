@@ -15,7 +15,7 @@ export class MockHost {
     for (const target of cluster.targets.values()) {
       const id = target.target_id;
       this.#entries.set(id, {
-        owned: target.refresh === 'host', paused: false, available: true, generation: 1n,
+        owned: target.refresh === 'host', paused: false, available: true, generation: 1n, allowAdmission: true,
         pending: new Map(), submitted: 0n, responded: 0n, changed_at_ms: cluster.clock(),
       });
       target.host = this.inspect(id);
@@ -99,6 +99,21 @@ export class MockHost {
       this.#changed(id);
     }
     return this.inspect(id);
+  }
+
+  // Only the in-process Host test double controls this policy. Having no
+  // inflight work is necessary for a handoff, but is not permission to resume.
+  allowAdmission(id, enabled) {
+    const entry = this.#entries.get(id);
+    if (!entry?.owned || typeof enabled !== 'boolean') throw new Error('无此模拟 Host 端点');
+    entry.allowAdmission = enabled;
+  }
+
+  admission(id) {
+    const entry = this.#entries.get(id);
+    if (!this.ready(id)) return 'HOST_PENDING';
+    if (!entry.owned) return 'UNMANAGED';
+    return entry.allowAdmission ? 'OK' : 'HOST_DENIED';
   }
 
   ready(id) {

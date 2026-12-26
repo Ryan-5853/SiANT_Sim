@@ -20,7 +20,10 @@ class Probe {
   catalog() {
     return {
       build_id: 'cmd.043', part: 'STM32H723ZET6', firmware_revision: this.revision,
-      capabilities: { board_id: 'h723-lab', revision: 'A' }, resources: { flash: this.flash },
+      capabilities: { board_id: 'h723-lab', revision: 'A', synthetic: true, deployable: false,
+        hardware_verified: false, profile: 'command', data_port: false, isa: '0.1', max_batch: 16,
+        ops: ['NOP','HALT','RESET','REPORT','COPY','FILL'],
+        pools: { axi: { bytes: 262144 }, dtcm: { bytes: 98304 } } }, resources: { flash: this.flash },
     };
   }
 
@@ -35,7 +38,24 @@ class Probe {
       image_sha256: String(item.node_id).repeat(64), flash: this.flash, affected_sectors: [0],
       image_bytes: 350, input_sha256: 'a'.repeat(64), format: 'siant-mock-text-v1',
     };
-    return { ok: code === 'OK', code, evidence: { phase }, artifact };
+    const evidence = {
+      phase, code, ok: code === 'OK', node_id: item.node_id, target_id: item.target_id,
+      image_sha256: artifact.image_sha256, build_id: artifact.build_id, generation: Number(item.generation ?? 0),
+      simulated: true, hardware_verified: false,
+    };
+    if (phase === 'identity') Object.assign(evidence, {
+      expected_uid: item.expected_uid, actual_uid: item.actual_uid, part: item.part,
+      board_revision: item.board_revision, flash_bytes: this.flash.bytes, partition: '00', matches: 1, boost: false,
+    });
+    if (phase === 'writing') Object.assign(evidence, { write_started: true, write_completed: true,
+      bytes_written: artifact.image_bytes, affected_sectors: artifact.affected_sectors });
+    if (phase === 'reset') evidence.reset_completed = true;
+    if (phase === 'verify') Object.assign(evidence, { content_verified: true, readback_sha256: artifact.image_sha256 });
+    if (phase === 'startup') Object.assign(evidence, { startup_observed: true, running_build: artifact.build_id });
+    if (phase === 'self_test') Object.assign(evidence, { profile: 'command', command_passed: code === 'OK',
+      fill_copy_ok: true, bad_crc_dropped: true, next_frame_accepted: true,
+      report: { node_id: item.node_id, state: 'IDLE', axi_bytes: 262144, dtcm_bytes: 98304 } });
+    return { ok: code === 'OK', code, evidence, artifact };
   }
 }
 
@@ -339,6 +359,144 @@ test('a cancelled retry cannot put a previously failed node back in service', t 
   queue.submit(request(preview({ target_ids: ['sim-b'] }), 'retry-complete'));
   finish();
   assert.equal(cluster.get('sim-b').maintenance, false);
+});
+
+test('a successful flag cannot override contradictory readback, identity or pool evidence during admission', t => {
+  for (const [phase, corrupt] of [
+    ['verify', e => e.readback_sha256 = 'b'.repeat(64)],
+    ['identity', e => e.actual_uid = 'DEMO-UID-OTHER'],
+    ['writing', e => e.write_completed = false],
+    ['reset', e => e.reset_completed = false],
+    ['startup', e => e.running_build = 'old'],
+    ['self_test', e => e.report.axi_bytes = 0],
+    ['self_test', e => e.report.node_id = 11],
+    ['self_test', e => e.command_passed = false],
+  ]) {
+    const { cluster, queue, firmware, request, preview, finish } = rig(t);
+    const original = firmware.stage.bind(firmware);
+    firmware.stage = (...args) => {
+      const result = original(...args);
+      if (args[0] === phase) corrupt(result.evidence);
+      return result;
+    };
+    const id = queue.submit(request(preview({ target_ids: ['sim-a'] }))).job_id;
+    finish();
+    const item = queue.get(id).items[0];
+    assert.equal(item.error, 'COMMAND_EVIDENCE');
+    assert.equal(item.phase, 'review');
+    if (phase === 'identity') assert.equal(item.writes, 0);
+    if (phase === 'writing') assert.equal(item.write_unknown, true);
+    assert.equal(firmware.calls.at(-1)[0], phase);
+    assert.equal(item.admission, undefined);
+    assert.equal(cluster.host.submit('sim-a'), null);
+    assert.notEqual(versionState(cluster.get('sim-a'), cluster.clock()), 'verified');
+  }
+});
+
+function waitingForHost(t, file) {
+  const kit = rig(t, file);
+  const { cluster, queue, request, preview, finish } = kit;
+  cluster.host.allowAdmission('sim-a', false);
+  const requestBody = request(preview({ target_ids: ['sim-a','sim-b'] }));
+  const id = queue.submit(requestBody).job_id;
+  finish();
+  const job = queue.get(id);
+  assert.equal(job.status, 'awaiting_host');
+  const confirmation = { service_id: cluster.serviceId, revision: job.revision, confirmed: true, plan_digest: job.plan_digest };
+  return { ...kit, id, confirmation, requestBody, job };
+}
+
+test('admission waits for the Host after releasing the route and never replays a write or old execution', t => {
+  const { id, confirmation, requestBody, job, cluster, queue, router, firmware, journal, preview } = waitingForHost(t);
+  const target = cluster.get('sim-a');
+  assert.equal(target.maintenance, true);
+  assert.equal(job.counts.awaiting_host, 1);
+  assert.equal(job.counts.review, 0);
+  assert.equal(job.counts.not_run, 1);
+  assert.equal(target.pending_update.phase, 'awaiting_host');
+  assert.equal(target.fields.task, undefined);
+  assert.equal(target.fields.state, undefined);
+  assert.equal(cluster.host.submit('sim-a'), null);
+  assert.equal(router.status().owner, null);
+  assert.equal(router.status().fault, null);
+  assert.equal(queue.submit(requestBody).job_id, id);
+  assert.throws(() => preview({ target_ids: ['sim-a'] }), { code: 'HOST_ADMISSION' });
+  assert.throws(() => queue.admit(id, confirmation), { code: 'HOST_DENIED' });
+  assert.throws(() => queue.review(id, confirmation), { code: 'REVIEW_REQUIRED' });
+  cluster.host.allowAdmission('sim-a', true);
+  for (const change of [{ service_id: 'old' }, { revision: '0' }, { confirmed: false }, { plan_digest: 'old' }]) {
+    assert.throws(() => queue.admit(id, { ...confirmation, ...change }), { code: 'STALE_ADMISSION' });
+  }
+  const terminal = router.acquire('sim-b', 'console');
+  const calls = firmware.calls.length;
+  const selects = router.adapter.history.length;
+  const save = journal.save;
+  journal.save = () => { throw new Error('mock storage full'); };
+  assert.throws(() => queue.admit(id, confirmation), /mock storage full/);
+  journal.save = save;
+  assert.equal(queue.get(id).status, 'awaiting_host');
+  assert.equal(target.maintenance, true);
+  const resumed = queue.admit(id, confirmation);
+  assert.equal(resumed.status, 'stopped');
+  assert.equal(resumed.items[0].phase, 'passed');
+  assert.equal(resumed.items[0].admission.accepted, true);
+  assert.equal(resumed.items[0].writes, 1);
+  assert.equal(resumed.items[1].phase, 'not_run');
+  assert.equal(firmware.calls.length, calls);
+  assert.equal(router.adapter.history.length, selects);
+  assert.equal(router.status().confirmed_target, 'sim-b');
+  assert.equal(target.maintenance, false);
+  assert.equal(target.fields.state.value, 'IDLE');
+  cluster.hostTick();
+  assert.equal(target.fields.progress, undefined);
+  assert.equal(target.fields.task, undefined);
+  assert.equal(target.pending_update, null);
+  assert.ok(cluster.host.submit('sim-a'));
+  assert.throws(() => queue.admit(id, confirmation), { code: 'STALE_ADMISSION' });
+  assert.throws(() => preview({ target_ids: ['sim-a'], retry_of: id }), { code: 'NOT_RETRYABLE' });
+  assert.equal(preview({ target_ids: ['sim-b'], retry_of: id }).items.length, 1);
+  router.release(terminal, terminal.token);
+});
+
+test('Host admission rejects expired, replaced or invalid observations and incompatible capabilities', t => {
+  for (const [expected, mutate] of [
+    ['ADMISSION_EXPIRED', ({ cluster, job }) => { cluster.clock = () => job.items[0].admission.expires_ms; }],
+    ['ADMISSION_EXPIRED', ({ cluster, job }) => { cluster.clock = () => job.items[0].admission.observed_at_ms - 1; }],
+    ['ADMISSION_EXPIRED', ({ cluster }) => { cluster.maintenance('sim-a', false); cluster.maintenance('sim-a', true); }],
+    ['COMMAND_EVIDENCE', ({ cluster }) => cluster.observe('sim-a', 'diagnostic', { running_image_sha256: 'f'.repeat(64) })],
+    ['COMMAND_EVIDENCE', ({ firmware }) => { firmware.revision = 'new-revision'; }],
+    ['MAPPING_CHANGED', ({ cluster }) => { cluster.get('sim-a').mcu_slot = 'U5'; }],
+  ]) {
+    const kit = waitingForHost(t);
+    kit.cluster.host.allowAdmission('sim-a', true);
+    mutate(kit);
+    assert.throws(() => kit.queue.admit(kit.id, kit.confirmation), { code: expected });
+    assert.equal(kit.cluster.get('sim-a').maintenance, true);
+    assert.equal(kit.queue.get(kit.id).items[0].writes, 1);
+    assert.equal(kit.router.adapter.history.length, 1);
+  }
+});
+
+test('restart retains an unconsumed admission as history but never treats it as current authority', t => {
+  const folder = new URL('./test-results/', import.meta.url);
+  mkdirSync(folder, { recursive: true });
+  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+  const original = waitingForHost(t, path);
+  original.journal.close();
+  const restored = rig(t, path);
+  const target = restored.cluster.get('sim-a');
+  const data = { ...original.confirmation, service_id: restored.cluster.serviceId };
+  assert.throws(() => restored.queue.admit(original.id, data), { code: 'ADMISSION_EXPIRED' });
+  restored.finish();
+  assert.equal(target.maintenance, true);
+  assert.equal(target.fields.progress, undefined);
+  assert.equal(target.fields.task, undefined);
+  assert.equal(restored.queue.get(original.id).status, 'awaiting_host');
+  assert.equal(restored.router.status().fault, null);
+  assert.equal(restored.router.adapter.history.length, 0);
+  assert.deepEqual(restored.firmware.calls, []);
+  restored.journal.close();
+  unlinkSync(path);
 });
 
 test('maintenance waits for command, DMA, windows and dependencies before selecting an update route', t => {

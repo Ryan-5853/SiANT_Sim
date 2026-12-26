@@ -74,6 +74,33 @@ test('FW1 and FW3 via HTTP freeze 5 command artifacts; retries with an identical
   assert.equal(manager.router.adapter.history.length, 5);
 });
 
+test('HTTP Host admission rechecks actual FW3 evidence with immutable permissions and no new route', async t => {
+  const { manager, preview, request, advance } = await service(t);
+  const { cluster, router } = manager;
+  cluster.host.allowAdmission('sim-a', false);
+  const job = await request('/deployments', submission(await preview({ target_ids: ['sim-a'] })), 202);
+  advance();
+  const address = '/jobs/' + job.job_id;
+  const held = await request(address);
+  assert.equal(held.status, 'awaiting_host');
+  assert.equal(held.items[0].admission.code, 'HOST_DENIED');
+  assert.equal(held.items[0].admission.expires_ms - held.items[0].admission.observed_at_ms, 60000);
+  const data = { service_id: cluster.serviceId, confirmed: true, revision: held.revision, plan_digest: held.plan_digest };
+  for (const forbidden of [{ permission: true }, { target_id: 'sim-b' }, { evidence: {} }]) {
+    await request(address + '/admit', { ...data, ...forbidden }, 400);
+  }
+  assert.equal((await request(address + '/admit', data, 409)).code, 'HOST_DENIED');
+  cluster.host.allowAdmission('sim-a', true);
+  const passed = await request(address + '/admit', data);
+  assert.equal(passed.status, 'completed');
+  assert.equal(passed.items[0].admission.accepted, true);
+  assert.equal(passed.items[0].writes, 1);
+  assert.equal(cluster.get('sim-a').fields.state.value, 'IDLE');
+  assert.equal(cluster.get('sim-a').fields.task, undefined);
+  await request(address + '/admit', data, 409);
+  assert.equal(router.adapter.history.length, 1);
+});
+
 test('FW3 write timeout survives restart and holds the group until explicit review, no automatic retry', async t => {
   const folder = new URL('./test-results/', import.meta.url);
   mkdirSync(folder, { recursive: true });

@@ -264,6 +264,10 @@
         <label id="history-owner">选择任务 <select id="job-selector" aria-label="选择任务"></select></label>
         <div id="job-summary"></div>
         <div id="job-items"></div>
+        <div id="admission-note" hidden>
+          <p id="admission-ttl"></p>
+          <label><input id="confirm-host" type="checkbox"> 已核对原任务和命令自检记录。仅重新申请 Host 接纳，无需选路或写入。</label>
+        </div>
         <div id="review-note" hidden>
           <label><input type="checkbox" id="confirm-review"> 已核对原始计划与异常记录。仅重新验证模拟目标和镜像，原结果保留。</label>
         </div>
@@ -271,6 +275,7 @@
           <button id="download-job" class="button">导出整批报告</button>
           <button id="cancel-job" class="button" hidden>安全停止</button>
           <button id="review-job" class="button" hidden>复核并解除隔离</button>
+          <button id="admit-host" class="button primary" hidden>重新申请接纳</button>
           <button id="retry-job" class="button primary" hidden>重新预检已选项</button>
         </div>
       </div>

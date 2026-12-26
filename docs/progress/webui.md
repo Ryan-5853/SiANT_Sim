@@ -415,6 +415,16 @@ Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对�
 
 可运行 `node --test tests/webui/{router,report-polls}.test.mjs` 和 `node --test --test-name-pattern='terminal REPORT|mobile command' tests/webui/browser.test.mjs`。截图在 `tests/webui/test-results/terminal-invalid.png` 与 `terminal-invalid-mobile.png`。
 
+## UI4 · 模拟 Host 接纳
+
+更新后的两项结论分开记录。命令自检通过需要 FW1 声明的命令功能、FW3 本目标的身份、代次、回读、启动、自检和池容量证据一致。允许恢复派发还需要 MockHost 已排空并同意接纳。调试路径确认断开、接纳结果写入日志后才退出维护。未由 Host 管理的端点注明 `UNMANAGED`。写入和未知写入使旧任务、执行状态与进度失效，历史观测仍可查看。成功接纳时模拟 Host 发布一次 IDLE，旧 GEMV 不自动恢复。服务重启只还原诊断时间和历史结果，不把写入前的执行进度作为当前状态。
+
+- 当测试替身暂不接纳，任务停在 `awaiting_host`，本目标保持维护，其他未执行目标不自动开始，也无法对该目标重新预检写入。可从原任务“重新申请接纳”。网页不能更改 Host 许可，拒绝策略只在进程内测试设置。
+- `POST /api/v1/jobs/{id}/admit` 需要 `mode=mock`、当前 `inventory_revision`、`service_id`、原任务 `revision`、`plan_digest` 和 `confirmed=true`。服务复查证据及当前诊断，不申请调试路由，不调用写入、复位或自检。通过后有剩余目标的任务显示已停止后续任务，允许重新预检未执行目标。
+- 每颗 `admission` 存档关联任务、映射、固件和镜像摘要、原通路及 Host 代次、证据摘要与时间。未消费的依据自模拟自检起 60 秒有效，重启、过期、时钟倒退、映射、诊断或能力不符都不能复用。证据失效时保持维护，当前无实物诊断通道可据此重新授权。
+
+`node --test --test-name-pattern='admission' tests/webui/{jobs,fw3,browser}.test.mjs` 可复现不同许可、证据失效、重启与并行终端不被打断。截图见 `tests/webui/test-results/host-admission.png` 和 `host-admission-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

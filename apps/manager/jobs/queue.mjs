@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Problem } from '../cluster.mjs';
 import { Firmware, digest, validateArtifact } from './firmware.mjs';
 import { Journal } from './journal.mjs';
+import { checkCommand, checkHandoff, checkStage, pendingProof } from './admission.mjs';
 
 const phases = ['identity', 'writing', 'verify', 'reset', 'startup', 'self_test'];
 const DRAIN_MS = 15000;
@@ -37,7 +38,8 @@ function summary(job) {
   const { job_id, revision, status, created_ms, retry_of, scenario, cancel_requested, preview_id } = job;
   const counts = { total: job.items.length, passed: 0, failed: 0, skipped: 0, not_run: 0, review: 0 };
   for (const item of job.items) {
-    if (terminal.includes(item.phase)) counts[item.phase]++;
+    if (item.phase === 'awaiting_host') counts.awaiting_host = (counts.awaiting_host ?? 0) + 1;
+    else if (terminal.includes(item.phase)) counts[item.phase]++;
   }
   return { job_id, preview_id, revision, status, created_ms, retry_of, scenario, cancel_requested, counts };
 }
@@ -109,6 +111,13 @@ export class Queue {
     if (key) this.db.create(job, key);
     else this.db.save(job);
     this.#jobs.set(job.job_id, job);
+    if (item?.phase === 'passed' && item.admission?.accepted) {
+      // A failed journal write cannot quietly return the MCU to the Host.
+      this.cluster.maintenance(item.target_id, false);
+      if (item.admission.code === 'OK') {
+        this.cluster.host.sample(item.target_id, { state: 'IDLE', communication: 'online' });
+      }
+    }
     this.#updatePlans(job, !!key);
     this.#summarize();
     this.cluster.publish('job.changed', item?.target_id ?? null, summary(job));
@@ -161,7 +170,10 @@ export class Queue {
         this.router.isolate(item.target_id, '上次操作结果未知，需先复查模拟目标', item.actual_uid, job.job_id);
       }
       if (!this.cluster.targets.has(item.target_id)) continue;
-      if (item.phase === 'review' || item.failed_maintenance) this.cluster.maintenance(item.target_id, true);
+      if (item.writes || item.write_unknown) this.cluster.invalidateExecution(item.target_id);
+      if (item.phase === 'review' || item.phase === 'awaiting_host' || item.failed_maintenance) {
+        this.cluster.maintenance(item.target_id, true);
+      }
       if (item.phase === 'passed') this.cluster.maintenance(item.target_id, false);
       for (const [key, field] of Object.entries(item.diagnostics ?? {})) {
         this.cluster.observe(item.target_id, 'diagnostic', { [key]: field.value }, field.at_ms, false);
@@ -221,6 +233,13 @@ export class Queue {
     };
   }
 
+  #checkAwaiting(id) {
+    if ([...this.#jobs.values()].some(job => job.status === 'awaiting_host' &&
+        job.items.some(item => item.target_id === id && item.phase === 'awaiting_host'))) {
+      throw conflict('HOST_ADMISSION', '已有自检通过的任务等待 Host 接纳，不允许重复写入');
+    }
+  }
+
   #targets(data) {
     const boards = data.board_ids ?? [], targets = data.target_ids ?? [];
     ensureIds(boards);
@@ -239,7 +258,7 @@ export class Queue {
     }
     if (data.retry_of) {
       const old = this.#lookup(data.retry_of);
-      if (!['failed', 'cancelled'].includes(old.status) || ordered.some(t =>
+      if (!['failed', 'cancelled', 'stopped'].includes(old.status) || ordered.some(t =>
         !old.items.some(item => item.target_id === t.target_id && ['failed', 'not_run'].includes(item.phase)))) {
         throw conflict('NOT_RETRYABLE', '仅可重试已停止任务的失败或未执行目标');
       }
@@ -256,6 +275,7 @@ export class Queue {
     if (this.router.status().fault) throw conflict('QUARANTINED', '共享组已隔离，需先复查原任务');
     const catalog = this.catalog();
     const items = targets.map(target => {
+      this.#checkAwaiting(target.target_id);
       const item = mapping(target);
       if (!item.expected_uid || item.profile !== data.profile || item.mapping_revision !== this.cluster.revision) {
         throw conflict('INCOMPATIBLE', '目标身份、映射或功能集不兼容');
@@ -306,6 +326,7 @@ export class Queue {
       throw conflict('FIRMWARE_CHANGED', '固件配置发生变化，请重新预检');
     }
     for (const item of plan.items) {
+      this.#checkAwaiting(item.target_id);
       const target = this.#checkMapping(item);
       const observed = eligibility(target, item.artifact, this.cluster.clock());
       if (observed.observed_digest !== item.observed_digest) {
@@ -375,6 +396,7 @@ export class Queue {
 
   #unknownWrite(item) {
     item.write_unknown = true;
+    if (this.cluster.targets.has(item.target_id)) this.cluster.invalidateExecution(item.target_id);
     this.#diagnose(item, { last_written: null, running_build: null, self_check: null,
       running_image_sha256: null, running_input_sha256: null });
   }
@@ -399,6 +421,7 @@ export class Queue {
 
   #run(job, item) {
     const target = this.#checkMapping(item);
+    this.#checkAwaiting(item.target_id);
     const second = job.items.indexOf(item) === 1;
     if (item.phase === 'queued' || item.phase === 'draining') {
       if (this.router.status().owner) return false;
@@ -458,6 +481,7 @@ export class Queue {
         ? 'WRITE_TIMEOUT' : null;
     const previous = item.phase === 'identity' ? item.preflight : item.steps.at(-1).evidence;
     const result = this.firmware.stage(item.phase, item, previous, fault);
+    if (result.ok) checkStage(item, item.phase, result.evidence);
     this.#step(item, item.phase, result.code, result.evidence);
     if (!result.ok) {
       if (item.phase === 'self_test') this.#diagnose(item, { self_check: '模拟自检失败' });
@@ -467,6 +491,7 @@ export class Queue {
     }
     if (item.phase === 'writing') {
       item.writes++;
+      this.cluster.invalidateExecution(item.target_id);
       this.#diagnose(item, { last_written: item.artifact.build_id, running_build: null, self_check: null,
         running_image_sha256: null, running_input_sha256: null });
     }
@@ -475,8 +500,21 @@ export class Queue {
       running_input_sha256: item.artifact.input_sha256,
     });
     if (item.phase === 'self_test') {
+      const evidence = checkCommand(job, item, this.catalog());
       this.#diagnose(item, { self_check: '模拟命令自检通过' });
-      this.#unlock(item);
+      item.admission = pendingProof(this.cluster, job, item, evidence);
+      const code = checkHandoff(this.cluster, job, item, evidence);
+      this.#unlock(item, true);
+      item.admission = { ...item.admission, code, accepted: ['OK','UNMANAGED'].includes(code),
+        decided_at_ms: this.cluster.clock() };
+      if (!item.admission.accepted) {
+        item.error = code;
+        item.phase = 'awaiting_host';
+        this.#step(item, 'admission', code, item.admission);
+        this.#stop(job, 'awaiting_host');
+        return true;
+      }
+      item.failed_maintenance = false;
       item.phase = 'passed';
       if (job.cancel_requested) this.#stop(job, 'cancelled');
       else if (!this.#current(job)) job.status = 'completed';
@@ -498,6 +536,28 @@ export class Queue {
     }
     this.#save(job, item);
     this.#reserve();
+  }
+
+  admit(id, data) {
+    const job = structuredClone(this.#lookup(id));
+    const item = job.items.find(row => row.phase === 'awaiting_host');
+    if (job.status !== 'awaiting_host' || !item || data.confirmed !== true || data.plan_digest !== job.plan_digest ||
+        data.revision !== job.revision || data.service_id !== this.cluster.serviceId) {
+      throw conflict('STALE_ADMISSION', '任务、服务或接纳对象已改变，请重新查看记录');
+    }
+    this.#checkMapping(item);
+    if (this.router.status().fault) throw conflict('QUARANTINED', '须先复核共享通路');
+    const proof = checkCommand(job, item, this.catalog());
+    const code = checkHandoff(this.cluster, job, item, proof);
+    if (code !== 'OK') throw conflict(code, '模拟 Host 暂未允许重新派发，保持维护');
+    item.admission = { ...item.admission, code, accepted: true, decided_at_ms: this.cluster.clock() };
+    item.failed_maintenance = false;
+    item.phase = 'passed';
+    item.error = null;
+    this.#step(item, 'admission', 'OK', item.admission);
+    job.status = job.cancel_requested ? 'cancelled' : job.items.some(row => row.phase === 'not_run') ? 'stopped' : 'completed';
+    this.#save(job, item);
+    return this.get(id);
   }
 
   recoverRouter(data) {
@@ -538,6 +598,8 @@ export class Queue {
         ...mapping(target), artifact: item.artifact, actual_uid: target.expected_uid, generation: this.#held.generation,
       }, preflight.evidence);
       if (!identity.ok) throw conflict('REVIEW_FAILED', '身份复核失败');
+      checkStage({ ...item, generation: this.#held.generation, actual_uid: target.expected_uid },
+        'identity', identity.evidence);
       this.#step(item, 'review', 'IDENTITY_RECHECKED', {
         actual_uid: target.expected_uid, generation: this.#held.generation, image_sha256: item.artifact.image_sha256,
       });

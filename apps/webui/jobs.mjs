@@ -6,6 +6,7 @@ const set = (selector, value) => {
 const checked = selector => [...document.querySelectorAll(selector + ' input:checked')].map(input => input.value);
 const status = {
   queued: '已排队', running: '执行中', cancelled: '已停止', needs_review: '需复查',
+  awaiting_host: '待 Host 接纳', admission: 'Host 接纳', stopped: '已停止后续任务',
   completed: '已完成', failed: '失败', passed: '已通过', review: '已隔离', not_run: '未执行',
   skipped: '已跳过', identity: '核验身份', writing: '模拟写入', verify: '内容校验', reset: '模拟复位',
   startup: '启动检查', self_test: '命令自检', select: '已选路', preflight: '预检', draining: 'Host 排空',
@@ -15,11 +16,14 @@ const errors = {
   UID_MISMATCH: '模拟 UID 不符', SELF_TEST_FAILED: '模拟自检失败', RESTART_UNKNOWN: '重启前结果未知',
   WRITE_TIMEOUT: '模拟写入超时', HOST_TIMEOUT: '模拟 Host 排空超时，目标暂停派发',
   MAPPING_CHANGED: '映射已变化', FIRMWARE_CHANGED: '固件配置已变化', MOCK_UNAVAILABLE: '离线执行器不可用',
+  HOST_DENIED: 'Host 尚未同意恢复派发', HOST_ADMISSION: '目标已有待接纳任务',
+  COMMAND_EVIDENCE: '命令自检、镜像或当前能力证据不一致',
 };
 const active = job => ['queued', 'running'].includes(job.status);
 const phaseName = job => active(job) && job.cancel_requested ? '等待安全停止' : status[job.status];
 const name = item => `MCU ${String(item.node_id).padStart(2, '0')} · ${item.board_id} / ${item.mcu_slot}`;
-const summary = c => `${c.total}\u00a0颗 · 通过\u00a0${c.passed} · 失败\u00a0${c.failed} · 隔离\u00a0${c.review} · 跳过\u00a0${c.skipped} · 未执行\u00a0${c.not_run}`;
+const summary = c => `${c.total}\u00a0颗 · 通过\u00a0${c.passed} · 失败\u00a0${c.failed} · 隔离\u00a0${c.review} · 跳过\u00a0${c.skipped} · 未执行\u00a0${c.not_run}` +
+  (c.awaiting_host ? ` · 待接纳\u00a0${c.awaiting_host}` : '');
 const short = id => id.slice(0, 8);
 
 function el(tag, content, cls) {
@@ -47,6 +51,7 @@ export function focusedJob(snapshot) {
   if (id) return snapshot.jobs.find(job => job.job_id === id) ??
     { job_id: id, status: route.fault?.job_id === id ? 'needs_review' : 'reserved' };
   return snapshot.jobs.find(job => job.status === 'needs_review') ??
+    snapshot.jobs.find(job => job.status === 'awaiting_host') ??
     snapshot.jobs.find(job => job.status === 'running') ?? snapshot.jobs.findLast(active) ?? snapshot.jobs[0];
 }
 
@@ -73,6 +78,11 @@ export class Jobs {
       plan_digest: this.job.plan_digest, confirmed: $('#confirm-review').checked,
     }));
     $('#confirm-review').onchange = () => this.controls();
+    $('#admit-host').onclick = () => this.run(() => this.action('admit', {
+      service_id: this.snapshot.service_id, revision: this.job.revision, plan_digest: this.job.plan_digest,
+      confirmed: $('#confirm-host').checked,
+    }));
+    $('#confirm-host').onchange = () => this.controls();
     $('#download-job').onclick = () => this.download();
     $('#retry-job').onclick = () => {
       const ids = checked('#job-items');
@@ -83,7 +93,8 @@ export class Jobs {
 
   get precondition() { return { mode: 'mock', inventory_revision: this.snapshot.inventory_revision }; }
 
-  update(snapshot, online) {
+  update(snapshot, online, serverTime) {
+    this.serverTime = serverTime;
     this.snapshot = snapshot;
     this.online = online;
     const latest = focusedJob(snapshot);
@@ -139,6 +150,18 @@ export class Jobs {
     for (const input of document.querySelectorAll('#pick-targets input')) input.disabled = disabled;
     $('#cancel-job').disabled = disabled || !!this.job?.cancel_requested;
     $('#review-job').disabled = disabled || !$('#confirm-review').checked;
+    if (this.job?.status === 'awaiting_host') {
+      const proof = this.job.items.find(item => item.phase === 'awaiting_host')?.admission;
+      const target = this.snapshot.targets.find(t => t.target_id === proof?.target_id);
+      const expired = !proof || proof.service_id !== this.snapshot.service_id ||
+        proof.inventory_revision !== this.snapshot.inventory_revision || !target?.maintenance ||
+        proof.host_generation !== target.host?.generation || !Number.isFinite(this.serverTime) ||
+        this.serverTime < proof.observed_at_ms || this.serverTime >= proof.expires_ms;
+      set('#admission-ttl', expired ? '接纳依据失效，须取得新诊断。目标保持维护。' :
+        '本次依据还可用 ' + Math.ceil((proof.expires_ms - this.serverTime) / 1000) + ' 秒。');
+      $('#confirm-host').disabled = disabled || expired;
+      $('#admit-host').disabled = disabled || expired || !$('#confirm-host').checked;
+    }
     $('#retry-job').disabled = disabled;
   }
 
@@ -262,11 +285,13 @@ export class Jobs {
     info.replaceChildren(el('strong', phaseName(job)), totals);
     if (job.status === 'queued') info.append(el('small', '等待共享调试通路。关闭页面后仍由服务管理。'));
     if (job.status === 'needs_review') info.append(el('small', '共享组已隔离。复核只读身份与镜像，后续目标不会自动重试。'));
+    if (job.status === 'awaiting_host') info.append(el('small',
+      '模拟命令自检通过。调试通路已释放，目标保留维护。未执行的目标不会自动重试。'));
     if (active(job) && job.cancel_requested) info.append(el('small', '停止后续目标，当前目标到达安全点后释放。'));
     if (job.retry_of) info.append(el('small', `原任务 ${short(job.retry_of)}`));
     const list = $('#job-items');
     list.replaceChildren();
-    const retry = ['failed', 'cancelled'].includes(job.status);
+    const retry = ['failed', 'cancelled', 'stopped'].includes(job.status);
     for (const item of job.items) {
       const row = el('div', null, 'job-row');
       const choice = retry && ['not_run', 'failed'].includes(item.phase);
@@ -278,10 +303,14 @@ export class Jobs {
       const steps = item.steps.filter(step => step.code === 'OK').map(step => status[step.phase]);
       const writes = item.write_unknown ? '模拟写入结果未知' : `模拟写入 ${item.writes} 次`;
       row.append(el('small', `${steps.join(' › ') || '未执行'} · ${writes}`));
+      if (item.admission?.accepted) row.append(el('small', item.admission.code === 'UNMANAGED' ?
+        '此目标未由 Host 管理，已退出维护。' : '本次模拟 Host 已接纳 · 当次维护代次 ' + item.admission.host_generation));
       if (item.error) row.append(el('small', `${errors[item.error] ?? '异常'} · ${item.error}`, 'job-error'));
       list.append(row);
     }
     $('#confirm-review').checked = false;
+    $('#confirm-host').checked = false;
+    $('#admission-note').hidden = $('#admit-host').hidden = job.status !== 'awaiting_host';
     $('#review-note').hidden = $('#review-job').hidden = job.status !== 'needs_review';
     $('#retry-job').hidden = !retry;
     $('#cancel-job').hidden = !active(job);

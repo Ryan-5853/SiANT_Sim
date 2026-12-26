@@ -128,6 +128,15 @@ export class Cluster extends EventEmitter {
     this.publish('device.planned', id, target);
   }
 
+  invalidateExecution(id) {
+    // Flash and reset break execution continuity. History keeps the previous
+    // receipts, but a simulated heartbeat must never renew a pre-write GEMV.
+    const target = this.get(id);
+    for (const name of ['state','task','progress','communication','fault','epoch','next_seq','axi','dtcm']) {
+      delete target.fields[name];
+    }
+  }
+
   maintenance(id, enabled) {
     this.get(id);
     return this.host.paused(id, enabled);
@@ -135,7 +144,10 @@ export class Cluster extends EventEmitter {
 
   hostTick(onlyId) {
     const worker = this.host.inspect('sim-a');
-    if ((!onlyId || onlyId === 'sim-a') && worker?.state === 'host' &&
+    const fields = this.targets.get('sim-a')?.fields ?? {};
+    const demoTask = fields.state?.source === 'host' && fields.state.value === 'RUNNING' &&
+      fields.task?.value === 'GEMV' && fields.progress?.source === 'host';
+    if (demoTask && (!onlyId || onlyId === 'sim-a') && worker?.state === 'host' &&
         Object.values(worker.pending).every(value => value === 0)) this.sample++;
     for (const target of this.targets.values()) {
       if (onlyId && onlyId !== target.target_id) continue;
@@ -144,7 +156,7 @@ export class Cluster extends EventEmitter {
       for (const [name, field] of Object.entries(target.fields)) {
         if (field.source === 'host') values[name] = field.value;
       }
-      if (target.target_id === 'sim-a') values.progress = (16 + this.sample * 3) % 101;
+      if (target.target_id === 'sim-a' && demoTask) values.progress = (16 + this.sample * 3) % 101;
       this.host.sample(target.target_id, values);
     }
   }

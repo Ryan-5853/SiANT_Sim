@@ -71,7 +71,7 @@ function setConnection(connected, message = '') {
   if (snapshot) {
     drawDetails();
     terminal.connection(snapshot, connected);
-    jobs.update(snapshot, online);
+    jobs.update(snapshot, online, now());
     configuration.update(snapshot.inventory_revision, online, snapshot.service_id);
     audit.update(snapshot, online);
   }
@@ -284,7 +284,7 @@ function drawRow(t, state, version) {
   const build = fields.running_build;
   text(part('.firmware'), build?.value ? build.value + (fresh(build, now()) ? '' : ' (过期)') : '未知');
   const planned = t.pending_update;
-  const label = planned ? (planned.phase === 'queued' ? '已排队' : '更新中')
+  const label = planned ? (planned.phase === 'queued' ? '已排队' : planned.phase === 'awaiting_host' ? '待接纳' : '更新中')
     : ['build_only', 'verified'].includes(version) ? '' : versions[version];
   text(part('.different'), label);
   part('.different').hidden = !label;
@@ -387,7 +387,7 @@ function drawRouter() {
   text($('#oldest'), `最久未刷新 · ${oldest.name} · ${age(oldest.fields.state)} ›`);
   $('#oldest').onclick = () => choose(oldest.target_id, true);
   terminal.update(snapshot, now());
-  jobs.update(snapshot, online);
+  jobs.update(snapshot, online, now());
 }
 
 let scheduled = false;

@@ -94,7 +94,7 @@ export function createManager({
       return res.end(buffer);
     }
     const target = /^\/api\/v1\/targets\/([\w-]+)$/.exec(path);
-    const job = /^\/api\/v1\/jobs\/([\w-]+)(?:\/(cancel|retry|review))?$/.exec(path);
+    const job = /^\/api\/v1\/jobs\/([\w-]+)(?:\/(cancel|retry|review|admit))?$/.exec(path);
     const rebuild = path === '/api/v1/firmware/cubemx-rebuild';
     if (req.method === 'GET') {
       if (rebuild) return json(res, builds.status());
@@ -163,6 +163,7 @@ export function createManager({
         const allowed = new Set(['mode', 'inventory_revision', ...(preview
           ? ['profile', 'target_ids', 'board_ids', 'scenario', 'retry_of']
           : job?.[2] === 'cancel' ? [] : job?.[2] === 'review' ? ['plan_digest', 'confirmed']
+          : job?.[2] === 'admit' ? ['plan_digest', 'confirmed', 'service_id', 'revision']
           : ['preview_id', 'plan_digest', 'idempotency_key'])]);
         if (Object.keys(data).some(key => !allowed.has(key))) {
           throw new Problem(400, 'UNKNOWN_FIELD', '未知的任务参数');
@@ -170,6 +171,7 @@ export function createManager({
         if (preview) return json(res, queue.preview(data));
         if (job?.[2] === 'cancel') return json(res, queue.cancel(job[1]));
         if (job?.[2] === 'review') return json(res, queue.review(job[1], data));
+        if (job?.[2] === 'admit') return json(res, queue.admit(job[1], data));
         return json(res, queue.submit(data, job?.[1] ?? null), 202);
       }
       const fields = ['mode', 'inventory_revision'];
