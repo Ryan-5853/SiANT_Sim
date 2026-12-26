@@ -12,6 +12,7 @@ from xml.etree import ElementTree
 from config import Invalid, encode, publish
 from ioc import inspect_ioc, properties, read_file
 from st_check import compile_evidence, pins, read_db
+from st_data import data_candidates
 
 NAME = "SiANT_H723ZE"
 DB181 = {
@@ -230,7 +231,9 @@ def verify_cube(run, root, db, output):
     check_csv(text("pinout.csv"), table)
     files = {name: text(NAME + "/" + name) for name in PROJECT_FILES}
     count = check_hal(files, report, hardware)
-    arm = compile_evidence(root, resources)
+    data = data_candidates(mcu, gpio, resources)
+    require(data_candidates(*embedded, resources) == data, "DB.6.0.181.OCTOSPI")
+    arm = compile_evidence(root, resources, data)
     differences = [] if hardware[0] == "GPIO_PULLUP" else [
         dict(field="uart.pull", generated="GPIO_NOPULL", native="GPIO_PULLUP"),
         dict(field="uart.speed", generated="GPIO_SPEED_FREQ_LOW", native="GPIO_SPEED_FREQ_HIGH"),
@@ -241,7 +244,8 @@ def verify_cube(run, root, db, output):
                   scope="linux-cubemx-6.18.1-generated-resources", native_runtime_linked=False, part=LOCKED["Mcu.CPN"],
                   package=LOCKED["Mcu.Package"], db="DB.6.0.181", firmware_package=LOCKED["ProjectManager.FirmwarePackage"],
                   sha256=hashes, database_sha256=DB181, generator_log=log, settings=report["settings"],
-                  ioc=dict(report["ioc"], generator_verified=True), pin_table=table, arm=arm, hal_checks=count, native_differences=differences,
+                  ioc=dict(report["ioc"], generator_verified=True), pin_table=table, arm=arm,
+                  data_candidates=data, hal_checks=count, native_differences=differences,
                   clock=resources["clock"], changes=report["changes"], resource_changes=report["resource_changes"])
     if output:
         with publish(output) as folder:

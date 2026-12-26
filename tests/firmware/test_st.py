@@ -13,6 +13,7 @@ VENDOR = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(CLI.parent))
 from config import Invalid  # noqa: E402
 from panel import candidate  # noqa: E402
+from st_data import data_candidates, example  # noqa: E402
 from st_check import DB, PACKAGE, compile_evidence, pins, read_db  # noqa: E402
 
 
@@ -28,6 +29,19 @@ class Vendor(unittest.TestCase):
             self.assertEqual(report["package"], "LQFP144")
             self.assertEqual(report["package_version"], "FW.H7.1.13.1")
             self.assertEqual(report["arm"]["checks"], 68)
+            data = report["data_candidates"]
+            self.assertEqual(len(data["pin_options"]), 61)
+            self.assertFalse(data["reserved"] or data["hardware_verified"] or data["deployable"])
+            self.assertIsNone(data["physical_protocol"])
+            self.assertIsNone(data["clock"]["bus_hz"])
+            self.assertEqual(data["mdma"]["requests"]["OCTOSPI1"], dict(fifo_threshold=22, transfer_complete=23))
+            self.assertEqual(data["mdma"]["requests"]["OCTOSPI2"], dict(fifo_threshold=32, transfer_complete=33))
+            self.assertEqual(report["arm"]["data"]["cache_adapter"], "compiled_only")
+            self.assertEqual(len(report["arm"]["data"]["callbacks"]), 5)
+            for group in data["illustrative_pin_sets"].values():
+                for mode, pins in group.items():
+                    self.assertEqual(len(set(pins.values())), 10 + (mode == "octal_with_dqs"))
+                    self.assertFalse(set(pins.values()) & report["resources"]["pins"].keys())
             table = report["pin_table"]
             for name, number in (("rx", rx), ("tx", tx)):
                 pin = report["resources"]["uart"][name]["pin"]
@@ -50,6 +64,28 @@ class Vendor(unittest.TestCase):
         bad["uart"]["rx"]["af"] = 8
         with self.assertRaisesRegex(Invalid, "ST"):
             pins(mcu, gpio, bad)
+
+    def test_data_candidates_and_ownership(self):
+        mcu, gpio, _ = read_db(VENDOR)
+        r = candidate(dict(tx_pin="PC10", rx_pin="PC11"))["resources"]
+        data = data_candidates(mcu, gpio, r)
+        blocked = {(p["pin"], p["signal"]): p["blocked_by"] for p in data["pin_options"] if p["blocked_by"]}
+        self.assertEqual(blocked[("PC10", "OCTOSPIM_P1_IO1")], "command.tx")
+        self.assertEqual(blocked[("PC11", "OCTOSPIM_P1_NCS")], "command.rx")
+        self.assertEqual(blocked[("PC3_C", "OCTOSPIM_P1_IO0")], "analog_switch_unverified")
+        r["pins"]["PG10"] = "other"
+        self.assertIsNone(data_candidates(mcu, gpio, r)["illustrative_pin_sets"]["P2"]["octal"])
+        bad = deepcopy(data)
+        bad["mdma"]["requests"]["OCTOSPI2"]["transfer_complete"] = 32
+        with self.assertRaises(Invalid) as err:
+            compile_evidence(VENDOR, r, bad)
+        self.assertIn("MDMA_REQUEST_OCTOSPI2_TC", str(err.exception))
+
+    def test_pin_assignment_handles_shared_candidates(self):
+        pads = [dict(pin=p, signal=s, blocked_by=None) for p, s in
+                (("A", "IO0"), ("B", "IO0"), ("A", "IO1"), ("C", "IO1"), ("C", "CLK"))]
+        self.assertEqual(example(pads, ["IO0", "IO1", "CLK"]), {"IO0": "B", "IO1": "A", "CLK": "C"})
+        self.assertIsNone(example(pads[:-1], ["IO0", "IO1", "CLK"]))
 
     def test_wrong_vendor_files_rejected(self):
         with TemporaryDirectory() as tmp:

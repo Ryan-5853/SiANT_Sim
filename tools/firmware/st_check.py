@@ -9,6 +9,7 @@ from config import Invalid, encode, publish
 from h723 import DMA_IRQS, PINS, check
 from ioc import inspect_ioc, read_file
 from project import run
+from st_data import compile_data, data_candidates
 
 PACKAGE = "STM32Cube_FW_H7_V1.13.1"
 DB = {
@@ -131,7 +132,7 @@ def assertions(r):
     return values
 
 
-def compile_evidence(root, resources):
+def compile_evidence(root, resources, data=None):
     with TemporaryDirectory() as tmp:
         dest = Path(tmp)
         includes = stage_headers(root, dest)
@@ -143,8 +144,11 @@ def compile_evidence(root, resources):
         source.write_text("\n".join(lines) + "\n", encoding="utf-8")
         run(["arm-none-eabi-gcc", "-std=c11", "-mcpu=cortex-m7", "-mthumb", "-DSTM32H723xx",
              "-DUSE_HAL_DRIVER", "-I", dest, *includes, "-Werror", "-fsyntax-only", source])
-        return dict(compiler=run(["arm-none-eabi-gcc", "--version"]).splitlines()[0],
-                    checks=len(tests), assertion_sha256=sha256(source.read_bytes()).hexdigest())
+        result = dict(compiler=run(["arm-none-eabi-gcc", "--version"]).splitlines()[0],
+                      checks=len(tests), assertion_sha256=sha256(source.read_bytes()).hexdigest())
+        if data is not None:
+            result["data"] = compile_data(dest, includes, data)
+        return result
 
 
 def verify_st(root, target, source, output):
@@ -155,10 +159,12 @@ def verify_st(root, target, source, output):
     package = package.find("PackDescription")
     require(package.get("Release") == "FW.H7.1.13.0" and package.get("Patch") == "FW.H7.1.13.1", "package.xml")
     resources = report["resources"]
+    data = data_candidates(mcu, gpio, resources)
     result = dict(schema_version=1, ok=True, deployable=False, hardware_verified=False, generator_verified=False,
                   part=report["resolved"]["board"]["device"]["part"], package=mcu.get("Package"),
                   package_version=package.get("Patch"), xml_sha256=DB, header_set_sha256=HEADERS,
-                  pin_table=pins(mcu, gpio, resources), arm=compile_evidence(root, resources),
+                  pin_table=pins(mcu, gpio, resources), data_candidates=data,
+                  arm=compile_evidence(root, resources, data),
                   resources=resources, input_ioc_sha256=report.get("ioc", {}).get("sha256"))
     if output:
         with publish(output) as folder:

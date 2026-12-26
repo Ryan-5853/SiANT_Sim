@@ -372,3 +372,11 @@ python3 tests/firmware/test_budget.py -v
 | 11 | 65536 | 20480 | 45056 |
 
 每组另含 98304 B 的 DTCM 池、16384 B 栈和 D2 串口收发缓冲共 2112 B。计入运行时、应答、诊断与初始化数据后，DTCM 的 SYSTEM 剩余 11464 B。这些链接预算还需扣除实际启动、时钟、外设和交换协议驱动的占用，不能据此推断实板栈高水位或实际选项字节。
+
+### H723 数据口候选核验
+
+已有 `verify-st` 和 `verify-cubemx` 命令另输出 `data_candidates`、`arm.data`。数据来自固定版本 ST 的封装 XML、GPIO 复用库和 190 份已锁定头文件。可对照 [DS13313 引脚表](https://www.st.com/resource/en/datasheet/dm00701028.pdf)、[STM32CubeH7 v1.13.1](https://github.com/STMicroelectronics/STM32CubeH7/tree/v1.13.1) 与 [AN4839 缓存维护说明](https://www.st.com/resource/en/application_note/an4839-level-1-cache-on-stm32f7-series-and-stm32h7-series-stmicroelectronics.pdf)。
+
+LQFP144 共列出 61 个 OCTOSPIM 引脚与信号组合，带封装脚位、复用号与当前已知占用者。示例通过匹配分配互不重叠的 CLK、NCS、IO0..7，并单列带 DQS 的组合。P1 的 PB10、PC10 和 PC11 有 USART3 冲突可能，PC2_C 和 PC3_C 的模拟开关尚未验证，因此不计入示例分配。示例只核对芯片候选与当前已解析占用。板级走线、未映射的输入字段、电压负载、端口管理器路由、DQS 与差分时钟需要额外资料。未选择控制器、端口、MDMA 通道、内核时钟、时序或外部协议，不能将候选清单作为数据口启用证明。
+
+Linux 两个正式生成目录都交叉比对了公开数据库与 CubeMX 6.18.1 内置库的 61 项候选。在原命令端 68 项 Arm 常量断言之外，新增单列的 52 项数据端常量检查、5 个 HAL 回调签名和 CMSIS 缓存适配器的对象编译。USART3 的接收与发送对应 DMAMUX1 请求 45、46，接收通道 0 或 2、发送通道 1。MDMA 的 16 个通道使用独立请求，OCTOSPI1 的 FIFO 阈值和传输完成请求分别为 22、23，OCTOSPI2 分别为 32、33。交换两类请求会使测试编译失败。适配器仅编译，不运行、不链接到命令镜像。
