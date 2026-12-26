@@ -31,7 +31,18 @@ if(SIANT_MODEL_DIR)
 endif()
 
 set(SIANT_REFERENCE_PYTHON "" CACHE FILEPATH "Linux Python with tools/reference/requirements.txt")
+set(SIANT_BALANCED_DIR "" CACHE PATH "Optional locked SmolLM2 channel search and converted images")
 if(SIANT_REFERENCE_PYTHON)
+    add_test(NAME p5.channel_contract
+        COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_channels.py")
+    set_tests_properties(p5.channel_contract PROPERTIES LABELS "p5;reference;model-format" TIMEOUT 30)
+    if(SIANT_BALANCED_DIR AND SIANT_MODEL_DIR)
+        add_test(NAME p5.channel_images
+            COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_channels.py"
+                    --canonical "${SIANT_MODEL_DIR}" --balanced "${SIANT_BALANCED_DIR}" --simulator "${simulator}")
+        set_tests_properties(p5.channel_images PROPERTIES LABELS "p5;reference;integration;model-assets"
+            TIMEOUT 650 RUN_SERIAL TRUE ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+    endif()
     add_test(NAME p6.qwen_quant_rules
         COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_qwen_quant.py")
     set_tests_properties(p6.qwen_quant_rules PROPERTIES

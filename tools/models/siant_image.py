@@ -31,6 +31,18 @@ DIGESTS = {
     "w8a8": "4a6089732f84f0c8a6ecebe06d1a74fb2a2cb5fccacc6de405dad23ba19dbd70",
     "w4a8": "5c5ee0be21e19404313117e987455b335a98647994b9ec583daae8eb52a2958c",
 }
+BALANCE_CONVERTER = "siant-channel-pow2-v1"
+BALANCE_CORPUS = "d012150724d6fb70fad7f32cfd9cbe6d5a8c016f25f00aa57830459fbb424dcc"
+BALANCE = {
+    "w8a8": {
+        "powers_sha256": "dce5c58461f510c7c1bec7e4189aad50e3ed0462a7aa07cb9981471a23d3f59e",
+        "image_sha256": "8d3cd85956afd9d41077a799fc4c933df93cf1643c3173fa491273d932b74d7c",
+    },
+    "w4a8": {
+        "powers_sha256": "ef2f5aff20a1137129262e63bd4a9baa27f047e2e991e95e61ca690c9e85adca",
+        "image_sha256": "43d1161aa898153eb8e0f5b739be81dee189b17917accfb5e4c978fb7c2f72d7",
+    },
+}
 EMBED = "model.embed_tokens.weight"
 CONTEXT = 512
 
@@ -175,6 +187,19 @@ def manifest(precision, digest):
                      minimum_bytes_excluding_scratch=minimum_bytes(precision)))
 
 
+def balanced_manifest(precision, digest):
+    """An explicit second conversion. The original checkpoint and its digests stay immutable."""
+    require(type(precision) is str and precision in BALANCE, "unsupported balanced format")
+    expected = BALANCE[precision]
+    require(digest == expected["image_sha256"], "unknown balanced image")
+    doc = manifest(precision, DIGESTS[precision])
+    doc["image"]["sha256"] = digest
+    doc.update(converter=BALANCE_CONVERTER,
+               channel_balance=dict(corpus_sha256=BALANCE_CORPUS, powers_sha256=expected["powers_sha256"],
+                                    source_f32_sha256=DIGESTS["f32"], version=1))
+    return doc
+
+
 def load_manifest(path, verify_image=True):
     """Validate the canonical layout; never follow an arbitrary path from a manifest."""
     path = Path(path)
@@ -182,7 +207,8 @@ def load_manifest(path, verify_image=True):
         data = read_json(f.read(1024*1024+1))
     spec = data.get("image")
     require(isinstance(spec, dict), "missing image descriptor")
-    expected = manifest(data.get("precision"), spec.get("sha256"))
+    builder = balanced_manifest if data.get("converter") == BALANCE_CONVERTER else manifest
+    expected = builder(data.get("precision"), spec.get("sha256"))
     for key, value in expected.items():
         require(key in data and canonical(data[key]) == canonical(value), f"invalid manifest.{key}")
     require(data.keys() == expected.keys(), "unexpected manifest field")

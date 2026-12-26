@@ -197,6 +197,8 @@ def main():
     for precision in WEIGHTS:
         image = Image(args.images/precision/"manifest.json")
         require(image.precision == precision, "image directory mismatch")
+        require(image.spec["converter"] == "siant-bf16-v1",
+                "canonical images required here; use channel_quality.py for balanced variants")
         row = dict(image_sha256=image.spec["image"]["sha256"], weights=weight_check(framework, image))
         if precision == "f32":
             out["source_check"] = f32_check(framework, image, ids)
