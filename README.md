@@ -19,15 +19,46 @@ cat "$run/result.json"
 
 单节点实验应报告 `OK`。AXI 地址 `0x01000000` 起的 32 字节均为 `A5`，命令口 104 B，合成耗时 346,830 ns。输出目录必须为空或尚未创建。查看 `manifest.json`、`result.json` 和 `events.jsonl` 核对输入、结果与时序。改用 `release` 预设可复核优化构建。
 
-### 固件与模拟管理台
+六批 GEMV 将 2×3 矩阵和一个向量从 DDR 搬入 MCU，计算后写回 DDR。运行以下实验，`result.json` 应显示 1,140,673 ns、读 36 B、写 8 B，`output_hex` 为 `0000104100002041`，即小端 F32 的 [9, 10]。`plan.json` 包含对象分配和六批操作。
+
+```sh
+gemv=$(mktemp -d)
+build/debug/bin/siant-sim --experiment configs/experiments/p2-gemv.json --output "$gemv"
+cat "$gemv/result.json"
+```
+
+### 离线固件
 
 ```sh
 tools/firmware/siant-fw check --target configs/targets/node0.json
+```
+
+需要交叉编译时，安装 GNU Arm 工具链后可运行独立的生成与构建。下方输出到一个新目录。生成器不会连接设备，实物部署仍未验证。
+
+```sh
+fw=$(mktemp -d)
+tools/firmware/siant-fw build --target configs/targets/node0.json --output "$fw"
+ls "$fw/project" "$fw/artifacts"
+```
+
+示例仅覆盖 STM32H723ZET6 命令节点的有限寄存器模板，未接入 CubeMX 或完整 HAL 驱动。项目中的 ARM 示例镜像没有实板部署资格。
+
+### 模拟管理台
+
+在 Linux 仓库根目录安装锁定依赖，已有依赖时可直接执行第二行。服务在前台运行，按 Ctrl+C 退出。
+
+```sh
 npm ci --prefix apps/manager --offline --ignore-scripts --no-audit --no-fund
 node apps/manager/server.mjs --port 8787
 ```
 
-服务只监听 Linux 本机的 [127.0.0.1:8787](http://127.0.0.1:8787/)。Windows 端可通过 SSH 本地端口转发访问。模拟设备无真实路由和烧录权限。板型示例是合成输入，禁止据此给实际板卡烧录。
+从 Windows 访问时，在另一个终端建立隧道，将 `user@server` 换成 SSH 登录地址。
+
+```sh
+ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@server
+```
+
+服务只监听 Linux 本机的 [127.0.0.1:8787](http://127.0.0.1:8787/)。隧道连接期间在客户端打开同一地址。在设备树中选择 MCU 01 可测试模拟文本或 HEX 收发，MCU 02 可发送只读 REPORT 探测。模拟设备无真实路由和烧录权限。板型示例是合成输入，禁止据此给实际板卡烧录。
 
 ### 三线联合回归
 
@@ -39,7 +70,7 @@ cmake --build --preset offline
 ctest --preset offline
 ```
 
-测试按需启动临时回环服务。集成检查用同一批请求分别驱动 C++ 模拟端点和宿主编译的 C 固件端点，交给管理端解码 REPORT。另以 FW1 导出的板型和实验档的合成成本共同驱动 P1。完整测试依据见[仿真进度](docs/progress/sim.md)、[固件进度](docs/progress/firmware.md)、[网页进度](docs/progress/webui.md)和[主线交接](docs/HANDOFF.md)。
+如已安装 Arm GCC 及 binutils，可将以上三条命令的 `offline` 替换为 `cross`，另测镜像生成、独立复建和产物校验。测试按需启动临时回环服务。集成检查用同一批请求分别驱动 C++ 模拟端点和宿主编译的 C 固件端点，交给管理端解码 REPORT。另以 FW1 导出的板型和实验档的合成成本共同驱动 P1。完整测试依据见[仿真进度](docs/progress/sim.md)、[固件进度](docs/progress/firmware.md)、[网页进度](docs/progress/webui.md)和[主线交接](docs/HANDOFF.md)。
 
 ## 从哪里开始
 
