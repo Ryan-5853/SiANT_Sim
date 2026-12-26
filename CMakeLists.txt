@@ -8,6 +8,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 add_library(siant_core
     src/isa/wire.cpp
+    src/hardware/endpoint.cpp
     src/hardware/memory.cpp)
 target_include_directories(siant_core PUBLIC include)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

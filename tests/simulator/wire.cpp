@@ -38,5 +38,6 @@ void wire() {
         catch (const std::invalid_argument&) { refused = true; }
         CHECK(refused);
     }
+    malformed();
 }
 } // namespace test

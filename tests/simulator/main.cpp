@@ -5,7 +5,8 @@
 
 int main(int argc, char** argv) {
     const std::map<std::string, void (*)()> tests{
-        {"memory", test::memory}, {"isolation", test::isolation}, {"wire", test::wire}
+        {"memory", test::memory}, {"isolation", test::isolation}, {"wire", test::wire},
+        {"sequence", test::sequence}, {"batch", test::batch}, {"control", test::control}
     };
     if (argc != 2 || !tests.contains(argv[1])) {
         std::cerr << "Expected a registered test name\n";

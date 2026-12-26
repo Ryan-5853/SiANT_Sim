@@ -26,4 +26,8 @@ void equal(const A& actual, const B& expected, const char* expr, const char* fil
 void memory();
 void isolation();
 void wire();
+void malformed();
+void sequence();
+void batch();
+void control();
 } // namespace test
