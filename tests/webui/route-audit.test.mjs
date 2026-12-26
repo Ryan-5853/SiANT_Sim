@@ -68,7 +68,7 @@ test('a separate manager exiting during a terminal leaves a durable isolation an
     }
     assert.equal((await recover({ ...body, route_key: 'invalid' })).status, 400);
     assert.equal((await recover(body, '?q=1')).status, 400);
-    assert.equal((await fetch(base + path + '/audit?target=sim-b')).status, 404);
+    assert.equal((await fetch(base + path + '/audit?target=sim-b')).status, 400);
     router.adapter.fault = 'offline';
     assert.equal((await recover(body)).status, 409);
     router.adapter.fault = null;

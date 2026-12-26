@@ -41,6 +41,39 @@ test('loopback snapshot, target detail, guarded refresh, no physical deployment 
   assert.equal((await request('/targets/sim-d/refresh', input)).status, 409);
 });
 
+test('unknown, duplicated and role-changing parameters are rejected without acquiring or writing', async t => {
+  const { request, base, cluster, router } = await setup(t);
+  const common = { mode: 'mock', inventory_revision: cluster.revision };
+  const target = { ...common, target_id: 'sim-b', role: 'console', queue: false };
+  const start = cluster.snapshot();
+  for (const extra of [{ path: 'arbitrary' }, { command: 'other' }, { adapter: 'real' }, { token: 'inline' }]) {
+    assert.equal((await request('/sessions', { ...target, ...extra })).status, 400);
+    assert.equal((await request('/targets/sim-b/refresh', { ...common, ...extra })).status, 400);
+  }
+  assert.equal((await request('/snapshot?file=other')).status, 400);
+  assert.equal((await request('/sessions?token=anything', target)).status, 400);
+  const raw = JSON.stringify(target).slice(0,-1);
+  for (const invalid of [raw + ',"target_id":"sim-a"}', raw + ',"t\\u0061rget_id":"sim-a"}',
+    raw + ',"length":1e309}', raw + ',"args":' + '['.repeat(33) + ']'.repeat(33) + '}']) {
+    const res = await fetch(base + '/api/v1/sessions', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base }, body: invalid });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).code, 'BAD_JSON');
+  }
+  assert.equal(cluster.snapshot().cursor, start.cursor);
+  assert.equal(router.adapter.history.length, 0);
+  const session = router.acquire('sim-b', 'console');
+  const url = base + '/api/v1/sessions/' + session.session_id + '/messages';
+  const data = { ...target, generation: session.generation, session_id: session.session_id,
+    client_message_id: 'fixed', hex: '61', format: 'hex', length: 1 };
+  for (const [input, expected] of [[{ token: session.token }, 400], [{ role: 'siant' }, 409], [{ queue: true }, 409]]) {
+    const res = await fetch(url, { method: 'POST', body: JSON.stringify({ ...data, ...input }),
+      headers: { 'Content-Type': 'application/json', Origin: base, Authorization: 'Bearer ' + session.token } });
+    assert.equal(res.status, expected);
+  }
+  assert.equal(router.subscribe(session, session.token, 0).frames.length, 0);
+});
+
 test('WebSocket resumes from a snapshot, preserves event revisions and signals gaps', async t => {
   const { base, cluster } = await setup(t);
   const start = cluster.snapshot();

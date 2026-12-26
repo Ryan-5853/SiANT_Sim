@@ -1,4 +1,5 @@
 import { WebSocketServer } from 'ws';
+import { parseObject } from './report-files.mjs';
 
 // Bound each connection independently, including initial replay, terminal
 // history, denial replies and keepalives. Never let a lagging tab block a job.
@@ -43,7 +44,7 @@ export function eventStream(server, cluster, router, local) {
         if (ws.readyState !== ws.OPEN) return;
         if (binary) return ws.close(1008);
         try {
-          const input = JSON.parse(bytes.toString());
+          const input = parseObject(bytes.toString(), 'subscription');
           if (input.action !== 'subscribe' || Object.keys(input).some(key =>
             !['action', 'session_id', 'generation', 'target_id', 'token', 'after'].includes(key))) {
             return ws.close(1008);

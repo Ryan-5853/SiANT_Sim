@@ -37,7 +37,7 @@ test('terminal end events, expiry and quarantine have no credential, message ID 
   for (const secret of sensitive) assert.equal(JSON.stringify([events,log]).includes(secret), false);
   assert.deepEqual((await (await fetch(base + 'sim-a/history')).json()).events, []);
   assert.equal((await fetch(base + 'real/history')).status, 404);
-  assert.equal((await fetch(base + 'sim-a/history?path=anything')).status, 404);
+  assert.equal((await fetch(base + 'sim-a/history?path=anything')).status, 400);
   assert.equal((await fetch(base + 'sim-a/history/not-a-job')).status, 404);
   assert.equal(cluster.cursor, cursor);
   assert.equal(snapshot.cursor, String(cursor));

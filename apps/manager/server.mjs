@@ -10,6 +10,7 @@ import { Journal, defaultJournal } from './jobs/journal.mjs';
 import { PreviewService } from './preview.mjs';
 import { openSimulation } from './simulation.mjs';
 import { loadCubeReport } from './cubemx-report.mjs';
+import { parseObject } from './report-files.mjs';
 
 const routes = new Map([
   ['/', 'index.html'], ['/style.css', 'style.css'], ['/app.mjs', 'app.mjs'],
@@ -54,8 +55,7 @@ async function body(req, limit = 8192) {
     chunks.push(chunk);
   }
   try {
-    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
-    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+    return parseObject(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)), 'request');
   } catch { /* Return a stable client-facing error below. */ }
   throw new Problem(400, 'BAD_JSON', '请求必须是 JSON 对象');
 }
@@ -76,7 +76,12 @@ export function createManager({
     res.setHeader('Content-Security-Policy',
       "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     if (!local(req, req.method !== 'GET')) throw new Problem(403, 'ORIGIN', '只接受本机同源请求');
-    const path = new URL(req.url, 'http://localhost').pathname;
+    // REST paths are literal logical IDs. Query strings and normalized
+    // dot segments must not turn into alternative mutation endpoints.
+    const path = req.url;
+    if (path.includes('?') || path.includes('#')) {
+      throw new Problem(400, 'NO_PARAMETERS', '此接口不接受查询参数');
+    }
     const file = routes.get(path);
     if (req.method === 'GET' && file) {
       const buffer = await readFile(new URL(`../webui/${file}`, import.meta.url));
@@ -87,7 +92,6 @@ export function createManager({
     const job = /^\/api\/v1\/jobs\/([\w-]+)(?:\/(cancel|retry|review))?$/.exec(path);
     if (req.method === 'GET') {
       if (path === '/api/v1/simulation' || path.startsWith('/api/v1/simulation/')) {
-        if (req.url !== path) throw new Problem(400, 'NO_PARAMETERS', '仿真结果不接受查询参数');
         if (path === '/api/v1/simulation') return json(res, reports.index);
         const run = /^\/api\/v1\/simulation\/runs\/([a-z0-9-]{1,48})$/.exec(path);
         if (run && reports.runs.has(run[1])) return json(res, reports.runs.get(run[1]));
@@ -96,17 +100,16 @@ export function createManager({
         throw new Problem(404, 'NO_RUN', '没有此项离线报告');
       }
       if (path === '/api/v1/firmware/cubemx-report') {
-        if (req.url !== path) throw new Problem(400, 'NO_PARAMETERS', '离线证据不接受查询参数');
         return json(res, { ...cube, service_id: cluster.serviceId, mode: 'mock' });
       }
       if (path === '/api/v1/snapshot') return json(res, cluster.snapshot());
       if (path === '/api/v1/routers') return json(res, cluster.routers);
-      if (path === '/api/v1/routers/mock-01/audit' && req.url === path) return json(res, router.audit());
+      if (path === '/api/v1/routers/mock-01/audit') return json(res, router.audit());
       if (path === '/api/v1/artifacts') return json(res, queue.catalog());
       if (job && !job[2]) return json(res, queue.get(job[1]));
       if (target) return json(res, cluster.get(target[1]));
       const history = /^\/api\/v1\/targets\/([\w-]{1,64})\/history(?:\/([\w-]{1,64}))?$/.exec(path);
-      if (history && path === req.url) return json(res, queue.history(history[1], history[2]));
+      if (history) return json(res, queue.history(history[1], history[2]));
     }
     const refresh = /^\/api\/v1\/targets\/([\w-]+)\/refresh$/.exec(path);
     const session = /^\/api\/v1\/sessions\/([\w-]+)(?:\/(messages|renew))?$/.exec(path);
@@ -124,7 +127,7 @@ export function createManager({
       }
       if (recover) {
         const allowed = ['mode', 'inventory_revision', 'service_id', 'revision', 'generation', 'target_id', 'confirmed'];
-        if (req.url !== path || Object.keys(data).some(key => !allowed.includes(key))) {
+        if (Object.keys(data).some(key => !allowed.includes(key))) {
           throw new Problem(400, 'UNKNOWN_FIELD', '模拟通路复核仅接受当前隔离记录');
         }
         return json(res, queue.recoverRouter(data));
@@ -132,7 +135,7 @@ export function createManager({
       if (configuration) {
         const allowed = ['mode', 'inventory_revision', ...(ioc ? ['sample', 'ioc'] :
           project ? ['settings', 'input_sha256'] : ['settings'])];
-        if (req.url !== path || Object.keys(data).some(key => !allowed.includes(key))) {
+        if (Object.keys(data).some(key => !allowed.includes(key))) {
           throw new Problem(400, 'UNKNOWN_FIELD', '预览仅允许登记样例的配置字段');
         }
         if (ioc) return json(res, await previews.importIoc(data));
@@ -159,12 +162,20 @@ export function createManager({
         if (job?.[2] === 'review') return json(res, queue.review(job[1], data));
         return json(res, queue.submit(data, job?.[1] ?? null), 202);
       }
+      const fields = ['mode', 'inventory_revision'];
+      if (!refresh) fields.push('target_id', 'role', 'queue');
+      if (session) fields.push('session_id', 'generation');
+      if (session?.[2] === 'messages') fields.push('client_message_id', 'format', 'length', 'hex');
+      if (Object.keys(data).some(key => !fields.includes(key))) {
+        throw new Problem(400, 'UNKNOWN_FIELD', '只接受登记的刷新或会话字段');
+      }
       if (refresh) return json(res, router.refresh(refresh[1]));
       if (!session) {
         if (data.queue !== false) throw new Problem(400, 'NO_QUEUE', '交互终端仅支持立即申请');
         return json(res, router.acquire(data.target_id, data.role), 201);
       }
-      if (data.session_id !== session[1]) {
+      if (data.session_id !== session[1] || (data.queue !== undefined && data.queue !== false) ||
+          (data.role !== undefined && data.role !== cluster.targets.get(data.target_id)?.uart_role)) {
         throw new Problem(409, 'STALE_SESSION', '请求路径与会话不一致');
       }
       const binding = { session_id: session[1], generation: data.generation, target_id: data.target_id };

@@ -13,7 +13,7 @@ export function check(valid, field) {
 
 // JSON.parse accepts duplicate keys and keeps only the last. Check for those
 // (including escaped spellings), excessive nesting and non-finite numbers.
-function parse(text, name) {
+export function parseObject(text, name) {
   // Bound nesting before allocating the object graph in JSON.parse.
   const stack = [];
   const tokens = /"(?:[^"\\]|\\.)*"(\s*:)?|[\[\]{}]|-?\d+(?:\.\d+)?(?:[Ee][-+]?\d+)?/gu;
@@ -55,7 +55,7 @@ export function readJSON(dir, name, limit, digests) {
     // Hash exactly the bytes parsed from this descriptor. Do not reopen a
     // path to validate a reference report after the contents may have changed.
     digests?.set(name, createHash('sha256').update(bytes).digest('hex'));
-    return parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes), name);
+    return parseObject(new TextDecoder('utf-8', { fatal: true }).decode(bytes), name);
   } catch {
     throw new Error(`仿真结果无效，检查 ${name} 的文件类型、大小、UTF-8 与 JSON 格式`);
   } finally {

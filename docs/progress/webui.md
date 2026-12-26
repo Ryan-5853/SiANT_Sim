@@ -313,6 +313,10 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 
 `node --test tests/webui/activity.test.mjs tests/webui/jobs.test.mjs tests/webui/router.test.mjs tests/webui/route-audit.test.mjs` 验证隔离、历史翻页、重启恢复、过期观测及超过 25 项的预约队列。`node --test --test-name-pattern='target history' tests/webui/browser.test.mjs` 生成 `tests/webui/test-results/activity.png` 和 `activity-observations-mobile.png`。
 
+## 管理接口 · 输入校验
+
+REST 仅接受固定接口路径和允许的字段。含查询字符串、重复 JSON 键、非有限数值或超深嵌套的请求返回 400。刷新不接受设备字段覆盖，终端操作只用原目标、用途与会话代次。令牌由授权头或私有订阅携带，禁止放进 URL。WebSocket 升级仅接受一次服务 ID 与游标，订阅也拒绝重复键。`node --test tests/webui/api.test.mjs tests/webui/events.test.mjs` 覆盖拒绝后无选路、无数据发送和客户端分离。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
