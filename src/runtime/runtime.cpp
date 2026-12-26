@@ -28,7 +28,14 @@ std::uint64_t cycles(const Instruction& inst, const Hardware& hw) {
         if (!dot_layout(inst, d)) throw std::invalid_argument("invalid dot-product layout");
         for (auto r : {d.dest, d.matrix, d.vector}) charge(r.address, r.size);
         if (d.accumulate) charge(d.dest.address, d.dest.size);
-        n = 3 * d.macs();
+        n = (d.quantized ? 2u : 3u) * d.macs();
+        break;
+    }
+    case Op::dequantize: {
+        DequantLayout d;
+        if (!dequant_layout(inst, d)) throw std::invalid_argument("invalid dequantization layout");
+        for (auto r : {d.dest, d.input, d.scale, d.activation}) charge(r.address, r.size);
+        n = std::uint64_t{4} * d.rows * d.columns;
         break;
     }
     case Op::signal: case Op::wait:

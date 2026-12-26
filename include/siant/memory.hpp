@@ -41,14 +41,14 @@ public:
     void unlock(Region region);
     void reset();
     void invalidate(Region region);
-    std::size_t valid_bytes() const;
+    std::size_t valid_bytes() const { return valid_bytes_; }
     // Verification only. An empty view means unavailable or invalid.
     View observe(Region region) const;
 
 private:
     struct Object {
         Bytes data;
-        std::vector<bool> valid;
+        Bytes valid;
         std::uint32_t reserved;
     };
     using Objects = std::map<std::uint32_t, Object>;
@@ -56,6 +56,7 @@ private:
     void set_valid(Region region, bool value);
     Pools pools_;
     bool numeric_;
+    std::size_t valid_bytes_ = 0;
     Objects objects_;
     std::vector<Region> locks_;
 };

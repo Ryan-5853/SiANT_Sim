@@ -45,7 +45,7 @@ Check Ddr::check(SharedRegion r, bool write) const {
     if (r.size > object.valid.size() || offset > object.valid.size() - r.size ||
         (write && !object.writable))
         return {Status::range, low(r.address)};
-    if (!write)
+    if (!write && object.writable)
         for (std::uint32_t i = 0; i < r.size; ++i)
             if (!object.valid[offset + i]) return {Status::hazard, low(r.address + i)};
     return {};

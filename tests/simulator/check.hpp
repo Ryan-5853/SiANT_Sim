@@ -37,4 +37,5 @@ void windows();
 void dot();
 void dma();
 void commit();
+void quantized();
 } // namespace test

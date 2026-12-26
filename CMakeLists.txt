@@ -12,6 +12,7 @@ add_library(siant_core
     src/isa/wire.cpp
     src/hardware/fabric.cpp
     src/operators/dot.cpp
+    src/operators/dequant.cpp
     src/hardware/endpoint.cpp
     src/hardware/validation.cpp
     src/hardware/memory.cpp)

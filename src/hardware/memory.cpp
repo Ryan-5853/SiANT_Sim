@@ -37,7 +37,7 @@ Check Memory::allocate(Region r, std::uint32_t alignment) {
             return {Status::hazard, r.address};
     }
     objects_.emplace(r.address, Object{Bytes(numeric_ ? r.size : 0),
-                                       std::vector<bool>(r.size), occupied.size});
+                                       Bytes(r.size), occupied.size});
     return {};
 }
 
@@ -89,6 +89,15 @@ Check Memory::write(Region r, View bytes) {
 Check Memory::readable(Region r, std::span<const Region> pending) const {
     if (auto c = writable(r); !c) return c;
     const auto it = find(r);
+    for (auto prior : pending)
+        if (fits(r, prior.address, prior.size)) return {};
+    if (pending.empty()) {
+        auto first = it->second.valid.begin() + (r.address - it->first);
+        auto missing = std::find(first, first + r.size, 0);
+        if (missing != first + r.size)
+            return {Status::hazard, r.address + static_cast<std::uint32_t>(missing - first)};
+        return {};
+    }
     for (std::uint32_t i = 0; i < r.size; ++i) {
         const auto addr = r.address + i;
         if (it->second.valid[addr - it->first]) continue;
@@ -108,7 +117,10 @@ Check Memory::can_copy(std::uint32_t dest, Region src, std::span<const Region> p
 
 void Memory::set_valid(Region r, bool value) {
     const auto it = std::prev(objects_.upper_bound(r.address));
-    std::fill_n(it->second.valid.begin() + (r.address - it->first), r.size, value);
+    auto start = it->second.valid.begin() + (r.address - it->first);
+    valid_bytes_ -= std::count(start, start + r.size, 1);
+    if (value) valid_bytes_ += r.size;
+    std::fill_n(start, r.size, value);
 }
 
 Check Memory::fill(Region r, std::uint8_t byte) {
@@ -134,18 +146,12 @@ Check Memory::copy(std::uint32_t dest, Region src) {
 
 void Memory::reset() {
     locks_.clear();
+    valid_bytes_ = 0;
     for (auto& [_, obj] : objects_) std::fill(obj.valid.begin(), obj.valid.end(), false);
 }
 
 void Memory::invalidate(Region r) {
     if (writable(r)) set_valid(r, false);
-}
-
-std::size_t Memory::valid_bytes() const {
-    std::size_t total = 0;
-    for (const auto& [_, obj] : objects_)
-        total += std::count(obj.valid.begin(), obj.valid.end(), true);
-    return total;
 }
 
 View Memory::observe(Region r) const {
