@@ -178,7 +178,121 @@ static void blocked_plans() {
     CHECK(!m1.complete().empty());
 }
 
+// Four independent data lanes, eight windows and a single control lane.
+// The MCU batch must wait for both PREFETCH and RESERVE. FLUSH also waits
+// for the preceding control command, via implicit per-endpoint order.
+static void shared_retry() {
+    auto exercise = [](Time timeout, Time fee, Time reversal, bool lose_first) {
+        Hardware hw;
+        hw.host_dispatch_ns = fee;
+        hw.data.turnaround_ns = hw.ddr.turnaround_ns = hw.control.turnaround_ns = reversal;
+        Fabric f;
+        std::vector<std::unique_ptr<Endpoint>> devices;
+        std::vector<Endpoint*> endpoints;
+        std::vector<LogicalBatch> plan;
+        for (std::uint8_t node = 0; node < 4; ++node) {
+            devices.push_back(std::make_unique<Endpoint>(f.windows(), node));
+            endpoints.push_back(devices.back().get());
+            devices.push_back(std::make_unique<Endpoint>(f, node));
+            endpoints.push_back(devices.back().get());
+        }
+        for (auto* ep : endpoints) {
+            Runtime link(*ep, hw, {});
+            EQ(link.reset(1).status, Status::ok);
+            if (!ep->is_fabric()) CHECK(ep->memory().allocate({axi, 4096}, 32));
+        }
+        CHECK(f.ddr().allocate({0, 2048}, false, Bytes(2048, 0x3c)));
+        CHECK(f.ddr().allocate({4096, 8192}, true));
+        for (unsigned i = 4; i-- > 0;) {
+            const auto node = static_cast<std::uint8_t>(i);
+            const auto queue = static_cast<std::uint8_t>(128 + i);
+            const auto base = static_cast<std::uint32_t>(plan.size());
+            plan.push_back({queue, {{Op::prefetch, {2*i, 1, 0, 0, 2048}}}, {}});
+            plan.push_back({queue, {{Op::reserve, {2*i+1, 1, 2048}}}, {}});
+            plan.push_back({node, {{Op::load_async, {axi, 2*i, 1, 2048, 1}},
+                                   {Op::fill, {axi+2048, 2048, 0xb5}}, {Op::wait, {1}},
+                                   {Op::store, {axi, 2*i+1, 1, 2048}}}, {base+1, base+2}});
+            plan.push_back({queue, {{Op::flush, {2*i+1, 1, 4096+i*2048, 0, 2048}}}, {base+3}});
+        }
+        ReplyInjection loss;
+        if (lose_first) loss = [](auto, const auto&) {
+            return [](std::uint64_t n, Bytes&) { return n != 1; };
+        };
+        auto run = run_cluster(endpoints, plan, hw, {timeout, 3}, nullptr, loss);
+        finish_cluster(run, endpoints, f.windows());
+        if (run.status == Status::ok) {
+            const auto bytes = f.ddr().observe({4096, 8192});
+            EQ(bytes.size(), 8192u);
+            for (auto b : bytes) EQ(b, 0x3cu);
+        } else {
+            CHECK(!f.ddr().check({4096, 2048}, false));
+        }
+        return run;
+    };
+
+    auto stopped = exercise(1, 0, 0, false);
+    EQ(stopped.status, Status::timeout);
+    EQ(stopped.failed_batch, 16u);
+    EQ(stopped.elapsed, 1'179'763u);
+    const auto& t = stopped.transactions;
+    // One merged retry and one already sent retry. Its duplicate reply
+    // drains after the first valid response. There is only one DDR fetch.
+    EQ(t[12].request_frames, 3u);
+    EQ(t[12].response_frames, 2u);
+    EQ(t[12].ddr_read_bytes, 2048u);
+    EQ(t[12].reply_ns.value(), 10'640u);
+    EQ(t[12].end_ns, 12'160u);
+    unsigned boundaries = 0;
+    for (const auto& e : t[12].events) {
+        if (e.attempt != 2) continue;
+        if (e.type == "request_start" || e.type == "request_end") {
+            CHECK(e.slot == (Slot{1, 6'080, 7'600}));
+            ++boundaries;
+        }
+        if (e.type == "timeout") EQ(e.time_ns, 6'081u);
+    }
+    EQ(boundaries, 2u);
+    // At 13,680 ns the queued retry wakes in the arbitration round that
+    // grants the response. It must stay cancellable through 15,200 ns.
+    EQ(t[13].request_frames, 1u);
+    EQ(t[13].response_frames, 1u);
+    EQ(t[13].end_ns, 15'200u);
+    EQ(t[14].ready_ns, t[13].end_ns);
+    EQ(t[14].data_write_bytes, 2048u);
+    EQ(t[15].ready_ns, t[14].end_ns);
+    EQ(t[15].start_ns, 1'175'202u);
+    EQ(t[15].request_frames, 4u);
+    EQ(t[15].response_frames, 0u);
+    EQ(t[15].ddr_write_bytes, 2048u);
+    CHECK(t[11].cancelled && t[11].request.empty());
+    EQ(t[11].request_frames, 0u);
+    // A different node has already delivered its first valid response,
+    // but is still draining a duplicate at the global cutoff.
+    CHECK(t[2].cancelled && t[2].reply);
+    CHECK(t[2].reply_ns.value() < stopped.elapsed);
+    EQ(t[2].response_frames, 2u);
+    EQ(t[2].end_ns, stopped.elapsed);
+
+    for (bool loss : {false, true}) {
+        auto completed = exercise(2'000'000, 400, 521, loss);
+        EQ(completed.status, Status::ok);
+        Time last = 0;
+        for (const auto& tx : completed.transactions) {
+            EQ(tx.status, Status::ok);
+            EQ(tx.request_frames, loss ? 2u : 1u);
+            EQ(tx.response_frames, tx.request_frames);
+            unsigned grants = 0;
+            for (const auto& e : tx.events) grants += e.type == "host_dispatch_start";
+            EQ(grants, 1u);
+            if (tx.end_ns > last) last = tx.end_ns;
+        }
+        EQ(completed.elapsed, last);
+        EQ(last, loss ? 8'702'522u : 781'714u);
+    }
+}
+
 void arbitration() {
+    shared_retry();
     host_dispatch();
     blocked_plans();
     Fabric f;

@@ -46,10 +46,14 @@ void Resource::request(Clock& clock, Key key, Time duration, Callback begin, Cal
 }
 
 void Resource::request(Clock& clock, Key key, std::function<Time()> duration,
-                       Callback begin, Callback end) {
+                       Callback begin, Callback end, std::function<void(Time)> busy) {
     auto ready = clock.now();
     clock.post(ready, Phase::arbitrate, key, [=, this, &clock] {
         auto start = std::max(free_at_, ready);
+        if (start > ready && busy) {
+            busy(start);
+            return;
+        }
         const auto cost = duration();
         if (!cost) throw std::invalid_argument("resource service must have a duration");
         free_at_ = plus_ns(start, cost);

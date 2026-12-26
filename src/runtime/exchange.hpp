@@ -32,7 +32,7 @@ public:
         done_ = std::move(done);
         tx_.ready_ns = clock_.now();
         if (!host || !hw_.host_dispatch_ns) {
-            send();
+            send(clock_.now());
             return;
         }
         // Host owns one non-preemptive dispatcher. Its queue precedes the
@@ -43,7 +43,7 @@ public:
             [this](Slot s) { record("host_dispatch_start", "host_dispatch", s, 0); },
             [this](Slot s) {
                 record("host_dispatch_end", "host_dispatch", s, 0);
-                send();
+                send(s.end);
             });
     }
 
@@ -86,24 +86,25 @@ private:
                                   endpoint_.memory().valid_bytes(), attempt, cost, clock_.step_number()});
     }
 
-    void retry_when_free() {
-        // The half-duplex control queue can acquire a response reservation
-        // while a retry waits for its turn. Recheck at every wakeup so that
-        // a reply can still cancel an unsent retry before it takes the wire.
-        if (outbound_.available() > clock_.now()) {
-            retry_ = clock_.post(outbound_.available(), Phase::arbitrate, key_,
-                                 [this] { retry_when_free(); });
-        } else {
-            send();
-        }
-    }
-
-    void send() {
+    void send(Time ready) {
+        if (tx_.reply) return;
         const auto attempt = tx_.request_frames + 1;
-        ++pending_;
+        // A response may win the same arbitration round as a retry wakeup.
+        // Recheck at the actual grant, not before posting the request. An
+        // unsent retry stays cancellable and never reserves the shared wire.
+        std::function<void(Time)> busy;
+        if (attempt > 1) {
+            busy = [this, ready](Time at) {
+                retry_ = clock_.post(at, Phase::arbitrate, key_, [this, ready] { send(ready); });
+            };
+        }
         outbound_.request(clock_, key_, [this] { return frame_cost(tx_.request.size(), false); },
-            [this, attempt](Slot s) {
+            [this, attempt, ready](Slot s) {
+                // Preserve the original queue arrival for metrics. The timer
+                // starts at the physical first bit even on delayed retries.
+                s.ready = ready;
                 if (attempt == 1) tx_.start_ns = s.start;
+                ++pending_;
                 ++tx_.request_frames;
                 tx_.request_bytes += tx_.request.size();
                 record("request_start", endpoint_.is_fabric() ? "control" : "uart_tx", s, attempt);
@@ -111,14 +112,15 @@ private:
                 timer_ = clock_.post(deadline, Phase::timeout, key_, [this, s, deadline, attempt] {
                     record("timeout", "host", {s.start, s.start, deadline}, attempt);
                     if (attempt <= policy_.max_retries) {
-                        retry_when_free();
+                        send(deadline);
                     } else {
                         tx_.status = Status::timeout;
                         notify();
                     }
                 });
             },
-            [this, attempt](Slot s) {
+            [this, attempt, ready](Slot s) {
+                s.ready = ready;
                 clock_.post(s.end, Phase::arrive, key_, [this, s, attempt] {
                     record("request_end", endpoint_.is_fabric() ? "control" : "uart_tx", s, attempt);
                     auto reception = endpoint_.receive(tx_.request);
@@ -139,7 +141,7 @@ private:
                     case Action::drop: record("discarded", "mcu", s, attempt); settle(); break;
                     }
                 });
-            });
+            }, std::move(busy));
     }
 
     void probe(Bytes reply, std::uint64_t attempt) {

@@ -65,8 +65,10 @@ public:
     Time available() const { return free_at_; }
     void request(Clock& clock, Key key, Time duration, Callback begin, Callback end);
     // Compute direction-dependent cost only after deterministic arbitration.
+    // Optional busy callback declines a future reservation and receives the
+    // earliest time to try again. No direction change or service is charged.
     void request(Clock& clock, Key key, std::function<Time()> duration,
-                 Callback begin, Callback end);
+                 Callback begin, Callback end, std::function<void(Time)> busy = {});
 private:
     Time free_at_ = 0;
 };
