@@ -17,6 +17,7 @@ class Laboratory(unittest.TestCase):
         self.assertEqual(base.count(b"DMA1_Stream0"), 2)
         self.assertEqual(base.replace(b"DMA1_Stream0", b"DMA1_Stream2"), moved)
         self.assertIn(b"DMA1_Stream1", moved)
+        self.assertIn(b"NVIC.SysTick_IRQn=true", moved)
         for stream in (-1, 1, 3, 8, True, 2.0):
             with self.assertRaises(ValueError):
                 lab.input_config(stream)
@@ -26,6 +27,9 @@ class Laboratory(unittest.TestCase):
                        DMA1_Stream1_IRQHandler=0x08000120, DMA1_Stream2_IRQHandler=0x08000130,
                        USART3_IRQHandler=0x08000140, Default_Handler=0x08000150)
         data = bytearray(512)
+        for i, name in lab.CORE_HANDLERS.items():
+            symbols[name] = 0x08000160+2*i
+            struct.pack_into("<I", data, 4*i, symbols[name] | 1)
         struct.pack_into("<2I", data, 0, 0x20020000, 0x08000101)
         struct.pack_into("<3I", data, 4*27, 0x08000111, 0x08000121, 0x08000151)
         struct.pack_into("<I", data, 4*55, 0x08000141)
@@ -33,13 +37,34 @@ class Laboratory(unittest.TestCase):
         self.assertEqual(vectors["IRQ_13"], "Default_Handler")
         with self.assertRaisesRegex(ValueError, "IRQ"):
             lab.inspect_vectors(data, symbols, 2)
-        for i in [0, 1, 27, 28, 29, 55]:
+        weak = dict(symbols, SysTick_Handler=symbols["Default_Handler"])
+        alias = data.copy()
+        struct.pack_into("<I", alias, 4*15, weak["SysTick_Handler"] | 1)
+        with self.assertRaisesRegex(ValueError, "SysTick"):
+            lab.inspect_vectors(alias, weak, 0)
+        for i in [0, 1, *lab.CORE_HANDLERS, 27, 28, 29, 55]:
             damaged = data.copy()
             damaged[4*i] ^= 1
             with self.subTest(index=i), self.assertRaises(ValueError):
                 lab.inspect_vectors(damaged, symbols, 0)
         with self.assertRaisesRegex(ValueError, "length"):
             lab.inspect_vectors(data[:220], symbols, 0)
+
+    def test_linked_timebase_is_not_just_a_named_handler(self):
+        edges = {"main": ["HAL_Init", "SystemClock_Config", "HAL_UART_Init"],
+                 "HAL_Init": ["HAL_InitTick"], "HAL_InitTick": ["HAL_SYSTICK_Config"],
+                 "SysTick_Handler": ["HAL_IncTick"], "DMA1_Stream0_IRQHandler": ["HAL_DMA_IRQHandler"],
+                 "DMA1_Stream1_IRQHandler": ["HAL_DMA_IRQHandler"], "USART3_IRQHandler": ["HAL_UART_IRQHandler"]}
+        strong = set(lab.CORE_HANDLERS.values()) | set(edges)
+        symbols = {v: 0x8000000+i*4 for i, v in enumerate(sorted(set(sum(edges.values(), []))))}
+        asm = "".join(f"08001234 <{k}>:\n"+"".join(
+            f" 8001234: f7ff b9a1    b.w {symbols[x]:x} <{x}>\n" for x in targets)
+            for k, targets in edges.items())
+        self.assertEqual(len(lab.inspect_calls(asm, symbols, strong, 0)), 9)
+        with self.assertRaisesRegex(ValueError, "SysTick"):
+            lab.inspect_calls(asm, symbols, strong-{"SysTick_Handler"}, 0)
+        with self.assertRaisesRegex(ValueError, "HAL_IncTick"):
+            lab.inspect_calls(asm.replace("HAL_IncTick", "Default_Handler"), symbols, strong, 0)
 
     def test_reject_incomplete_install(self):
         with tempfile.TemporaryDirectory() as root:

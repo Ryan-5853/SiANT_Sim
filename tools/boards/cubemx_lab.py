@@ -20,7 +20,7 @@ PACKAGE = "STM32Cube_FW_H7_V1.13.1"
 ARCHIVE = "08c4cef5487cd7d36c1f1e6e0267396a4e2e17f6aace401229ed7ed0baf7841f"
 MX_EXE = "a2315225fc7d3107c48fd45e20fda092651565b3fd5056bb14e4ac258640d4c9"
 JAVA = "cb255f2795b07ec5db97aa7694753c37342851f0867a5979b20e74ff2151ccb3"
-INPUT_SHA = "a3d2da4fecbc919745549ebad365035d69626e7b4a0956c449cb2869402bd549"
+INPUT_SHA = "80875911fa3bb1cba7affa7e0d99a10dd4787b7429acbc0bf193789fed13a2b4"
 
 
 def require(value, message):
@@ -127,17 +127,52 @@ def verify(root, mx, dest=None):
     return evidence
 
 
+CORE_HANDLERS = {2: "NMI_Handler", 3: "HardFault_Handler", 4: "MemManage_Handler",
+                 5: "BusFault_Handler", 6: "UsageFault_Handler", 15: "SysTick_Handler"}
+
+
 def inspect_vectors(raw, symbols, rx):
     require(256 < len(raw) <= 512*1024, "invalid Flash image length")
     stack, reset = struct.unpack_from("<II", raw)
-    require(stack == 0x20020000 and reset == (symbols["Reset_Handler"] | 1), "startup vectors")
+    require(stack == 0x20020000 and reset == (symbols["Reset_Handler"] | 1)
+            and 0x08000000 <= reset < 0x08000000+len(raw), "startup vectors")
+    for index, name in CORE_HANDLERS.items():
+        pointer, = struct.unpack_from("<I", raw, 4*index)
+        require(pointer == (symbols[name] | 1) and symbols[name] != symbols["Default_Handler"]
+                and 0x08000000 <= pointer < 0x08000000+len(raw), f"core vector {index} {name}")
     irq = {11+rx: f"DMA1_Stream{rx}_IRQHandler", 12: "DMA1_Stream1_IRQHandler",
            39: "USART3_IRQHandler", 11+(2-rx): "Default_Handler"}
     for n, symbol in irq.items():
         pointer, = struct.unpack_from("<I", raw, 4*(16+n))
-        require(pointer == (symbols[symbol] | 1) and 0x08000000 <= pointer < 0x08000000+len(raw),
+        require(pointer == (symbols[symbol] | 1) and 0x08000000 <= pointer < 0x08000000+len(raw)
+                and (symbol == "Default_Handler" or symbols[symbol] != symbols["Default_Handler"]),
                 f"IRQ {n} does not resolve to {symbol}")
     return {f"IRQ_{n}": s for n, s in irq.items()}
+
+
+def inspect_calls(disassembly, symbols, strong, rx):
+    """Catch a weak alias, a no-op ISR, or an unhooked HAL timebase after linking."""
+    edges = {"main": ("HAL_Init", "SystemClock_Config", "HAL_UART_Init"),
+             "HAL_Init": ("HAL_InitTick",), "HAL_InitTick": ("HAL_SYSTICK_Config",),
+             "SysTick_Handler": ("HAL_IncTick",),
+             f"DMA1_Stream{rx}_IRQHandler": ("HAL_DMA_IRQHandler",),
+             "DMA1_Stream1_IRQHandler": ("HAL_DMA_IRQHandler",),
+             "USART3_IRQHandler": ("HAL_UART_IRQHandler",)}
+    required = set(CORE_HANDLERS.values()) | {name for name in edges if name.endswith("IRQHandler")}
+    require(required <= strong, f"missing strong handlers: {sorted(required-strong)}")
+    bodies = {}
+    for segment in re.split(r"(?m)(?=^[\da-f]+ <[\w.$]+>:$)", disassembly):
+        match = re.match(r"[\da-f]+ <([\w.$]+)>:", segment)
+        if match:
+            bodies[match.group(1)] = segment
+    checked = []
+    for name, targets in edges.items():
+        direct = {(int(address, 16), label) for address, label in re.findall(
+            r"\s(?:blx?|b(?:\.w)?)\s+([\da-f]+) <([\w.$]+)>", bodies.get(name, ""))}
+        for target in targets:
+            require(target in symbols and (symbols[target], target) in direct, f"missing {name} -> {target}")
+            checked.append([name, target])
+    return checked
 
 
 def audit_binary(build, rx):
@@ -148,11 +183,15 @@ def audit_binary(build, rx):
     symbols = {name: int(address, 16) for address, name in
                re.findall(r"^([a-fA-F0-9]+) [TtW] (\w+)$", tables, re.M)}
     vectors = inspect_vectors(binary.read_bytes(), symbols, rx)
+    strong = set(re.findall(r"^[a-fA-F0-9]+ T (\w+)$", tables, re.M))
+    disassembly = subprocess.check_output(["arm-none-eabi-objdump", "-d", elf], text=True)
+    calls = inspect_calls(disassembly, symbols, strong, rx)
     row = subprocess.check_output(["arm-none-eabi-size", elf], text=True).splitlines()[-1].split()
     text, data, bss = map(int, row[:3])
     require(text+data <= 524288 and data+bss <= 131072, "firmware memory limit")
     return dict(flash_bytes=text+data, ram_data_bss_bytes=data+bss, bin_bytes=binary.stat().st_size,
-                irq_vectors=vectors, sha256={p.name: digest(p) for p in (elf, binary, ihex)})
+                core_vectors={str(k): v for k, v in CORE_HANDLERS.items()}, irq_vectors=vectors,
+                linked_branches=calls, sha256={p.name: digest(p) for p in (elf, binary, ihex)})
 
 
 def build(source, build_dir, rx):
