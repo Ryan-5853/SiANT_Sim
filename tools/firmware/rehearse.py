@@ -10,7 +10,7 @@ from config import Invalid, choose, encode, publish
 from h723 import check
 from ioc import read_file
 from mock_stage import identity as observe_identity
-from project import SOURCE, build, generate, identity, run, toolchain, vectors
+from project import SOURCE, build, enable_ram_selftest, generate, identity, run, toolchain, vectors
 from verify import ImageError, affected_sectors, inspect_image
 
 FAULTS = ("UID_MISMATCH", "RESERVED_SECTOR", "VERIFY_FAILED", "RESET_FAILED",
@@ -23,7 +23,7 @@ def require(condition, field, message="与重新生成的工程或实测校验�
         raise Invalid("BUNDLE", field, message, status=4)
 
 
-def snapshot(source, expected, artifacts):
+def snapshot(source, expected, artifacts, image):
     """Read only known regular files. Do not run scripts from the supplied bundle."""
     for directory in (source, source / "project", source / "artifacts"):
         require(not directory.is_symlink() and directory.is_dir(), directory.name, "只接受普通目录")
@@ -32,21 +32,25 @@ def snapshot(source, expected, artifacts):
     for path in expected.iterdir():
         require(read_file(source / "project" / path.name, 1 << 20) == path.read_bytes(), path.name)
     artifacts.mkdir()
-    names = {"siant-command." + ext for ext in EXTENSIONS} | {"build.log", "build.json"}
+    names = {image + "." + ext for ext in EXTENSIONS} | {"build.log", "build.json"}
     require({p.name for p in (source / "artifacts").iterdir()} == names, "artifacts", "产物清单不符")
     for name in names:
         raw = read_file(source / "artifacts" / name, 8 << 20)
         (artifacts / name).write_bytes(raw)
 
 
-def audit(tmp, target, source):
+def inspect_bundle(tmp, target, source, *, ram=False):
+    """Rebuild a trusted reference for measurement only. No deployment action."""
     report = check(target)
+    if ram:
+        enable_ram_selftest(report)
+    image = "siant-selftest" if ram else "siant-command"
     build_id, hashes = identity(report)
     stage = tmp / "trusted"
     stage.mkdir()
     project = generate(stage, report, build_id, hashes)
     artifacts = tmp / "observed"
-    snapshot(source, project, artifacts)
+    snapshot(source, project, artifacts, image)
     try:
         actual = inspect_image(project, artifacts)
     except ImageError as exc:
@@ -62,12 +66,22 @@ def audit(tmp, target, source):
     # Verify at the image level as well. Reconstruct from local templates, never from submitted CMake.
     reference = build(project, tools)
     for ext in ("bin", "hex"):
-        name = "siant-command." + ext
+        name = image + "." + ext
         require(actual["sha256"][name] == reference["sha256"][name], name, "独立重建摘要不符")
-    payload = (artifacts / "siant-command.bin").read_bytes()
+    payload = (artifacts / (image + ".bin")).read_bytes()
     flash = report["resources"]["flash"]
     erase = affected_sectors(flash, [dict(base=actual["bin_base"], bytes=len(payload))])
     require(erase == actual["affected_sectors"], "flash", "BIN 平铺范围与 ELF 擦除范围不符")
+    return project, payload, actual, report, tools
+
+
+def audit(tmp, target, source):
+    # Deliberately restricted to the command bundle, including rehearsals.
+    project, payload, actual, report, tools = inspect_bundle(tmp, target, source)
+    cap = report["capabilities"]
+    build_id = actual["build_id"]
+    flash = report["resources"]["flash"]
+    erase = actual["affected_sectors"]
     result = dict(schema_version=1, ok=True, simulated=True, deployable=False, hardware_verified=False,
                   target_id=cap["target_id"], node_id=cap["node_id"], board_revision=cap["revision"],
                   board_id=cap["board_id"], part=report["resolved"]["board"]["device"]["part"],

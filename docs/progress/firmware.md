@@ -593,3 +593,32 @@ ctest --test-dir build/fw-uart -L fw-uart -V
 | SmolLM2-135M W8A8 首位置，paired | 2 | 500820 | 3065 | 159380 | 243 | 588288 | 92.611 |
 
 三组记录按端点分别累加原始请求长度，独立核对回绕和发送计数。除 Linux 回放耗时外，全部共有字段与直接送入流解析器的 M7 记录相同，包含应答、检查点及逐段传输摘要。Arm GCC 10.3.1 下，RX0 夹具 ELF 的 SHA-256 为 `df548bdf8db9f540d086d64111b2f99c08e4878107795fb1abf8711173347382`，RX2 为 `ca040ebc3cc36936c85e1867af9c2b2b2613262e791c08bdf6afe615b8a3816e`。无 UART 夹具和原 SDK 摘要不变。
+
+### 原生镜像的内存占用和余量
+
+`memory_usage.py` 单独复核命令镜像和 RAM 自检镜像。工具按当前目标与仓库模板重建可信工程，逐文件核验输入，在隔离目录核对 ELF、MAP、HEX、BIN、资源表与构建记录，并用重建的 BIN 和 HEX 再次对照。不会执行输入包内的脚本。默认只接受命令镜像，显式 `--selftest` 只接受自检镜像。原有 `audit-build` 和 `rehearse` 仍限制为命令镜像。
+
+```sh
+set -eu
+work=$(mktemp -d)
+target=configs/targets/node0.json
+tools/firmware/siant-fw build --target "$target" --output "$work/command" >"$work/command.json"
+python3 tools/firmware/memory_usage.py --target "$target" --input "$work/command"
+tools/firmware/siant-fw build-selftest --target "$target" --output "$work/loop" >"$work/loop.json"
+python3 tools/firmware/memory_usage.py --target "$target" --input "$work/loop" --selftest
+```
+
+各区按左闭右开区间统计。`section_bytes` 包含段内填充，`gap_bytes` 为从区首到实际占用末端间未归入段的字节，`span_bytes` 为两者之和。`tail_bytes` 表示末端到分区上界的连续空间。它不包含区间内部空隙，也不表示可直接扩大其他池。Flash 按实际 PT_LOAD 的 LMA 和 BIN 全长计，包含重定位到 ITCM 和 DTCM 的加载副本。执行时 RAM 各自按 VMA 单列。DTCM 系统区上界为固定栈底，栈按预留长度全计，运行时峰值 `stack_peak_bytes` 未知。
+
+Arm GCC 10.3.1 默认 node0 测量如下。两个构建的 BIN 摘要与上文一致。
+
+| 镜像与区域 | 段字节 | 间隙字节 | 实际跨度 | 末端余量 |
+| --- | ---: | ---: | ---: | ---: |
+| command Flash | 4736 | 0 | 4736 | 519552 |
+| 自检 Flash | 18212 | 4 | 18216 | 506072 |
+| command DTCM 系统区 | 3480 | 24 | 3504 | 12880 |
+| 自检 DTCM 系统区 | 4968 | 8 | 4976 | 11408 |
+| 两者 AXI 有效位图 | 45056 | 0 | 45056 | 20480 |
+| 两者 D2 DMA | 2112 | 0 | 2112 | 14272 |
+
+另用 TX 起始偏移 0、长度 64 B，RX 起始偏移 2048、长度 1024 B 的工程核对，D2 间隙为 1984 B，跨度 3072 B，末端余量 13312 B。`firmware.build` 包含正常、重定位、交叉污染、篡改、重叠、段间空隙和最大边界回归。

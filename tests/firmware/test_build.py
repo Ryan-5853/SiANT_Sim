@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "tools/firmware/siant-fw"
 sys.path.insert(0, str(CLI.parent))
 from verify import ImageError, inspect_image  # noqa: E402
+from memory_usage import region, Invalid  # noqa: E402
 
 
 def read(path):
@@ -37,6 +38,41 @@ class OfflineBuild(unittest.TestCase):
                                 env=env, cwd=self.work, capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, status, result.stderr + result.stdout)
         return json.loads(result.stderr if status else result.stdout)
+
+    def measure(self, name, *, selftest=False, ok=True):
+        args = [sys.executable, CLI.parent / "memory_usage.py", "--target", self.target, "--input", self.work / name]
+        if selftest:
+            args.append("--selftest")
+        result = subprocess.run(args, cwd=self.work, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode == 0, ok, result.stderr or result.stdout)
+        report = json.loads(result.stdout if ok else result.stderr)
+        self.assertEqual(report["ok"], ok)
+        if ok:
+            self.assertTrue(report["independently_rebuilt"])
+            self.assertFalse(report["hardware_verified"] or report["deployable"])
+            self.assertIsNone(report["stack_peak_bytes"])
+            for area in report["regions"].values():
+                self.assertEqual(area["section_bytes"] + area["gap_bytes"], area["span_bytes"])
+                self.assertEqual(area["span_bytes"] + area["tail_bytes"], area["capacity_bytes"])
+                self.assertEqual(area["used_end"] + area["tail_bytes"], area["limit"])
+                self.assertEqual(sum(g["end"] - g["begin"] for g in area["gaps"]), area["gap_bytes"])
+        return report
+
+    def test_extent_accounting(self):
+        sample = {"b": (112, 4), "a": (105, 2)}
+        area = region("test", 100, 24, sample, 118)
+        self.assertEqual(area["section_bytes"], 6)
+        self.assertEqual(area["gap_bytes"], 12)
+        self.assertEqual(area["tail_bytes"], 6)
+        self.assertEqual(area["gaps"], [dict(begin=100, end=105), dict(begin=107, end=112),
+                                         dict(begin=116, end=118)])
+        for origin, size, entries, end in [(100, 24, sample, 115), (100, 24, sample, 125),
+                                           (106, 24, sample, None), (100, 15, sample, None),
+                                           (100, 24, dict(sample, c=(106, 2)), None),
+                                           (100, 24, dict(sample, c=(116, 0)), None),
+                                           (2 ** 32 - 1, 2, {}, None)]:
+            with self.assertRaises(Invalid):
+                region("test", origin, size, entries, end)
 
     def test_generate_only_and_source_protection(self):
         env = dict(os.environ, PATH="")
@@ -93,6 +129,19 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual(log["affected_sectors"], [0])
         self.assertEqual(log["flash_used"], len(binary))
         self.assertEqual(log["bin_base"], 0x08000000)
+        usage = self.measure("original")
+        self.assertEqual(usage["binary_sha256"], log["sha256"]["siant-command.bin"])
+        self.assertEqual(usage["regions"]["flash"]["span_bytes"], len(binary))
+        self.assertEqual(usage["regions"]["axi_maps"]["section_bytes"], 45056)
+        system = usage["regions"]["dtcm_system"]
+        bss = log["sections"][".bss"]
+        self.assertEqual(system["used_end"], bss["base"] + bss["bytes"])
+        self.assertEqual(system["limit"], log["sections"][".stack"]["base"])
+        data = log["sections"][".data"]
+        diagnostic = log["sections"][".diagnostic"]
+        self.assertEqual(system["gap_bytes"],
+                         bss["base"] - system["begin"] - data["bytes"] - diagnostic["bytes"])
+        self.measure("original", selftest=True, ok=False)
         copy = self.work / "independent copy"
         shutil.copytree(path / "project", copy)
         # No original config, project tree or CMake cache available to the second build.
@@ -190,6 +239,12 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual(result["build"]["sections"][".dma_tx"]["base"], 0x30004000)
         self.assertEqual(result["build"]["sections"][".dma_rx"]["base"], 0x30004800)
         self.assertEqual(result["build"]["flash_free"], 131072 - result["build"]["flash_used"])
+        areas = self.measure("changed")["regions"]
+        d2 = areas["d2_dma"]
+        self.assertEqual((d2["section_bytes"], d2["gap_bytes"], d2["span_bytes"], d2["tail_bytes"]),
+                         (1088, 1984, 3072, 13312))
+        self.assertEqual(areas["dtcm_stack"]["span_bytes"], 24576)
+        self.assertEqual(areas["flash"]["capacity_bytes"], 131072)
 
     def test_failed_compiler_cannot_publish_stale_images(self):
         self.run_cli("build", "baseline")
@@ -246,6 +301,10 @@ class OfflineBuild(unittest.TestCase):
 
     def test_ram_loop_build_relocation_and_profile_isolation(self):
         result = self.run_cli("build-selftest", "loop")
+        usage = self.measure("loop", selftest=True)
+        self.assertEqual(usage["binary_sha256"], result["build"]["sha256"]["siant-selftest.bin"])
+        self.assertEqual(usage["image"], "siant-selftest")
+        self.measure("loop", ok=False)
         command = self.run_cli("build", "ordinary")
         self.assertNotEqual(result["build"]["build_id"], command["build"]["build_id"])
         self.assertEqual(result["capabilities"]["ops"], command["capabilities"]["ops"])
@@ -317,6 +376,7 @@ class OfflineBuild(unittest.TestCase):
                     path.write_bytes(original[:-4])
                 with self.assertRaises(ImageError):
                     inspect_image(project, output)
+                self.measure("good", ok=False)
                 path.write_bytes(original)
         self.assertTrue(inspect_image(project, output)["verified"])
 
