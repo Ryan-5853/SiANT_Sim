@@ -91,6 +91,27 @@ class Costs(unittest.TestCase):
         self.hw["cost"]["dispatch_cycles"] = 80
         self.invoke(2)
 
+    def test_attention_end(self):
+        self.ex = load(ROOT / "experiments/p7-cost-example.json")
+        self.ex.update(hardware="lab/hw.json", prompt_ids=[2], forced_ids=[])
+        self.hw = load(ROOT / "hardware/lab-4-external.json")
+        self.hw["cost"]["file"] = self.cost.name
+        baseline = dict(self.profile, dispatch_cycles=52, axi_cycles_per_byte_ppm=1_000_000,
+                        dtcm_cycles_per_byte_ppm=250_000, ops=[])
+        for scale, arithmetic, total in [(1_000_000, 16, 94), (6_000_000, 96, 148)]:
+            ops = [] if scale == 1_000_000 else [dict(op=45, fmt=1, scale_ppm=scale, extra_cycles=0)]
+            self.invoke(profile=dict(baseline, ops=ops))
+            with (self.out / "events.jsonl").open() as stream:
+                ends = [e["cost"] for e in map(json.loads, stream)
+                        if e["type"] == "instruction_start" and e["cost"]["op"] == 45]
+            self.assertEqual(len(ends), 8)  # two layers, four query heads each
+            for cost in ends:
+                self.assertEqual((cost["fmt"], cost["arithmetic_base_cycles"]), (1, 16))
+                self.assertEqual((cost["axi_bytes"], cost["dtcm_bytes"]), (32, 40))
+                self.assertEqual(cost["arithmetic_cycles"], arithmetic)
+                self.assertEqual(cost["traffic_cycles"], 42)
+                self.assertEqual(cost["total_cycles"], total)
+
     def test_decoder(self):
         self.ex = load(ROOT / "experiments/p7-cost-example.json")
         self.ex.update(hardware="lab/hw.json", prompt_ids=[2], forced_ids=[])

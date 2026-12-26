@@ -78,7 +78,11 @@
 | RMSNORM / SOFTMAX | 5RC+24R / 40Rv+RC |
 | ROPE | 8H×(r/2) |
 | QUANTIZE / DEQUANTIZE / UNPACK4 | 10RC / 4RC / 3RC |
-| ATT_STEP / ATT_END | L×(8d+80) / 12d |
+| ATT_STEP / ATT_END | L×(8d+80) / 2d |
+
+ATT_END 沿用首版实现的 2d 算术基准。早期规划表曾按 12d 估算，既有实验均按 2d 运行。两者都是合成假设。状态在 DTCM、输出在 AXI 时，读取 d+2 个 F32 并写 d 个 F32，流量项为 5d+2。以 d=64 为例，本体取 max(128,322)，加 52 周期派发费后共 374 周期。
+
+可在 [外部成本表](../configs/hardware/cost/synthetic-example.json) 的 `ops` 中设置 `{"op":45,"fmt":1,"scale_ppm":6000000,"extra_cycles":0}`，将算术项改成 12d。若只比较这一项，使用独立表，保留 `source=synthetic`，设 `dispatch_cycles=52`、`axi_cycles_per_byte_ppm=1000000`、`dtcm_cycles_per_byte_ppm=250000`，只列上述一条调整。硬件档 `cost.profile` 设为 `external-v0.1`，`cost.file` 指向该表。此时 d=64 收取 52+max(768,322)=820 周期。启用跟踪后可在 `events.jsonl` 的 `instruction_start.cost` 核对算术基准、缩放、流量和总周期。
 
 控制和 DMA 不收 CPU 张量流量项。顺序派发每条指令时先支付一次派发费，DMA 指令付费后才申请通道，通道忙则停在该指令。异步操作获得通道后允许下一条开始派发。WAIT 的派发费可与在途 DMA 重叠，派发后若已完成则直接消费，否则记录余下等待。首版解析、校验和启动合并在派发及固定开销内。若使用实测整条指令周期，替换已覆盖项。一个真实算子的 CPU 时间不能由 PC 的 BLAS 耗时或理论峰值直接给出。
 

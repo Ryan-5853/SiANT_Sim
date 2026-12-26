@@ -15,6 +15,25 @@ void cpu_cost() {
     EQ(original.arithmetic_base_cycles, 12u);
     EQ(original.traffic_cycles, 9u);
     EQ(original.total_cycles, 64u);
+
+    // For one 64-element output and state [max, denominator, sum[64]],
+    // default local traffic dominates the 2d arithmetic baseline.
+    const Instruction end{Op::att_end, {axi, dtcm, 64}, 1};
+    const auto terminal = cost_breakdown(end, hw);
+    EQ(terminal.arithmetic_base_cycles, 128u);
+    EQ(terminal.axi_bytes, 256u);
+    EQ(terminal.dtcm_bytes, 264u);
+    EQ(terminal.traffic_cycles, 322u);
+    EQ(terminal.total_cycles, 374u);
+    auto alternative = std::make_shared<CpuCostProfile>();
+    alternative->set(Op::att_end, 1, {6'000'000, 0});
+    hw.cpu_cost = alternative;
+    const auto scaled_end = cost_breakdown(end, hw);
+    EQ(scaled_end.arithmetic_cycles, 768u);
+    EQ(scaled_end.traffic_cycles, 322u);
+    EQ(scaled_end.total_cycles, 820u);
+    hw.cpu_cost.reset();
+
     auto profile = std::make_shared<CpuCostProfile>(1'500'001, 500'001);
     profile->set(Op::fill, 0, {2'000'001, 13});
     profile->set(Op::gemv, 2, {1, 4});
