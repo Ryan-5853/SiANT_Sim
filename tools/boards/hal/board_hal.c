@@ -96,6 +96,16 @@ int board_receive(uint8_t *byte)
 
 void board_send(const uint8_t *bytes)
 {
+    /* Only this foreground loop starts TX. The DMA source remains owned by
+       the previous transfer until the stream and UART TC path are idle.
+       HAL_UART_GetState also includes our continuously active RX side. */
+    const DMA_HandleTypeDef *tx = huart3.hdmatx;
+    if (huart3.gState != HAL_UART_STATE_READY || !tx || tx->Instance != DMA1_Stream1 ||
+        tx->State != HAL_DMA_STATE_READY || tx->Lock != HAL_UNLOCKED ||
+        (DMA1_Stream1->CR & DMA_SxCR_EN) || (USART3->CR3 & USART_CR3_DMAT) ||
+        (USART3->CR1 & USART_CR1_TCIE))
+        board_fatal(12);
+    __DMB();
     for (unsigned i = 0; i < FW_REPLY_BYTES; ++i)
         tx_buffer[i] = bytes[i];
     tx_complete = 0;

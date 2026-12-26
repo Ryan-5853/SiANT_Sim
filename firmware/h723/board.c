@@ -155,7 +155,7 @@ void USART3_IRQHandler(void)
     BARRIER();
 }
 
-static void setup_dma(unsigned stream, unsigned request, volatile uint8_t *buffer, int rx)
+static void setup_uart_dma(unsigned stream, unsigned request, volatile uint8_t *buffer, int rx)
 {
     if (STREAM(stream, 0) & 1u)
         board_fatal(9);
@@ -164,7 +164,10 @@ static void setup_dma(unsigned stream, unsigned request, volatile uint8_t *buffe
     STREAM(stream, 0x08) = rx ? 0x40004824u : 0x40004828u;
     STREAM(stream, 0x0c) = (uint32_t)(uintptr_t)buffer;
     STREAM(stream, 0x14) = 0;  /* direct mode, 8-bit transfers */
-    STREAM(stream, 0) = BIT(10) | BIT(4) | BIT(2) | BIT(1) | (rx ? BIT(8) : BIT(6));
+    /* STM32H723 ES0491 sections 2.5.1 and 2.19.3: select the alternate DMA
+       handshake on USART RX and TX only. Concurrent requests can otherwise
+       lock the stream. This bit is reserved for other peripherals. */
+    STREAM(stream, 0) = BIT(20) | BIT(10) | BIT(4) | BIT(2) | BIT(1) | (rx ? BIT(8) : BIT(6));
 }
 
 void board_init(void)
@@ -184,8 +187,8 @@ void board_init(void)
     UART(0x2c) = 0;
     UART(0x0c) = UART_BRR;
     wait_mask(&UART(0x0c), 0xffffu, UART_BRR, 19);
-    setup_dma(RX_STREAM, RX_REQUEST, rx_buffer, 1);
-    setup_dma(TX_STREAM, TX_REQUEST, tx_buffer, 0);
+    setup_uart_dma(RX_STREAM, RX_REQUEST, rx_buffer, 1);
+    setup_uart_dma(TX_STREAM, TX_REQUEST, tx_buffer, 0);
     enable_irq(RX_IRQ, RX_PRIORITY);
     enable_irq(TX_IRQ, TX_PRIORITY);
     enable_irq(39, UART_PRIORITY);
