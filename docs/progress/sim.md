@@ -155,3 +155,79 @@ build/p5-release/bin/siant-sim --experiment configs/experiments/p5-smollm2-greed
 | W4A8 | 16,444,915,489 | 18,795,861,106 | 11,744,298,205 | 0.425438 | [3807,281,260,1798] |
 
 上述数字来自 lab-4 合成成本，只表示所列已加载设备路径。三份生成结果与实际 ID 重放的 902,232 批逐字节一致。协调线用独立顺序 binary32 参考逐一比较七位置全部检查点和 logits，每精度 1,029,504 个元素，三套均无偏差。该结果验证各自实现，只能用同前缀跨精度比较评估量化质量。
+
+## P6 解码调度与资源对照
+
+`cf67b65`、`3f6b097`、`122044e`、`66aed38` 和 `620e435` 在相同 v0.1 协议上提供以下可选实验。默认仍为 `schedule="row-sharded"`、`norm_policy="stream"`。
+
+- `serial` 沿用相同行切块和路由，每次只放行一组任务。`row-sharded` 允许多节点并发，两个策略各节点各用一扇窗口。
+- `batched` 合并合法的同步 LOAD 与计算，聚合尺度和输出。`pipeline` 用两块 AXI 权重区交替，并在同一批内执行 LOAD_ASYNC、当前块 GEMV 与 WAIT。可指定 `windows_per_node=1` 或 2，八节点受八扇窗口总数限制需用 1。
+- `paired` 仅接受二或四节点、每节点双窗口。不同节点分担同一输入的 Q→K 或 Q→V 及 gate/up，分别使用合法的 DMA 票据、WAIT 与窗口释放顺序。Tiny F32、Smol F32、W8A8、W4A8 的实验至少需要 6、8、8、10 条记录容量。这个策略减少停等和重复输入读取，权重流量及计算量不变。
+- `norm_policy="distributed"` 分派增益向量所有者。`resident` 用相同所有者另行预留 AXI，首位置仍需 PREFETCH 和 LOAD，成功后才复用。每次会话单独建表，失败会话不能恢复。八位置 W8A8 的 pipeline 从 distributed 改为 resident 后，每节点多占 36,864 B，AXI 峰值 258,944 B，增益读取从 1,124,352 B 降至 140,544 B。
+
+从仓库根运行下列已加载设备路径。SmolLM2 需先按主线工具生成并校验 `out/models/93efa2f097d5/w8a8/manifest.json`。表中只列 `lab-4`、合成成本、W8A8、3 Mbaud 的单输入 `[504]`，不包含分词、权重初装或实板时间。
+
+```sh
+build/release/bin/siant-sim --experiment configs/experiments/p6-smollm2-pipeline.json --output runs/p6-pipeline
+build/release/bin/siant-sim --experiment configs/experiments/p6-smollm2-paired.json --output runs/p6-paired
+build/release/bin/siant-sim --experiment configs/experiments/p6-smollm2-resident.json --output runs/p6-resident
+```
+
+| 调度 | 窗口/节点 | 单位置 ns | 批数 |
+|---|---:|---:|---:|
+| serial | 1 | 8,401,417,829 | 27,126 |
+| row-sharded | 1 | 2,439,603,787 | 27,126 |
+| batched | 2 | 1,897,799,403 | 14,218 |
+| pipeline | 1 | 1,901,759,788 | 15,090 |
+| pipeline | 2 | 1,854,167,515 | 14,218 |
+| paired | 2 | 1,505,306,554 | 9,586 |
+
+单窗口 pipeline 在 1/2/4/8 个节点上耗时依次为 5,068,701,554、2,934,672,558、1,901,759,788、1,478,452,086 ns。四节点双窗口 pipeline 改为 paired 后，单位置 MCU 请求从 6,192 降至 3,057，权重读取保持 135,439,684 B，投影保持 134,514,432 MAC。真实五 ID 提示词生成四个 ID 时，八位置总时长由 14,844,456,270 降至 12,053,209,182 ns，持续吞吐由 0.538620 提升至 0.663233 token/s，首个输出在 7,529,910,390 ns，输出均为 `[260,3575,282,260]`。仅 paired 启用 resident 后为 0.674009 token/s，仅将 paired 提到 6 Mbaud 时为 0.856113 token/s。七位置强制前缀 paired 的 F32 和 W4A8 分别为 29,205,853,358、9,508,767,898 ns。数值与各自 pipeline 逐层一致，Full 与 Timing 按相同实际 ID 重放帧摘要相同。
+
+### 多节点 C 回放输入
+
+`b02444c` 和 `8da0719` 增加仅 BUILD_TESTING 构建的四节点导出入口。以下两种输出都不包含硬件访问。
+
+```sh
+build/release/bin/siant-export-replay --model tiny-dense --precision w8a8 --schedule pipeline --ids 2,5,7,1,9 --output runs/replay-tiny
+build/release/bin/siant-export-replay --model smollm2 --precision w8a8 --manifest out/models/93efa2f097d5/w8a8/manifest.json --ids 504 --output runs/replay-smol
+```
+
+`layout.json` 给出外部 DDR 对象和权限，`metadata.json` 给出本地对象、计数和哈希。每条 `replay.jsonl` 包含 command、expected、label。依赖有序的记录包括真实 RESET/REPORT、每条至多 65,536 B 的 W 初装、MCU 0–3 与 Fabric 128–131 完整双向帧、每位置完成后的 R 回读。只检查逻辑顺序和数值，不复现报文时间。Tiny W8A8 pipeline 有 3,540 批与 8,960 B 检查点，SmolLM2 W8A8 单位置有 14,218 批与 588,288 B 检查点。固件线 C 解释器独立通过 paired 五组的 26,086 帧、951 个 DDR 检查点。
+
+## P7 试验系数与长上下文记录
+
+`1d5af9c`、`7b37ff6`、`04dda45` 增加本地成本表，使用 `configs/hardware/lab-4-external.json` 和相对硬件档路径 `cost/synthetic-example.json`。执行 `build/release/bin/siant-sim --experiment configs/experiments/p7-cost-example.json --output runs/p7-cost` 检查示例，合成结果 270,825,848 ns。使用 `source="fitted"` 需要独立证据，示例为 `synthetic`。
+
+- `events.jsonl` 中 instruction_start.cost 记录基准算术项、流量和实际派发。实际周期为派发加额外开销，再加算术与访存两项中的较大者。算术按基准周期乘 ppm 后除以一百万向上取整，AXI 和 DTCM 项分别按字节和系数向上取整后求和。尺度系数范围 1–100,000,000 ppm，派发范围 1–4,294,967,295，额外开销允许 0。
+- 可配置的 op/fmt 数值组合是 18–19/0，32–34/1 或 2，35/1 或 3，36–41/1，42/2，43/2 或 3，44–45/1，46/4。manifest.cost_profile 和 cost_defaults 区分外部表和默认来源。ATT_END 使用 2d 作为合成算术基准，若仅 op=45、fmt=1 配置 6,000,000 ppm 且额外开销为 0，则算术为 12d。d=64、派发 52 时含流量上限共 374 或 820 周期，见 SIMULATION §2.4。
+- `bedfed2`、`3d0bf0d` 支持显式 `ledger="full"` 与 `ledger="digest"`。省略该键保持原始逐批输出。digest 对实际 JSONL 的 UTF-8 原始字节含换行计算整体及分位置 `batches_bytes`、`batches_sha256`，标记 `frame_replayable=false`、`batches_file=null`。逐位置 `validation.json` 内容不变，只有摘要无法恢复逐帧记录。实测两位置 W8A8 的 28,314 批共 39,853,750 B，两模式摘要相同，结果目录由 43,777,911 B 降至 3,924,139 B。
+- `319ce0f` 按 64 B 合并 UNPACK4 临时写入，覆盖后段非法半字节。W4A8 七位置的 99,526 批仍为 11,981,147,275 ns。宿主执行加速不影响模拟时钟。
+
+`04dda45` 的独立 Release、Debug 和 ASan/UBSan 构建在当时的配置下各通过 66/66。可选真实模型测试依赖 `-DSIANT_MODEL_DIR=/绝对路径/93efa2f097d5`。
+
+## Qwen3.5 文本数值实验
+
+`33dcd22`、`8485144`、`4446a24`、`3c2c1ab` 实现两种注意力和 C11 内核。`0184ccd`、`109e073`、`1ea597d` 增加完整层、24 层串接、绑定词表和整位置事务。`053bf00`、`3056e6c` 增加 I8 激活与两种权重量化。该实验使用独立入口。默认只做数值和逻辑张量流量检查，不占用 v0.1 操作码，不能据此推断实板能部署或达到的速度。
+
+下例的 `Q` 目录需已有主线工具生成并校验过的快照，省略相关 CMake 参数时只运行不依赖权重的测试。模型锁定 Qwen/Qwen3.5-0.8B 的 `2fc06364715b967f1860aea9cf38778875588b17`。输入为 8 个实际文本 ID，按层验算直接读取上一层输出，按位置验算则等同一位置的所有层连同输出投影完成才发布状态。两条路径均从实际共享词表取行，期望张量仅供评分。
+
+```sh
+Q="$PWD/out/models"
+cmake -S . -B build/qwen -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+  -DSIANT_QWEN_DIR="$Q/qwen-attention-v1" \
+  -DSIANT_QWEN_DECODER_DIR="$Q/qwen-decoder-v1" \
+  -DSIANT_QWEN_W8A8_DIR="$Q/qwen-decoder-w8a8-v1" \
+  -DSIANT_QWEN_W4A8_DIR="$Q/qwen-decoder-w4a8-v1"
+cmake --build build/qwen --parallel 4 --target siant-qwen-test siant-qwen-kernels-test siant-qwen-layer siant-qwen-attention
+ctest --test-dir build/qwen -L qwen-experiment --output-on-failure --no-tests=error
+build/qwen/bin/siant-qwen-attention --manifest "$Q/qwen-attention-v1/layer-0/manifest.json" --tile-cols 17 --inject 1:tile-9 --output runs/q-att
+build/qwen/bin/siant-qwen-layer --manifest "$Q/qwen-decoder-v1/layer-3/manifest.json" --inject 2:commit --output runs/q-full
+build/qwen/bin/siant-qwen-layer --stack "$Q/qwen-decoder-v1" --output runs/q-chain
+build/qwen/bin/siant-qwen-layer --stack "$Q/qwen-decoder-w8a8-v1" --execution position --interrupt 3:head:commit --tile-cols 17 --output runs/q-abort
+```
+
+- 单位置执行在开始下一次尝试前逐字节检查已发布状态，丢弃待提交的双版本状态与卷积历史，清除未提交的 KV 行。新尝试使用更大的票据，旧确认、重复完成、错误票据及重入均被拒绝。注入点 `0:0:history`、`4:17:tile-9`、`7:23:commit`、`3:head:commit` 的 F32 结果均与正常执行的 25 份 actual.bin 字节一致。每层 result.json 的 comparisons 给出字节偏移、形状、首差和最大误差位置。
+- 每精度比较 4,255,744 个值，含全部 1,986,560 个 logits。F32 对 Transformers 5.4.0 CPU eager 的容差为 `1e-4 + 1e-3 * abs(reference)`，无超限，最大绝对误差 0.0001039505，误差与容差比最大 0.467677。量化路径按完整激活向量计算动态 I8 尺度，整型点积后依次乘权重和激活尺度，I4 偶数列在低半字节，共享词表始终用 I8。W8A8 和 W4A8 对各自有序 CPU 量化参考的 17,022,976 B 及 1,496 个尺度各自完全相同。F32 与 W8A8 的逐位置 top1 都是 `[220,11,440,506,1788,14034,13,561]`，W4A8 为 `[69153,3202,440,220,2526,14034,13,561]`。量化实现一致性与相对 F32 的质量变化需分别评价。
+- 正常 8 位置 `--execution position` 的 `external_tensor_bytes` 按权重实际读取、嵌入取行、双版本状态和历史、KV 读写及回滚清零计算，排除宿主检查点、加载验证和邻接激活临时向量。F32、W8A8、W4A8 分别为 24,402,782,208、6,378,033,184、4,387,573,792 B。每步循环投影的权重片上限 65,536 B，含行尺度和输入输出的单核操作数峰值分别为 73,760、68,244、68,388 B。宿主仍能持有整个当前层，不能把该指标当作全局片上峰值。
+- Release 配置中含全部可选 Qwen 快照的 12 项测试通过。C11 内核独立原生测试和 ASan/UBSan 通过。Cortex-M7 硬浮点交叉编译仅检查目标文件，O2 下代码段 3,416 B，数据和 BSS 为 0，最大单函数静态栈 112 B，未包含调用链及 libm。
