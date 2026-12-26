@@ -1,8 +1,15 @@
 add_executable(siant-endpoint-test endpoint_driver.cpp)
 target_link_libraries(siant-endpoint-test PRIVATE siant_core)
-add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp)
+add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp)
 target_link_libraries(siant-tests PRIVATE siant_core)
-foreach(group IN ITEMS memory isolation wire sequence batch control)
+foreach(group IN ITEMS memory isolation wire sequence batch control clock retry)
     add_test(NAME p1.${group} COMMAND siant-tests ${group})
     set_tests_properties(p1.${group} PROPERTIES LABELS p1)
+endforeach()
+foreach(group IN ITEMS fill replay)
+    add_test(NAME p1.${group}
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cli.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
+                "${PROJECT_SOURCE_DIR}/configs/experiments/p1-fill.json" "Cli.${group}")
+    set_tests_properties(p1.${group} PROPERTIES LABELS p1 TIMEOUT 90)
 endforeach()

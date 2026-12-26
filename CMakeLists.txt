@@ -7,6 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 add_library(siant_core
+    src/core/clock.cpp
+    src/runtime/runtime.cpp
     src/isa/wire.cpp
     src/hardware/endpoint.cpp
     src/hardware/memory.cpp)
@@ -14,6 +16,22 @@ target_include_directories(siant_core PUBLIC include)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(siant_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 endif()
+
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+add_executable(siant-sim-engine apps/simulator/main.cpp)
+target_link_libraries(siant-sim-engine PRIVATE siant_core)
+
+# The standard-library CLI and the native engine form a relocatable pair.
+execute_process(COMMAND git rev-parse --short=12 HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE SIANT_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT SIANT_REVISION)
+    set(SIANT_REVISION "unversioned")
+endif()
+configure_file(apps/simulator/siant_sim.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
+    FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                     WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
+add_custom_target(siant-sim ALL DEPENDS siant-sim-engine)
 
 include(CTest)
 if(BUILD_TESTING)
