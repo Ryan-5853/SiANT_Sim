@@ -15,6 +15,20 @@ add_test(NAME integration.cluster
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_cluster.py" "${simulator}")
 set_tests_properties(integration.cluster PROPERTIES LABELS "p3;integration" TIMEOUT 180)
 
+add_test(NAME integration.model_assets
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_model_assets.py")
+set_tests_properties(integration.model_assets PROPERTIES LABELS "p4;model-format" TIMEOUT 45)
+
+set(SIANT_MODEL_DIR "" CACHE PATH "Optional directory of verified f32, w8a8 and w4a8 images")
+if(SIANT_MODEL_DIR)
+    foreach(precision IN ITEMS f32 w8a8 w4a8)
+        add_test(NAME p5.image_${precision}
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/models/smollm2.py"
+                    verify "${SIANT_MODEL_DIR}/${precision}/manifest.json")
+        set_tests_properties(p5.image_${precision} PROPERTIES LABELS "p5;model-assets" TIMEOUT 60)
+    endforeach()
+endif()
+
 if(SIANT_TEST_FIRMWARE)
     list(APPEND endpoint_drivers "$<TARGET_FILE:siant-fw-endpoint>")
     add_test(NAME integration.board
