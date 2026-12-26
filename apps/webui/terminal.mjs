@@ -8,12 +8,25 @@ const toHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '
 const label = t => `${t.name} · ${t.board_id} / ${t.mcu_slot}`;
 const errorText = error => error.code ? error.message : '结果未知，请先确认通路。消息不会自动重发。';
 
+// Derive gaps from the surviving sequence numbers. A replay may evict
+// old local frames and fill the whole 64-frame ring at once, so the last
+// locally evicted value alone cannot describe everything missing.
+export function missingFrames(frames, through) {
+  const ranges = [];
+  let expected = 1;
+  for (const { frame_seq } of frames) {
+    if (frame_seq > expected) ranges.push([expected, frame_seq - 1]);
+    expected = Math.max(expected, frame_seq + 1);
+  }
+  if (expected <= through) ranges.push([expected, through]);
+  return ranges;
+}
+
 export class Terminal {
   session = null;
   drafts = new Map();
   events = [];
   last = 0;
-  lost = 0;
   busy = false;
   ready = false;
   paused = false;
@@ -255,7 +268,7 @@ export class Terminal {
         event.generation !== current.generation) return;
     if (event.event_type === 'terminal.subscribed') {
       this.ready = true;
-      if (event.gap) this.lost = event.gap[1];
+      if (event.gap) this.last = Math.max(this.last, event.gap[1]);
       for (const frame of event.frames) this.accept(frame);
       this.controls();
     } else this.accept(event);
@@ -263,16 +276,17 @@ export class Terminal {
   }
 
   accept(frame) {
-    if (frame.frame_seq <= this.last) return;
-    if (frame.frame_seq > this.last + 1) this.lost = frame.frame_seq - 1;
+    if (!this.session || frame.service_id !== this.instance || frame.session_id !== this.session.session_id ||
+        frame.generation !== this.session.generation || frame.target_id !== this.id ||
+        !Number.isSafeInteger(frame.frame_seq) || frame.frame_seq <= this.last) return;
     this.last = frame.frame_seq;
     this.events.push(frame);
-    if (this.events.length > 64) this.lost = this.events.shift().frame_seq;
+    if (this.events.length > 64) this.events.shift();
   }
 
   clearLog() {
     this.events = [];
-    this.last = this.lost = 0;
+    this.last = 0;
     this.paused = false;
     $('#pause').setAttribute('aria-pressed', 'false');
     set('#pause', '暂停滚动');
@@ -286,7 +300,10 @@ export class Terminal {
     const hex = $('#view-format').value === 'hex';
     log.replaceChildren();
     $('#export').disabled = this.events.length === 0;
-    if (this.lost) log.append(`缺少第 1–${this.lost} 条记录`);
+    const gaps = missingFrames(this.events, this.last);
+    const missing = gaps.map(([a, b]) => a === b ? String(a) : a + '–' + b).join('、');
+    $('#terminal-gap').hidden = !gaps.length;
+    set('#terminal-gap', gaps.length ? '缺少第 ' + missing + ' 帧 · 最多保留最近 64 帧' : '');
     if (!this.events.length) log.append('等待本次会话的收发数据…');
     for (const frame of this.events) {
       const row = document.createElement('div');
@@ -311,8 +328,10 @@ export class Terminal {
   }
 
   download() {
+    const missing_ranges = missingFrames(this.events, this.last);
     const data = {
-      mode: 'mock', target_id: this.id, missing: this.lost ? [1, this.lost] : null, frames: this.events,
+      mode: 'mock', target_id: this.id,
+      missing: missing_ranges.length === 1 ? missing_ranges[0] : null, missing_ranges, frames: this.events,
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const link = document.createElement('a');

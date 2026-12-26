@@ -28,6 +28,7 @@
 .console-menu button[aria-pressed="true"] { color: #6cead6; }
 .console-menu select { color: inherit; border: 1px solid #476180; background: #1c334e; padding: 0 7px; height: 27px; font-size: 12px; }
 .console-menu .icon { width: 15px; height: 15px; }
+#terminal-gap { max-height: 5em; overflow: auto; padding: 8px 14px; font-size: 12px; line-height: 1.6; background: #493a26; color: #ffe1a8; overflow-wrap: anywhere; }
 #frames { font: 13px/1.65 var(--mono); padding: 15px 16px; min-height: 140px; height: clamp(160px, 27vh, 280px); overflow: auto; color: #adc1d9; }
 .frame { display: grid; grid-template-columns: 65px 24px 1fr; gap: 6px 9px; color: #e1ebfc; }
 .frame + .frame { margin-top: 10px; }

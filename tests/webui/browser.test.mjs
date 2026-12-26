@@ -731,6 +731,52 @@ test('mobile command terminal exposes only REPORT and rejects unsafe roles', asy
   await page.locator('#acquire').waitFor();
 });
 
+test('terminal overflow on reconnect preserves the exact gap in both the viewport and export', async t => {
+  const { page, service } = await open(t);
+  let messages = 0, socket, binding;
+  service.server.on('request', req => { if (req.url.endsWith('/messages')) messages++; });
+  service.server.on('upgrade', (_, next) => { socket = next; });
+  service.router.once('frame', frame => { binding = frame; });
+  await page.locator('#snapshot').click();
+  await page.locator('#connection.connected').waitFor();
+  await page.locator('#open-terminal').click();
+  await page.locator('#acquire').click();
+  await page.getByText(/本页独占/).waitFor();
+  await page.locator('#draft').fill('initial');
+  await page.locator('#send').click();
+  await page.locator('.frame.rx').waitFor();
+  assert.equal(await page.locator('.frame').count(), 2);
+  socket.destroy();
+  for (let i = 3; i <= 114; i++) {
+    assert.equal(service.router.receive(binding, Buffer.from('模拟回复 ' + i), 'event-' + i), true);
+  }
+  await page.locator('.frame.rx').filter({ hasText: '模拟回复 114' }).waitFor();
+  assert.equal(messages, 1);
+  assert.equal(await page.locator('.frame').count(), 64);
+  assert.match(await page.locator('.frame').first().innerText(), /模拟回复 51/);
+  const pending = page.waitForEvent('download');
+  await page.locator('#export').click();
+  const stream = await (await pending).createReadStream();
+  const content = [];
+  for await (const part of stream) content.push(part);
+  const exported = JSON.parse(Buffer.concat(content).toString());
+  assert.deepEqual(exported.missing, [1,50]);
+  assert.deepEqual(exported.missing_ranges, [[1,50]]);
+  assert.equal(exported.frames.length, 64);
+  assert.equal(exported.frames[0].frame_seq, 51);
+  assert.equal(exported.frames.at(-1).frame_seq, 114);
+  assert.match(await page.locator('#terminal-gap').innerText(), /1–50/);
+  await capture(page, 'terminal-gap');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture(page, 'terminal-gap-mobile');
+  assert.equal(service.router.receive(binding, Buffer.from('模拟回复 115'), 'event-115'), true);
+  await page.locator('#terminal-gap').filter({ hasText: '1–51' }).waitFor();
+  await page.locator('#release').click();
+  await page.locator('#terminal-target').selectOption('sim-b');
+  assert.equal(await page.locator('#terminal-gap').isVisible(), false);
+  assert.equal(await page.locator('.frame').count(), 0);
+});
+
 test('rejoining the same terminal recovers RX and never resubmits a TX', async t => {
   const { page, service } = await open(t);
   let messages = 0, socket;

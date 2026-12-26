@@ -399,6 +399,14 @@ Linux 143 项网页测试和 7 项 CTest 通过。运行 `node --test tests/webu
 
 通道均衡版的独立报告必须与清单的 `converter` 和 `channel_balance` 四个字段完全匹配。未附参考时保持未独立验证，Timing 只显示回放信息。原有 `siant-bf16-v1` 及未注明转换器的旧结果无需补字段。可分别将 `SIANT_WEBUI_CHANNEL_W8A8`、`SIANT_WEBUI_CHANNEL_W4A8` 指向含独立校验的对应仿真运行目录，再执行 `node --test tests/webui/reference.test.mjs` 和 `node --test --test-name-pattern='balanced decoder' tests/webui/browser.test.mjs`。未指定目录时使用有界夹具。
 
+Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对。W8A8 样例含 217008 个批次和 8 个已提交位置，截图见 `tests/webui/test-results/simulation-balanced.png` 与 `simulation-balanced-mobile.png`。
+
+## UI2 · 终端缓冲和缺失记录
+
+当终端只剩最近 64 帧，网页用实际保留的序号和当前游标计算缺口。重连补发时，服务端缓冲覆盖与页面本地淘汰都包括在内。缺失帧提示固定在日志区上方，暂停滚动也能看到。导出文件中的 `missing_ranges` 是所有缺失区间的数组，两端均包含。只有一个区间时旧字段 `missing` 也会返回该范围。切换目标或重开会话时清空当前日志和缺失提示。
+
+`node --test tests/webui/terminal.test.mjs` 和 `node --test --test-name-pattern='terminal overflow|same terminal' tests/webui/browser.test.mjs` 覆盖断线时收到第 3–114 帧、重连仅保留第 51–114 帧，及再接收一帧后缺口更新。浏览器未自动重发，截图见 `tests/webui/test-results/terminal-gap.png` 与 `terminal-gap-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
