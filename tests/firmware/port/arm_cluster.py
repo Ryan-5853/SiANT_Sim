@@ -224,7 +224,9 @@ def run(model):
         result["instruction_evidence"] = verify(play)
         if "console" in result:
             from native_uart import fault_checks
+            from uart_load import verify as uart_load
             result["uart_fault_checks"] = fault_checks(model)
+            result["uart_load"] = uart_load(model)
     result["host_elapsed_s"] = round(time.monotonic() - start, 3)
     print(json.dumps(result, sort_keys=True), flush=True)
     return int(not result["ok"])

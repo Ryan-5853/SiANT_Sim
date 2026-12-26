@@ -74,6 +74,23 @@ def build(folder, vendor, uart=None):
                  "HAL_OSPI_Abort_IT", "HAL_OSPI_IRQHandler", "HAL_MDMA_Init", "HAL_MDMA_Start_IT",
                  "HAL_MDMA_Abort_IT", "HAL_MDMA_IRQHandler"]
     if uart is not None:
+        # Read local data symbols from the freshly compiled fixture only.
+        # Keep them private to this model. Production ELF checks use globals.
+        names = {"consumed", "rx_turns"}
+        counters = {}
+        for line in run(folder, "arm-none-eabi-nm", "-P", "-S", "--defined-only", image).splitlines():
+            item = line.split()
+            if item and item[0] in names:
+                name, kind, at, length = item
+                base = sections[".bss"]["base"]
+                address = int(at, 16)
+                if (name in counters or kind != "b" or int(length, 16) != 4 or address % 4
+                        or not base <= address <= base + sections[".bss"]["bytes"] - 4):
+                    raise RuntimeError("unexpected RX counter")
+                counters[name] = address
+        if set(counters) != names or len(set(counters.values())) != 2:
+            raise RuntimeError("missing RX counters")
+        symbols.update(counters)
         functions.extend([*vectors, "fw_console_poll", "board_init", "board_receive", "board_send", "board_fatal"])
         for name, dma in cfg["resource"]["dma"].items():
             section = sections[".dma_" + name]
@@ -90,7 +107,8 @@ def build(folder, vendor, uart=None):
     info = dict(symbols=symbols, sections=sections, sha256=digest, sdk=manifest)
     if uart is not None:
         info["uart"] = cfg
-        shutil.copyfile(HERE / "native_uart.py", fixture / "native_uart.py")
+        for name in ("native_uart.py", "uart_load.py"):
+            shutil.copyfile(HERE / name, fixture / name)
     (fixture / "port.json").write_text(json.dumps(info))
     print(json.dumps(dict(elf_sha256=digest, sdk_sha256=sdk["archive_sha256"], drivers=SOURCES,
                           firmware="test_only", callbacks="foreground", deployable=False,
