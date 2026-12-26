@@ -232,6 +232,14 @@ static void stream(void)
         CHECK(!feed(&s, &zero, 1, 300 + i));
     }
     CHECK(!s.used);
+    /* Last-byte deadline is exclusive, at every split point and across wrap. */
+    for (unsigned split = 1; split < 52; ++split) {
+        CHECK(!feed(&s, request, split, UINT32_MAX - 9));
+        CHECK(feed(&s, request + split, 52 - split, 9) == 1);
+        CHECK(!feed(&s, request, split, UINT32_MAX - 9));
+        CHECK(!feed(&s, request + split, 52 - split, 10));
+        CHECK(feed(&s, request, 52, 11) == 1);
+    }
 }
 
 int main(void)
