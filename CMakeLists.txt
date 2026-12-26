@@ -35,6 +35,13 @@ add_executable(siant-sim-engine apps/simulator/main.cpp apps/simulator/gemv.cpp
     apps/simulator/w8a8.cpp apps/simulator/llama.cpp)
 target_link_libraries(siant-sim-engine PRIVATE siant_core)
 
+# Independent numeric experiment. Do not link it into the ISA v0.1 engine.
+add_library(siant_qwen_experiment STATIC src/experimental/qwen.cpp)
+target_include_directories(siant_qwen_experiment PUBLIC include)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant_qwen_experiment PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+endif()
+
 # The standard-library CLI and the native engine form a relocatable pair.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
     execute_process(COMMAND git rev-parse --short=12 HEAD

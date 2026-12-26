@@ -1,0 +1,87 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+// Isolated F32 attention-block experiments. No ISA opcodes, MCU commands
+// or modeled execution times are associated with this API.
+namespace siant::qwen {
+using Index = std::uint32_t;
+using Input = std::span<const float>;
+using Output = std::span<float>;
+constexpr Index hidden = 1024, projected = 2048;
+constexpr Index linear_heads = 16, linear_width = 128, channels = 3 * projected;
+constexpr Index full_heads = 8, kv_heads = 2, full_width = 256, rotary = 64;
+constexpr Index kv_width = kv_heads * full_width;
+constexpr Index max_positions = 512; // bounded experiment, text only
+constexpr float epsilon = 1e-6f;
+
+struct LinearWeights {
+    Input qkv, z, a, b, conv, dt_bias, a_log, gain, output;
+};
+struct FullWeights {
+    Input q_gate, key, value, q_gain, k_gain, output;
+};
+struct Result {
+    std::array<float, projected> heads{}; // after the output gate
+    std::array<float, hidden> output{};   // before the block residual
+};
+
+struct Traffic {
+    std::uint64_t tiles = 0, state_read_bytes = 0, state_written_bytes = 0;
+    std::uint64_t history_read_bytes = 0, history_written_bytes = 0;
+    std::uint64_t commits = 0, aborted = 0;
+};
+struct Fault {
+    enum class Site { none, history, tile, commit };
+    Site site = Site::none;
+    Index tile = 0; // one-based global tile number within the position
+};
+class Injected : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+// Scalar primitives exposed so tests can compare individual updates before
+// the full projections. Input and output buffers must be separate.
+void l2(Output x, bool query);
+void rotate(Output x, Index position);
+void delta_head(Input query, Input key, Input value, float beta, float decay,
+                Input state, Output candidate, Output output, Output scratch,
+                Traffic& traffic, Index fail_after_tile = 0);
+
+class LinearBlock {
+public:
+    explicit LinearBlock(Index columns);
+    Result step(Input x, const LinearWeights& weights, Fault fault = {});
+    Index past() const { return past_; }
+    Index columns() const { return columns_; }
+    Input state() const { return banks_[past_ % 2].state; }
+    Input history() const { return banks_[past_ % 2].history; }
+    Traffic traffic() const { return traffic_; }
+private:
+    struct Bank {
+        std::vector<float> state = std::vector<float>(projected * linear_width);
+        std::vector<float> history = std::vector<float>(3 * channels);
+    };
+    std::array<Bank, 2> banks_;
+    Index columns_ = 0, past_ = 0;
+    Traffic traffic_;
+    std::vector<float> scratch_;
+};
+
+class FullBlock {
+public:
+    explicit FullBlock(Index capacity);
+    Result step(Input x, const FullWeights& weights, bool fail_before_commit = false);
+    Index past() const { return past_; }
+    Input keys() const { return Input(keys_).first(past_ * kv_width); }
+    Input values() const { return Input(values_).first(past_ * kv_width); }
+private:
+    Index capacity_ = 0, past_ = 0;
+    std::vector<float> keys_, values_;
+};
+} // namespace siant::qwen
