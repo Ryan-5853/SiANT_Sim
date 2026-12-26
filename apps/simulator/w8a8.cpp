@@ -128,7 +128,7 @@ int run_w8a8(const Hardware& hw, Policy policy, bool numeric, Workload work) {
         const auto& tx = run.transactions[i];
         if (tx.events.empty()) continue;
         if (comma) std::cout << ',';
-        write_events(tx, 0, result.stage == "workload" ? i + 1 : 0);
+        write_events(tx, 0, result.stage == "workload" ? i + 1 : 0, hw);
         comma = true;
     }
     std::cout << "]}\n";

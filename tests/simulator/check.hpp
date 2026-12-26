@@ -53,4 +53,5 @@ void tiny_dense();
 void session();
 void decoder_schedule();
 void norm_placement();
+void cpu_cost();
 } // namespace test

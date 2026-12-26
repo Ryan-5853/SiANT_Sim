@@ -1,61 +1,9 @@
 #include "siant/runtime.hpp"
 #include "exchange.hpp"
-#include "siant/dot.hpp"
-#include "siant/kernel.hpp"
 
-#include <algorithm>
 #include <stdexcept>
 
 namespace siant {
-std::uint64_t cycles(const Instruction& inst, const Hardware& hw) {
-    std::uint64_t axi_bytes = 0, dtcm_bytes = 0;
-    auto charge = [&](std::uint32_t address, std::uint64_t n) {
-        if ((address >> 24) == 1) axi_bytes += n;
-        else if ((address >> 24) == 2) dtcm_bytes += n;
-        else throw std::invalid_argument("unrecognized memory region");
-    };
-    std::uint64_t n = 0;
-    switch (inst.op) {
-    case Op::fill:
-        n = inst.a[1];
-        charge(inst.a[0], inst.a[1]);
-        break;
-    case Op::copy:
-        n = inst.a[2];
-        charge(inst.a[0], inst.a[2]);
-        charge(inst.a[1], inst.a[2]);
-        break;
-    case Op::dot: case Op::gemv: case Op::gemm: {
-        DotLayout d;
-        if (!dot_layout(inst, d)) throw std::invalid_argument("invalid dot-product layout");
-        for (auto r : {d.dest, d.matrix, d.vector}) charge(r.address, r.size);
-        if (d.accumulate) charge(d.dest.address, d.dest.size);
-        n = (d.quantized ? 2u : 3u) * d.macs();
-        break;
-    }
-    case Op::dequantize: {
-        DequantLayout d;
-        if (!dequant_layout(inst, d)) throw std::invalid_argument("invalid dequantization layout");
-        for (auto r : {d.dest, d.input, d.scale, d.activation}) if (r.size) charge(r.address, r.size);
-        n = std::uint64_t{4} * d.rows * d.columns;
-        break;
-    }
-    case Op::signal: case Op::wait:
-    case Op::load: case Op::load_async: case Op::store: case Op::store_async:
-    case Op::nop: case Op::halt: case Op::reset: case Op::report:
-        break;
-    default: {
-        Kernel kernel;
-        if (!kernel_layout(inst, kernel)) throw std::invalid_argument("no cost model for instruction");
-        for (unsigned i = 0; i < kernel.operands.size(); ++i)
-            if (kernel.bytes[i]) charge(kernel.operands[i].address, kernel.bytes[i]);
-        n = kernel.arithmetic;
-        break;
-    }
-    }
-    return hw.dispatch_cycles + std::max(n, axi_bytes + (dtcm_bytes + 3) / 4);
-}
-
 std::optional<Result> verify_reply(View raw, Route route, std::span<const Instruction> batch,
                                    Pools expected, Storage storage) {
     auto reply = decode_response(raw, route);

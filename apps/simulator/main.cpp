@@ -47,7 +47,24 @@ std::vector<std::uint32_t> tokens(std::string_view text) {
     return ids;
 }
 
-void write_events(const Transaction& tx, Time offset, std::size_t batch) {
+void cpu_profile(Hardware& hw, std::string_view text) {
+    const auto fields = tokens(text);
+    if (fields.empty() || !fields[0]) throw std::invalid_argument("missing dispatch cost");
+    hw.dispatch_cycles = fields[0];
+    if (fields.size() == 1) return;
+    if (fields.size() < 3 || (fields.size() - 3) % 4)
+        throw std::invalid_argument("invalid CPU cost record length");
+    auto profile = std::make_shared<CpuCostProfile>(fields[1], fields[2]);
+    for (std::size_t i = 3; i < fields.size(); i += 4) {
+        if (fields[i] > 255 || fields[i+1] > 255)
+            throw std::invalid_argument("invalid CPU cost opcode or format");
+        profile->set(static_cast<Op>(fields[i]), static_cast<std::uint8_t>(fields[i+1]),
+                     {fields[i+2], fields[i+3]});
+    }
+    hw.cpu_cost = std::move(profile);
+}
+
+void write_events(const Transaction& tx, Time offset, std::size_t batch, const Hardware& hw) {
     bool first = true;
     for (const auto& ev : tx.events) {
         if (!first) std::cout << ',';
@@ -63,6 +80,22 @@ void write_events(const Transaction& tx, Time offset, std::size_t batch) {
         else {
             std::cout << ev.instruction;
             const auto inst = inspect_frame(tx.request).value().instruction(ev.instruction);
+            if (ev.type == "instruction_start" && ev.resource == "cpu") {
+                const auto cost = cost_breakdown(inst, hw);
+                if (cost.total_cycles != ev.cycles)
+                    throw std::logic_error("trace cost differs from the scheduled instruction");
+                std::cout << ",\"cost\":{\"op\":" << static_cast<unsigned>(inst.op)
+                          << ",\"fmt\":" << +inst.fmt
+                          << ",\"dispatch_cycles\":" << cost.dispatch_cycles
+                          << ",\"arithmetic_base_cycles\":" << cost.arithmetic_base_cycles
+                          << ",\"axi_bytes\":" << cost.axi_bytes
+                          << ",\"dtcm_bytes\":" << cost.dtcm_bytes
+                          << ",\"scale_ppm\":" << cost.scale_ppm
+                          << ",\"extra_cycles\":" << cost.extra_cycles
+                          << ",\"arithmetic_cycles\":" << cost.arithmetic_cycles
+                          << ",\"traffic_cycles\":" << cost.traffic_cycles
+                          << ",\"total_cycles\":" << cost.total_cycles << '}';
+            }
             const bool dma = is_dma(inst.op);
             if (dma || inst.op == Op::prefetch || inst.op == Op::flush ||
                 inst.op == Op::reserve || inst.op == Op::drop) {
@@ -145,7 +178,7 @@ int simulate(const Hardware& hw, Policy policy, bool numeric) {
     if (checked) std::cout << '"' << hex(bytes) << '"';
     else std::cout << "null";
     std::cout << ",\"events\":[";
-    write_events(tx, 0, tx.route.seq);
+    write_events(tx, 0, tx.route.seq, hw);
     std::cout << "]}\n";
     return !success ? 3 : !valid ? 4 : 0;
 }
@@ -164,7 +197,7 @@ int main(int argc, char** argv) {
         hardware.clock_hz = number<std::uint32_t>(argv[4]);
         hardware.baud = number<std::uint32_t>(argv[5]);
         hardware.bits_per_byte = number<std::uint32_t>(argv[6]);
-        hardware.dispatch_cycles = number<std::uint32_t>(argv[7]);
+        cpu_profile(hardware, argv[7]);
         hardware.records = number<std::uint16_t>(argv[8]);
         const Policy policy{number<Time>(argv[9]), number<std::uint32_t>(argv[10]),
                             number<unsigned>(argv[11]) != 0};

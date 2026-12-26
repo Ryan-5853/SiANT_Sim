@@ -137,7 +137,7 @@ void services(const Transaction& tx, Time offset) {
         emit("wait", {blocked->time_ns, blocked->time_ns, tx.end_ns}, blocked->instruction);
 }
 
-void segment(const Step& s, Size offset, bool stream, bool detailed) {
+void segment(const Step& s, Size offset, bool stream, bool detailed, const Hardware& hw) {
     const auto& program = s.program;
     std::cout << "{\"position\":" << program.position << ",\"input_id\":" << program.input_id
               << ",\"phase\":\"" << s.phase << "\",\"past_after\":" << s.past_after
@@ -188,7 +188,7 @@ void segment(const Step& s, Size offset, bool stream, bool detailed) {
         }
         if (detailed || !stream) {
             std::cout << ",\"events\":[";
-            if (submitted) write_events(trace[i], s.start_ns, id);
+            if (submitted) write_events(trace[i], s.start_ns, id, hw);
             std::cout << ']';
         }
         std::cout << (stream ? "}\n" : "}");
@@ -233,7 +233,7 @@ int run_llama(const Hardware& hw, Policy policy, bool numeric, Model model, Opti
     policy.trace = true; // resource summaries observe every service
     const auto result = infer(layout, hw, policy, numeric, prompt, [&](Step&& step) {
         if (offset && !stream) std::cout << ',';
-        segment(step, offset, stream, detailed);
+        segment(step, offset, stream, detailed, hw);
         offset += static_cast<Size>(step.program.batches.size());
     }, image);
     std::cout << (stream ? "{\"startup\":" : "],\"startup\":");

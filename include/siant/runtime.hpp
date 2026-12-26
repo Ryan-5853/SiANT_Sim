@@ -1,7 +1,10 @@
 #pragma once
 
 #include "siant/clock.hpp"
+#include "siant/cost.hpp"
 #include "siant/endpoint.hpp"
+
+#include <memory>
 
 namespace siant {
 struct Lane {
@@ -20,6 +23,7 @@ struct Hardware {
     Lane data{64'000'000, 2000, 500};
     Lane control{100'000'000, 1000, 0};
     Lane ddr{320'000'000, 200, 100};
+    std::shared_ptr<const CpuCostProfile> cpu_cost;
 };
 struct Policy {
     Time timeout_ns = 1'000'000'000;
@@ -58,7 +62,6 @@ struct Transaction {
 // The command transport can inject loss or corruption after serialization.
 // Returning false discards a reply before it reaches the Host.
 using ReplyFilter = std::function<bool(std::uint64_t, Bytes&)>;
-std::uint64_t cycles(const Instruction& inst, const Hardware& hw);
 std::optional<Result> verify_reply(View raw, Route route, std::span<const Instruction> batch,
                                    Pools expected, Storage storage = {});
 

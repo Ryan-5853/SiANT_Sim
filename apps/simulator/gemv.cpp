@@ -241,7 +241,7 @@ int run_gemv(const Hardware& hardware, Policy policy, bool numeric) {
     for (std::size_t i = 0; i < trace.size(); ++i) {
         if (!trace[i].events.empty()) {
             if (emitted) std::cout << ',';
-            write_events(trace[i], offset, stage == "workload" ? i + 1 : 0);
+            write_events(trace[i], offset, stage == "workload" ? i + 1 : 0, hardware);
             emitted = true;
         }
         offset = plus_ns(offset, trace[i].elapsed);
