@@ -43,6 +43,7 @@ function annotations(event) {
   const meta = el('p', 'event-info');
   const detail = [
     ['节点', event.node], ['批次', event.batch], ['块', event.block], ['指令', event.instruction],
+    ['位置', event.position], ['层', event.layer], ['KV 头', event.kv_head], ['阶段', event.stage],
     ['窗口', event.window], ['代次', event.generation], ['载荷', event.bytes, ' B'], ['端点', event.endpoint],
     ['序号', event.seq], ['请求', event.request_bytes, ' B'], ['应答', event.response_bytes, ' B'],
   ].filter(([, value]) => value != null).map(([label, value, suffix = '']) => label + ' ' + num(value) + suffix);

@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/simulation.css">
   <link rel="stylesheet" href="/comparison.css">
   <link rel="stylesheet" href="/timeline.css">
+  <link rel="stylesheet" href="/model.css">
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
@@ -29,6 +30,8 @@
     <nav id="simulation-nav" aria-label="报告目录" hidden>
       <div class="tree-heading">本次报告</div>
       <button data-scroll="simulation-view">运行摘要</button>
+      <button data-scroll="sim-model" hidden>推理与 KV</button>
+      <button data-scroll="sim-steps" hidden>位置耗时与校验</button>
       <button data-scroll="run-detail" hidden>选中实验</button>
       <button data-scroll="sim-nodes">节点占用与等待</button>
       <button data-scroll="sim-traffic">流量与共享资源</button>

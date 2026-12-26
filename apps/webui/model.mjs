@@ -1,0 +1,175 @@
+const phases = { prefill: '预填充', decode: '解码', forced: '固定前缀' };
+const stops = {
+  max_new_tokens: '达到输出上限', prefix_complete: '前缀结束', eos: '遇到 EOS',
+  probe: '探测结束', reset: '已重置', error: '运行中断',
+};
+const num = x => x == null ? '未知' : x.toLocaleString('en-US');
+const bytes = x => x == null ? '未知' : num(x) + ' B';
+const ms = x => x == null ? '未知' : (x / 1e6).toFixed(3) + ' ms';
+const sci = x => x == null ? '未知' : x === 0 ? '0' : x.toExponential(3);
+function el(tag, cls, text) {
+  const item = document.createElement(tag);
+  if (cls) item.className = cls;
+  if (text != null) item.textContent = text;
+  return item;
+}
+function heading(title, note) {
+  const head = el('div', 'run-heading');
+  head.append(el('h2', '', title), el('span', '', note));
+  return head;
+}
+function stat(label, value, hint = '') {
+  const item = el('div', 'model-stat');
+  item.append(el('span', '', label), el('b', '', value));
+  if (hint) item.append(el('small', '', hint));
+  return item;
+}
+
+function tokens(label, values) {
+  const row = el('div', 'model-tokens');
+  row.append(el('span', '', label));
+  const list = el('div');
+  for (const id of values) list.append(el('b', '', id));
+  if (!values.length) list.append(el('span', '', '无'));
+  row.append(list);
+  return row;
+}
+
+function inference(r) {
+  const panel = el('section', 'panel model-info');
+  const timing = r.mode === 'timing';
+  const ids = timing ? r.replayed_ids : r.generated_ids;
+  const model = r.model;
+  const name = timing ? '时序回放' : r.stop_reason === 'prefix_complete' ? '固定前缀验证' : '模型推理';
+  panel.id = 'sim-model';
+  panel.append(heading(name, [model.layers + ' 层', model.heads + ' 个注意力头', model.kv_heads + ' 个 KV 头',
+    '上下文 ' + num(model.context)].join(' · ')));
+  const stats = el('div', 'model-metrics');
+  stats.append(stat('已提交位置', num(r.past) + ' / ' + num(model.context), stops[r.stop_reason]),
+    stat('KV 读取', bytes(r.kv_read_bytes), '写入 ' + bytes(r.kv_write_bytes)),
+    stat('KV 容量', bytes(r.kv_capacity_bytes), '每块 ' + num(r.kv_block) + ' 个位置'),
+    stat('Host 读取', bytes(r.host_ddr_read_bytes), r.host_read_ns == null ? '' : num(r.host_read_ns) + ' ns'));
+  panel.append(stats);
+  const strip = el('div', 'model-strip');
+  strip.append(tokens('输入 ID', r.input_ids));
+  if (timing) strip.append(tokens('回放 ID', ids));
+  else if (ids.length) strip.append(tokens('生成 ID', ids));
+  if (!ids.length) strip.append(el('span', '', timing ? '无回放输出，未计吞吐。' : '无生成输出，未计吞吐。'));
+  panel.append(strip);
+  if (ids.length) {
+    const output = el('details', 'model-output');
+    const gaps = r.token_times_ns.slice(1).map((n, i) => n - r.token_times_ns[i]).sort((a, b) => a - b);
+    const percentile = q => ms(gaps[Math.ceil(gaps.length * q) - 1]);
+    const tail = gaps.length ? ` · 间隔 P50 ${percentile(.5)} · P95 ${percentile(.95)}` : '';
+    output.append(el('summary', '', `${timing ? '回放' : '生成'} ${ids.length} 个 token${tail}`));
+    const list = el('div');
+    ids.forEach((id, i) => {
+      const end = r.token_times_ns[i];
+      const label = i ? '间隔 ' + ms(end - r.token_times_ns[i-1]) : '首个 token';
+      list.append(stat(`#${i+1} · ID ${id}`, num(end) + ' ns', label));
+    });
+    output.append(list);
+    panel.append(output);
+  }
+  const sample = r.host_sample_ns === 0 ? '采样成本设为 0' : '采样成本 ' + ms(r.host_sample_ns);
+  panel.append(el('p', 'run-note',
+    `从已加载的模型开始计时，含共享 DDR 和模拟 Host 读取，${sample}，不含分词。` +
+    (timing ? '按预设 ID 回放，不推断新 token。' : '')));
+  return panel;
+}
+
+function layerTable(step) {
+  const table = el('table', 'model-layers');
+  const row = table.createTHead().insertRow();
+  for (const text of ['层', '数值校验', '最大绝对误差', '生产批次']) row.append(el('th', '', text));
+  const body = table.createTBody();
+  for (const layer of step.layers) {
+    const line = body.insertRow();
+    line.insertCell().textContent = layer.layer;
+    line.insertCell().append(el('strong', layer.valid ? 'run-ok' : 'run-error', layer.valid ? '通过' : '未通过'));
+    line.insertCell().textContent = sci(layer.max_abs_error);
+    line.insertCell().textContent = num(layer.producer_batch);
+  }
+  return table;
+}
+
+function mismatchText(m) {
+  return [
+    ['位置', m.position], ['层', m.layer], ['字段', m.field], ['索引', m.index], ['头', m.head],
+    ['期望', m.expected], ['实际', m.actual], ['绝对误差', m.absolute_error], ['生产批次', m.producer_batch],
+  ].filter(([, value]) => value != null).map(([key, value]) => key + ' ' + value).join(' · ');
+}
+
+function positions(api, run) {
+  const root = el('section', 'panel model-steps');
+  const review = run.validation;
+  const positions = run.positions;
+  const first = review.first_mismatch;
+  root.id = 'sim-steps';
+  root.append(heading('位置耗时', positions.length + ' 个输入位置 · 按虚拟时钟比较'));
+  if (!positions.length) {
+    root.append(el('p', 'run-note', '没有可用的位置记录。'));
+    return root;
+  }
+  if (first) root.append(el('p', 'run-failure', '首个差异 · ' + mismatchText(first)));
+  const body = el('div', 'model-split');
+  const plot = el('div', 'position-chart');
+  const detail = el('div', 'position-detail');
+  detail.setAttribute('aria-live', 'polite');
+  body.append(plot, detail);
+  root.append(body);
+  const length = p => p.end_ns - p.start_ns;
+  const max = Math.max(1, ...positions.map(length));
+  const buttons = [];
+  let revision = 0;
+
+  async function select(p) {
+    const id = ++revision;
+    for (const [i, button] of buttons.entries()) button.setAttribute('aria-pressed', String(i === p.position));
+    const title = el('div', 'position-title');
+    title.append(el('h3', '', `位置 ${p.position} · ID ${p.input_id}`),
+      el('span', '', p.past_after <= p.position ? '未提交' : '提交后长度 ' + p.past_after));
+    const host = p.host_start_ns == null ? '未知' : num(p.end_ns - p.host_start_ns) + ' ns';
+    const timing = el('p', 'position-range', `${num(p.start_ns)} – ${num(p.end_ns)} ns · Host 读取 ${host}`);
+    const layers = el('div', 'layer-area');
+    detail.replaceChildren(title, timing, layers);
+    if (!run.numeric_checked) {
+      layers.append(el('p', 'position-skip', run.mode === 'timing' ? '仅记录时序，未执行逐层校验。' : '本次运行未提供逐层校验。'));
+      return;
+    }
+    layers.append(el('p', 'position-skip', '正在读取所选位置…'));
+    try {
+      const step = await api('/simulation/validation/' + p.position);
+      if (id !== revision || !detail.isConnected) return;
+      if (step.id !== run.id || step.repetition !== run.repetition ||
+          !Object.entries(p).every(([key, value]) => value === step[key])) throw new Error();
+      layers.replaceChildren(step.layers.length ? layerTable(step) :
+        el('p', 'position-skip', '此位置无已记录的层。'));
+      layers.append(el('p', 'position-error', '位置最大绝对误差 ' + sci(p.max_abs_error)));
+    } catch {
+      if (id === revision && detail.isConnected) layers.replaceChildren(
+        el('p', 'run-failure', '无法核对层数据，请重新选择位置。'));
+    }
+  }
+
+  positions.forEach(p => {
+    const button = el('button', p.phase);
+    const bar = el('progress');
+    bar.max = max;
+    bar.value = length(p);
+    bar.setAttribute('aria-hidden', 'true');
+    button.append(el('b', '', p.position), el('span', '', phases[p.phase]), bar, el('b', '', ms(length(p))));
+    button.title = `输入 ID ${p.input_id} · ${num(length(p))} ns`;
+    button.onclick = () => select(p);
+    buttons.push(button);
+    plot.append(button);
+  });
+  select(positions[first?.position ?? 0]);
+  if (review.numeric_checked) root.append(el('p', 'run-note',
+    `参考 ${review.reference} · 全局最大绝对误差 ${sci(review.max_abs_error)} · atol ${sci(review.atol)} · rtol ${sci(review.rtol)}`));
+  return root;
+}
+
+export function modelPanels(api, run) {
+  return [inference(run), positions(api, run)];
+}

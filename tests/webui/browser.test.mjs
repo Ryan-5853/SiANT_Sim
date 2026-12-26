@@ -9,6 +9,7 @@ import { createManager } from '../../apps/manager/server.mjs';
 import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
+import { modelFixture } from './model-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
@@ -43,6 +44,68 @@ async function capture(page, name) {
   await page.screenshot({ path: evidence + name + '.png', fullPage: ['desktop', 'mobile'].includes(name) });
   if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
 }
+
+test('model position selection rejects a late response and displays the right producer on mobile', async t => {
+  const real = process.env.SIANT_WEBUI_MODEL;
+  const { page } = await open(t, 1440, 960, real || modelFixture(t).directory, '/#/simulation');
+  const rows = page.locator('.model-layers tbody tr');
+  await rows.nth(1).waitFor();
+  assert.equal(await rows.count(), 2);
+  assert.match(await page.locator('#sim-model').innerText(), /含共享 DDR/);
+  const old = await rows.nth(1).locator('td:last-child').innerText();
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  await page.route('**/simulation/validation/1', async route => {
+    const response = await route.fetch();
+    await delayed;
+    await route.fulfill({ response });
+  });
+  const moving = page.waitForRequest('**/simulation/validation/1');
+  await page.locator('.position-chart button').nth(1).click();
+  await moving;
+  await page.locator('.position-chart button').nth(3).click();
+  await rows.nth(1).waitFor();
+  const latest = await rows.nth(1).locator('td:last-child').innerText();
+  assert.notEqual(latest, old);
+  const complete = page.waitForResponse('**/simulation/validation/1');
+  release();
+  await complete;
+  assert.match(await page.locator('.position-title').innerText(), /位置 3/);
+  assert.equal(await rows.nth(1).locator('td:last-child').innerText(), latest);
+  if (real) {
+    assert.equal(await page.locator('.model-output').count(), 0);
+    await capture(page, 'simulation-model');
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#sim-steps').evaluate(el => el.scrollIntoView());
+  assert.equal(await page.locator('.model-layers thead').isVisible(), true);
+  assert.equal(await rows.nth(1).locator('td:last-child').isVisible(), true);
+  assert.equal(await rows.nth(1).locator('td:last-child').innerText(), latest);
+  if (real) await capture(page, 'simulation-model-mobile');
+  if (real && await page.locator('#sim-timeline').count()) {
+    await page.locator('#sim-timeline summary').click();
+    await page.locator('.timeline-board').waitFor();
+    assert.match(await page.locator('.event-info').innerText(), /阶段/);
+  }
+});
+
+test('model Timing labels replay, excludes numerics and never loads layers', async t => {
+  const matrix = process.env.SIANT_WEBUI_MATRIX;
+  const dir = matrix ? matrix + '/tiny-zero-w8a8-timing' : modelFixture(t, 'timing').directory;
+  const { page } = await open(t, 390, 844, dir, '/#/simulation');
+  const details = [];
+  page.on('request', req => { if (req.url().includes('/simulation/validation/')) details.push(req.url()); });
+  const report = page.locator('#simulation-view');
+  assert.match(await report.innerText(), /回放速率/);
+  assert.doesNotMatch(await report.innerText(), /误差|数值通过|生成 ID|生成速率|atol/);
+  await page.locator('.model-output summary').click();
+  assert.equal(await page.locator('.model-output .model-stat').count(), 2);
+  await page.locator('.position-chart button').nth(3).click();
+  assert.equal(await page.locator('.model-layers').count(), 0);
+  assert.deepEqual(details, []);
+  await page.evaluate(() => scrollTo(0,0));
+  if (matrix) await capture(page, 'simulation-model-replay-mobile');
+});
 
 test('resource timeline keeps round identity, exact intervals and keyboard navigation', async t => {
   const real = process.env.SIANT_WEBUI_ROUNDS;

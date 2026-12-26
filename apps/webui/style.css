@@ -103,19 +103,19 @@ main { margin: 0 auto; max-width: 1650px; padding: 25px clamp(20px, 2.7vw, 48px)
 select { padding: 0 9px; }
 #selection { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 9px 20px; background: #eef4ff; color: #2659a4; font-size: 13px; }
 #selection .text { white-space: nowrap; }
-table { border-collapse: collapse; width: 100%; white-space: nowrap; font-size: 13px; }
-th, td { text-align: left; border-top: 1px solid var(--line); padding: 10px 12px; }
-th { background: #f7f9fc; font-weight: 500; font-size: 12px; color: var(--muted); }
-th:first-child, td:first-child { width: 41px; padding-left: 20px; padding-right: 5px; }
-td:last-child { text-align: right; padding-right: 20px; width: 45px; color: #9aabc1; }
-td:last-child .icon { width: 15px; vertical-align: middle; }
-tbody tr { cursor: pointer; }
-tbody tr:hover { background: #f8faff; }
-tbody tr.active { background: #f1f6ff; box-shadow: inset 3px 0 var(--primary); }
-tr.active .node, tr.active td:last-child { color: var(--primary); }
+:where(#cluster-view) table { border-collapse: collapse; width: 100%; white-space: nowrap; font-size: 13px; }
+:where(#cluster-view) th, :where(#cluster-view) td { text-align: left; border-top: 1px solid var(--line); padding: 10px 12px; }
+:where(#cluster-view) th { background: #f7f9fc; font-weight: 500; font-size: 12px; color: var(--muted); }
+:where(#cluster-view) th:first-child, :where(#cluster-view) td:first-child { width: 41px; padding-left: 20px; padding-right: 5px; }
+:where(#cluster-view) td:last-child { text-align: right; padding-right: 20px; width: 45px; color: #9aabc1; }
+:where(#cluster-view) td:last-child .icon { width: 15px; vertical-align: middle; }
+:where(#cluster-view) tbody tr { cursor: pointer; }
+:where(#cluster-view) tbody tr:hover { background: #f8faff; }
+:where(#cluster-view) tbody tr.active { background: #f1f6ff; box-shadow: inset 3px 0 var(--primary); }
+:where(#cluster-view) tr.active .node, :where(#cluster-view) tr.active td:last-child { color: var(--primary); }
 .node { font-weight: 660; font-size: 14px; }
-td small { color: var(--muted); display: block; font-size: 11.5px; }
-td .alert { color: #b63745; }
+:where(#cluster-view) td small { color: var(--muted); display: block; font-size: 11.5px; }
+:where(#cluster-view) td .alert { color: #b63745; }
 .badge { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 540; color: var(--color); background: var(--tint); padding: 3px 9px; border-radius: 6px; }
 .badge .dot { width: 6px; height: 6px; }
 .task { display: flex; gap: 8px; align-items: center; font: 12px/1.5 var(--mono); }
@@ -143,7 +143,7 @@ pre { background: #142640; color: #cee4fa; margin: 0; padding: 20px; font: 13px/
 @media (max-width: 1210px) {
   :root { --nav: 206px; }
   main, header { padding-inline: 20px; }
-  th, td { padding-inline: 8px; }
+  :where(#cluster-view) th, :where(#cluster-view) td { padding-inline: 8px; }
   #metrics button { gap: 11px; }
   #properties > div + div { padding-left: 15px; }
   #properties p { gap: 5px; }
@@ -171,15 +171,15 @@ pre { background: #142640; color: #cee4fa; margin: 0; padding: 20px; font: 13px/
   .toolbar { padding: 14px; flex-wrap: wrap; }
   .toolbar h2 { font-size: 15px; }
   #selection { padding-inline: 14px; }
-  thead, td:last-child { display: none; }
-  table, tbody { display: block; white-space: normal; }
-  tbody tr { display: grid; grid-template-columns: 18px 1.1fr 1fr 1fr; gap: 8px; padding: 13px 14px; align-items: center; border-top: 1px solid var(--line); }
-  td, td:first-child { border: none; padding: 0; width: auto; }
-  td:first-child { grid-row: span 2; }
-  td:nth-child(5) { grid-column: 2; }
-  td:nth-child(n+5) { font-size: 12px; color: var(--muted); }
-  td:nth-child(7) small { display: none; }
-  td:nth-child(4), td:nth-child(7) { text-align: right; }
+  :where(#cluster-view) thead, :where(#cluster-view) td:last-child { display: none; }
+  :where(#cluster-view) table, :where(#cluster-view) tbody { display: block; white-space: normal; }
+  :where(#cluster-view) tbody tr { display: grid; grid-template-columns: 18px 1.1fr 1fr 1fr; gap: 8px; padding: 13px 14px; align-items: center; border-top: 1px solid var(--line); }
+  :where(#cluster-view) td, :where(#cluster-view) td:first-child { border: none; padding: 0; width: auto; }
+  :where(#cluster-view) td:first-child { grid-row: span 2; }
+  :where(#cluster-view) td:nth-child(5) { grid-column: 2; }
+  :where(#cluster-view) td:nth-child(n+5) { font-size: 12px; color: var(--muted); }
+  :where(#cluster-view) td:nth-child(7) small { display: none; }
+  :where(#cluster-view) td:nth-child(4), :where(#cluster-view) td:nth-child(7) { text-align: right; }
   .task { justify-content: end; }
   progress { margin-left: auto; max-width: 76px; }
   #properties { grid-template-columns: 1fr 1fr; padding: 14px; gap: 16px; }

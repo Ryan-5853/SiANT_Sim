@@ -99,6 +99,13 @@ export function timelines(dir, manifest, results, reports) {
       'window', 'generation', 'bytes', 'attempt']);
     check(raw.ts === event.start_ns / 1000 && raw.dur === (event.end_ns - event.start_ns) / 1000 &&
       typeof arg.reason === 'string' && /^[a-z_]{0,40}$/.test(arg.reason), 'trace.timing');
+    if (reports[i].kind === 'model') {
+      check(typeof arg.stage === 'string' && /^[a-z][a-z0-9_]{0,47}$/.test(arg.stage), 'trace.stage');
+      Object.assign(event, { stage: arg.stage }, fields(arg, ['position', 'layer', 'kv_head']));
+      check(event.position < reports[i].positions.length &&
+        (event.layer == null || event.layer < reports[i].model.layers) &&
+        (event.kv_head == null || event.kv_head < reports[i].model.kv_heads), 'trace.model');
+    }
     builders[i].add(resource, { ...event, name: raw.name, reason: arg.reason });
   }
   return builders.map(b => b.finish());

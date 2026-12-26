@@ -19,6 +19,7 @@ const routes = new Map([
   ['/simulation.mjs', 'simulation.mjs'], ['/simulation.css', 'simulation.css'],
   ['/comparison.mjs', 'comparison.mjs'], ['/comparison.css', 'comparison.css'],
   ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
+  ['/model.mjs', 'model.mjs'], ['/model.css', 'model.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
 

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { timelines } from './timeline.mjs';
 import { check, object, nonnegative, fraction, fields, readJSON, hasEntry, inDirectory } from './report-files.mjs';
 import { compare } from './comparison.mjs';
+import { isModel, readModel } from './model.mjs';
 
 const common = ['rows', 'macs', 'instructions', 'gemv_calls', 'request_frames', 'response_frames',
   'data_read_bytes', 'data_write_bytes', 'ddr_read_bytes', 'ddr_write_bytes',
@@ -18,9 +19,11 @@ function summary(manifest, result) {
   check(typeof id === 'string' && /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,95}$/u.test(id) && id === experiment.id, 'id');
   check(typeof status === 'string' && /^[A-Z][A-Z0-9_]{0,47}$/.test(status), 'status');
   check(['functional', 'timing', 'full'].includes(mode) && mode === experiment.mode && mode === manifest.mode, 'mode');
-  check(['fill32', 'gemv-2x3', 'gemv-4096-w8a8'].includes(experiment.workload), 'workload');
-  check(result.schedule == null || (['serial', 'pipeline'].includes(result.schedule) &&
-    result.schedule === experiment.schedule), 'schedule');
+  const model = isModel(manifest);
+  check(model || ['fill32', 'gemv-2x3', 'gemv-4096-w8a8'].includes(experiment.workload), 'workload');
+  check(model ? result.schedule === 'row-sharded' :
+    (result.schedule == null || (['serial', 'pipeline'].includes(result.schedule) &&
+     result.schedule === experiment.schedule)), 'schedule');
   const count = hardware.node_count;
   check([1, 2, 4, 8].includes(count) && (result.node_count == null || count === result.node_count), 'node_count');
   const seen = new Set();
@@ -58,6 +61,7 @@ function summary(manifest, result) {
 
 function readRun(dir, extras, comparison = false) {
   const manifest = readJSON(dir, 'manifest.json', 256 * 1024);
+  if (!comparison && isModel(manifest)) return readModel(dir, manifest, extras, summary);
   const { repetitions, ...latest } = readJSON(dir, 'result.json', 16 * 1024 * 1024);
   const records = repetitions ?? [latest];
   check(Array.isArray(records) && records.length > 0 && records.length <= 64 &&

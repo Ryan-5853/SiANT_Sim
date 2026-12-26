@@ -182,6 +182,24 @@ Linux 的 `integration.simulation_view` 和 `webui.offline` 均通过，后者�
 
 Linux 已验证 CLI 与浏览器下载的原生 ZIP 字节一致，真实 Linux 生成的 9,500 B .ioc 也通过 Chromium 导入、复核和下载。可设置测试变量 `SIANT_WEBUI_IOC` 为同类兼容文件的绝对路径，再运行 `npm test --prefix apps/manager`。不设置时使用仓库样例。截图为 `tests/webui/test-results/ioc-generated.png`、`ioc-generated-mobile.png` 或样例的 `ioc-sample.png`、`ioc-sample-mobile.png`。测试不记录源文件路径。
 
+## P4 · Tiny 模型报告
+
+`node apps/manager/server.mjs --simulation "$MODEL_RUN"` 载入 `tiny-zero` 或 `tiny-dense` 的目录。`GET /api/v1/simulation` 返回 `kind=model`、推理计时、KV 流量与容量、ID、输入位置和验证摘要。`GET /api/v1/simulation/validation/{position}` 按登记位置提供层号、最大绝对误差、生产批次和校验状态。
+
+- 服务只读取 `manifest.json`、`summary.json` 和 `validation-summary.json` 三份摘要。若有单轮 Tiny 轨迹，沿用时间线大小与事件限制，保留阶段、位置、层号和 KV 头索引。不会打开模型映像、执行计划、原始向量、`validation.json` 或 `result.json`。
+- 摘要和验证摘要分别限制 512 KiB 和 2 MiB，最多 512 个输入位置、64 层、16,384 条位置与层的组合。跨文件检查身份、精度、位置、时刻和校验状态，另核对首个 token 的时刻及首尾 token 间的平均速率。
+- 前缀验证没有生成输出，隐藏生成速率。Timing 仅显示回放 ID 和回放速率，隐藏数值结论。每位置可查看已提交长度与 Host 读取时长，失败位置保留尚未提交的状态。时钟从模型已加载时开始，包含共享 DDR 和模拟 Host 读取，采样成本设为零，不含分词。
+
+在已构建支持 Tiny 的模拟器后可复现桌面和手机检查。
+
+```sh
+MODEL_RUN=$(mktemp -d "$PWD/tests/webui/build/model.XXXXXX")/run
+tests/webui/build/bin/siant-sim --experiment configs/experiments/tiny-dense.json --output "$MODEL_RUN"
+SIANT_WEBUI_MODEL="$MODEL_RUN" npm test --prefix apps/manager
+```
+
+已用两套 Tiny 模型、F32/W8A8/W4A8、Full/Timing 共 12 项真实仿真目录，以及两套带轨迹的 Full 和一个超时样例检查。可选环境变量 `SIANT_WEBUI_MATRIX` 指向含 `tiny-{zero,dense}-{f32,w8a8,w4a8}-{full,timing}` 子目录的矩阵，`SIANT_WEBUI_TIMEOUT` 指向初始位置超时的样例。实测 68 项 WebUI 测试通过，覆盖延迟响应、窄屏生产批次可见性与异常输入。截图见 `tests/webui/test-results/simulation-model.png`、`simulation-model-mobile.png`、`simulation-model-replay-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

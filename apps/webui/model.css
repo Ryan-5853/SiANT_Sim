@@ -1,0 +1,57 @@
+.model-info, .model-steps { --gutter: 22px; }
+.model-info .run-heading, .model-steps .run-heading { flex-wrap: wrap; gap: 4px 12px; }
+.model-metrics, .model-output > div { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px 18px; padding: 0 var(--gutter) 14px; }
+.model-stat { display: grid; gap: 1px; }
+.model-stat b { font: 600 17px/1.4 var(--mono); }
+.model-strip, .model-tokens, .model-tokens div { display: flex; align-items: center; gap: 8px; }
+.model-strip { flex-wrap: wrap; padding: 10px var(--gutter); background: #f6f9fe; border-top: 1px solid var(--line); column-gap: 22px; }
+.model-tokens { min-width: 0; }
+.model-tokens span { white-space: nowrap; }
+.model-tokens div { flex-wrap: wrap; max-height: 90px; overflow-y: auto; padding-right: 3px; gap: 5px; }
+.model-tokens b { color: #1856ac; font: 550 13px/23px var(--mono); min-width: 25px; text-align: center; padding-inline: 7px; border-radius: 5px; background: #e0ecff; }
+.model-tokens + .model-tokens b { color: #00645e; background: #d5f4eb; }
+.model-output { font-size: 13px; border-top: 1px solid var(--line); }
+.model-output summary { cursor: pointer; padding: 10px var(--gutter); color: #1759bb; }
+.model-output > div { overflow-y: auto; max-height: 250px; }
+.model-output b { font-size: 13px; }
+.model-split { display: grid; grid-template-columns: 1fr 1.1fr; border-top: 1px solid var(--line); }
+.position-chart { max-height: 317px; overflow-y: auto; padding: 8px calc(var(--gutter) - 8px); }
+.position-chart button { display: grid; width: 100%; grid-template-columns: 25px 52px minmax(0,1fr) 92px; padding: 0 10px; gap: 8px; align-items: center; height: 39px; text-align: left; border-radius: 6px; --tone: #487edc; }
+.position-chart button[aria-pressed="true"] { background: #edf5ff; box-shadow: inset 0 0 0 1px #9ebfe9; }
+.position-chart button:hover { background: #edf5ff; }
+.position-chart .forced { --tone: #7367c5; }
+.position-chart .decode { --tone: var(--aqua); }
+.position-chart progress { width: 100%; max-width: none; height: 10px; margin: 0; }
+.position-chart progress::-webkit-progress-bar { background: #eef2f7; border-radius: 3px; }
+.position-chart progress::-webkit-progress-value { background: var(--tone); border-radius: 3px; }
+.position-chart b { font: 500 13px var(--mono); }
+.position-chart b:last-child { text-align: end; }
+.position-detail { background: #f8fafe; border-left: 1px solid var(--line); padding: 14px var(--gutter); min-width: 0; }
+.position-title { display: flex; justify-content: space-between; gap: 4px 10px; align-items: center; flex-wrap: wrap; }
+.position-title h3 { font-size: 15px; margin: 0; }
+.position-range, .position-error, .position-skip { margin-top: 5px; font-size: 12px; color: var(--dim); }
+.position-skip { padding-block: 16px; }
+.layer-area { max-height: 295px; overflow-y: auto; margin-top: 8px; }
+.model-layers { width: 100%; font: 13px/1.5 var(--mono); border-collapse: collapse; text-align: right; }
+.model-layers th { position: sticky; top: 0; background: #f8fafe; font: 500 12px/1.4 system-ui, sans-serif; color: var(--dim); }
+.model-layers strong { display: inline-block; border-radius: 5px; padding: 1px 6px; font: 500 12px/1.5 system-ui, sans-serif; }
+.model-layers :is(th,td) { padding: 5px 0; border-bottom: 1px solid var(--line); }
+.model-layers :is(th,td):first-child { text-align: left; }
+
+@media (max-width: 1060px) {
+  .model-split { grid-template-columns: minmax(0,1fr); }
+  .position-detail { border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (max-width: 780px) {
+  .model-metrics, .model-output > div { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .model-stat b { font-size: 15px; }
+  .model-output b { font-size: 12px; }
+}
+@media (max-width: 560px) {
+  .model-info, .model-steps { --gutter: 14px; }
+  .model-info .run-heading span, .model-steps .run-heading span { width: 100%; }
+  .position-chart button { grid-template-columns: 22px 48px minmax(0,1fr) 84px; padding-inline: 8px; gap: 6px; }
+  .position-chart b, .model-layers { font-size: 12px; }
+  .position-detail { padding-block: 12px; }
+  .model-strip { column-gap: 12px; }
+}

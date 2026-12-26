@@ -1,5 +1,6 @@
 import { comparison } from './comparison.mjs';
 import { timeline } from './timeline.mjs';
+import { modelPanels } from './model.mjs';
 
 const $ = selector => document.querySelector(selector);
 const num = value => value == null ? '未知' : value.toLocaleString('en-US');
@@ -7,7 +8,7 @@ const unit = (value, suffix) => value == null ? '未知' : num(value) + ' ' + s
 const percent = value => value == null ? '未知' : (value * 100).toFixed(2) + '%';
 const millis = value => value == null ? '未知' : (value / 1e6).toFixed(3) + ' ms';
 const modeName = { timing: 'Timing', full: 'Full', functional: 'Functional' };
-const scheduleName = { pipeline: '流水线调度', serial: '串行调度' };
+const scheduleName = { pipeline: '流水线调度', serial: '串行调度', 'row-sharded': '按行分片' };
 
 function el(tag, cls, content) {
   const node = document.createElement(tag);
@@ -26,10 +27,11 @@ function field(label, value, note, cls) {
 function overview(r) {
   const panel = el('section', 'panel run-overview');
   const title = el('div', 'run-title');
-  const flags = [modeName[r.mode], scheduleName[r.schedule], unit(r.node_count, '个虚拟节点')];
+  const flags = [modeName[r.mode], r.precision?.toUpperCase(), scheduleName[r.schedule], unit(r.node_count, '个虚拟节点')];
   if (r.rows != null && r.columns != null) flags.push(`${r.rows} × ${r.columns}`);
   const summary = el('div', 'run-meta');
-  summary.append(el('h2', 'mono', r.id), el('span', 'mono', r.workload));
+  summary.append(el('h2', 'mono', r.id));
+  if (r.workload !== r.id) summary.append(el('span', 'mono', r.workload));
   const success = r.status === 'OK';
   const badge = el('strong', success ? 'run-ok' : 'run-error', success ? '运行完成 · OK' : r.status);
   title.append(summary, badge);
@@ -52,11 +54,18 @@ function overview(r) {
     stats.append(field('数值校验', status, modeName[r.mode] + ' 模式',
       verified ? (r.numeric_valid ? 'run-valid' : 'run-invalid') : null));
   }
-  stats.append(field('乘加次数', num(r.macs),
-    r.macs_per_second == null ? '吞吐未知' : (r.macs_per_second / 1e6).toFixed(2) + ' MMAC/s'));
-  stats.append(field('窗口占用率', percent(r.window_occupancy_fraction),
-    r.window_count == null || r.window_bytes == null ? '窗口配置未知' :
-      `${num(r.window_count)} × ${unit(r.window_bytes / 1024, 'KiB')}`));
+  if (r.kind === 'model' && r.token_times_ns.length) {
+    const replay = r.mode === 'timing';
+    stats.append(field(replay ? '首个回放 token' : '首个 token · TTFT', millis(r.ttft_ns), unit(r.ttft_ns, 'ns')),
+      field(replay ? '回放速率' : '生成速率', r.tokens_per_second == null ? '样本不足' :
+        r.tokens_per_second.toFixed(2) + ' t/s', '按首末 token 间隔计算'));
+  } else {
+    stats.append(field('乘加次数', num(r.macs),
+      r.macs_per_second == null ? '吞吐未知' : (r.macs_per_second / 1e6).toFixed(2) + ' MMAC/s'));
+    stats.append(field('窗口占用率', percent(r.window_occupancy_fraction),
+      r.window_count == null || r.window_bytes == null ? '窗口配置未知' :
+        `${num(r.window_count)} × ${unit(r.window_bytes / 1024, 'KiB')}`));
+  }
   panel.append(stats);
   return panel;
 }
@@ -83,7 +92,8 @@ function nodeLine(n) {
   const row = el('summary');
   const name = el('div', 'run-name');
   const range = n.rows != null && n.first_row != null && n.rows > 0
-    ? `行 ${n.first_row}–${n.first_row + n.rows - 1}` : '行范围未知';
+    ? `行 ${n.first_row}–${n.first_row + n.rows - 1}` :
+      n.gemv_calls != null ? 'GEMV × ' + num(n.gemv_calls) : '行范围未知';
   name.append(el('b', '', '节点 ' + n.node), el('small', '', range));
   const wait = field('等待 DMA', millis(n.wait_ns), null, 'run-wait');
   wait.title = unit(n.wait_ns, 'ns');
@@ -156,6 +166,7 @@ function resources(r) {
 
 function panels(api, run, path) {
   const cards = [overview(run)];
+  if (run.kind === 'model') cards.push(...modelPanels(api, run));
   if (run.timeline) cards.push(timeline(api, run, path));
   return [...cards, nodes(run), resources(run)];
 }
@@ -239,6 +250,7 @@ export async function showSimulation(api, current) {
     if (!current()) return;
     if (data.available) {
       $('[data-scroll="run-detail"]').hidden = data.kind !== 'comparison';
+      for (const target of ['sim-model', 'sim-steps']) $(`[data-scroll="${target}"]`).hidden = data.kind !== 'model';
       for (const target of ['sim-nodes', 'sim-traffic']) $(`[data-scroll="${target}"]`).hidden = false;
       if (data.kind === 'comparison') showComparison(report, data, api, current);
       else if (data.rounds) showRounds(report, data, api, current);
@@ -249,7 +261,7 @@ export async function showSimulation(api, current) {
       empty.append(el('h2', '', '尚未载入仿真结果'),
         el('p', '', '请在启动管理服务时指定已有的 siant-sim 结果目录。'),
         el('code', '', 'node apps/manager/server.mjs --simulation <结果目录>'),
-        el('p', '', '服务只读取 manifest.json 和 result.json。切换实验需重启服务。'));
+        el('p', '', '可载入单次运行、模型摘要或实验对照目录。切换目录需重启服务。'));
       report.append(empty);
     }
     connection.classList.add('connected');
