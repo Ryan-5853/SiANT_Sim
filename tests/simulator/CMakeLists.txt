@@ -7,6 +7,19 @@ configure_file(export_replay.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-export-
     FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
                      WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
 add_custom_target(siant-export-replay DEPENDS siant-export-replay-engine)
+add_test(NAME p6.export_tiny
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/export_check.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" "${PROJECT_SOURCE_DIR}/configs/experiments"
+            "missing" "Export.tiny" "Export.invalid")
+set_tests_properties(p6.export_tiny PROPERTIES LABELS "p6;replay" TIMEOUT 180)
+if(SIANT_MODEL_DIR)
+    add_test(NAME p6.export_assets
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/export_check.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" "${PROJECT_SOURCE_DIR}/configs/experiments"
+                "${SIANT_MODEL_DIR}" "Export.assets")
+    set_tests_properties(p6.export_assets PROPERTIES LABELS "p6;replay;model-assets"
+        TIMEOUT 1800 RUN_SERIAL TRUE)
+endif()
 
 add_executable(siant-qwen-test qwen.cpp)
 target_link_libraries(siant-qwen-test PRIVATE siant_qwen_experiment)
