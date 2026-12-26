@@ -184,6 +184,20 @@ void session() {
     Trial replay(small, {{7}, {}, {7}, 4, 7}, false);
     EQ(replay.run.stop_reason, "eos");
     same_trace(eos, replay);
+    Trial eos_in_prompt(small, {{7, 0, 7}, {}, {}, 4, 7}, true);
+    EQ(eos_in_prompt.run.past, 3u);
+    EQ(eos_in_prompt.run.generated_ids.size(), 1u);
+    Prompt last;
+    last.prompt_ids.resize(small.model.capacity, 0);
+    last.max_new_tokens = 1;
+    Trial end(small, last, true);
+    EQ(end.run.past, small.model.capacity);
+    EQ(end.run.generated_ids.size(), 1u);
+    last.max_new_tokens = 2;
+    bool exceeded = false;
+    try { (void)infer(small, {}, {}, true, last, {}); }
+    catch (const std::invalid_argument&) { exceeded = true; }
+    CHECK(exceeded);
     for (auto ids : std::vector<std::vector<Size>>{{}, {1}, {7, 2}, {1, 2, 3, 4, 7}}) {
         bool invalid = false;
         try { (void)infer(small, {}, {}, false, {{7}, {}, ids, 4, 7}, {}); }
@@ -311,6 +325,30 @@ void norm_placement() {
         EQ(failure.schedule.status, Status::timeout);
         CHECK(!broken.ready());
         EQ(broken.past(), 0u);
+        const auto& dropped = failure.schedule.transactions.at(failure.schedule.failed_batch - 1);
+        EQ(dropped.request_frames, 3u);
+        EQ(dropped.instructions, 1u);
+        EQ(dropped.data_read_bytes, 128u);
+        Session recovered(kept, {}, {}, true);
+        EQ(recovered.start().status, Status::ok);
+        auto once = recovered.submit(2, "prefill", [=](Size, const LogicalBatch& b) -> ReplyFilter {
+            const auto& op = b.records[0];
+            if (op.op == Op::load && op.a[0] == gain && b.endpoint == 0)
+                return [](std::uint64_t attempt, Bytes&) { return attempt > 1; };
+            return {};
+        });
+        EQ(once.schedule.status, Status::ok);
+        EQ(recovered.past(), 1u);
+        CHECK(once.logits == cached.steps.front().logits);
+        Size retries = 0;
+        for (const auto& tx : once.schedule.transactions) if (tx.request_frames > 1) {
+            EQ(tx.request_frames, 2u);
+            EQ(tx.instructions, 1u);
+            EQ(tx.data_read_bytes, 128u);
+            ++retries;
+        }
+        EQ(retries, 1u);
+        CHECK(recovered.submit(5, "prefill").logits == cached.steps[1].logits);
         Session fresh(kept, {}, {}, true);
         EQ(fresh.start().status, Status::ok);
         auto first = fresh.submit(2, "prefill");

@@ -1,5 +1,6 @@
 """Asset-free configuration checks and opt-in tests using locked SmolLM2 inputs."""
 import filecmp
+import hashlib
 import json
 import subprocess
 import sys
@@ -54,9 +55,19 @@ class Decoder(unittest.TestCase):
     def config(self):
         self.ex["model"] = "missing/manifest.json"
         self.assertIn("model:", self.invoke(2)["error"])
+        # The final position can produce one ID but cannot consume it.
+        self.assertIn("model:", self.invoke(2, prompt_ids=[0] * 512, forced_ids=[],
+                                           max_new_tokens=1)["error"])
+        self.assertIn("context", self.invoke(2, prompt_ids=[0] * 512, forced_ids=[],
+                                             max_new_tokens=2)["error"])
+        self.assertIn("model:", self.invoke(2, mode="timing", max_new_tokens=4,
+                                           replay_ids=[20, 0])["error"])
+        self.assertIn("replay_ids", self.invoke(2, mode="timing", max_new_tokens=4,
+                                                replay_ids=[0, 23])["error"])
         for key, value in (("model", False), ("prompt_ids", [49152]), ("forced_ids", [False]),
                            ("context", 513), ("sampling", "beam"), ("tile_rows", 0),
-                           ("precision", "bf16"), ("eos_id", True), ("kv_block", -1)):
+                           ("precision", "bf16"), ("eos_id", True), ("kv_block", -1),
+                           ("ledger", "skip"), ("max_retries", False), ("timeout_ns", 0)):
             self.assertIn(key, self.invoke(2, **{key: value})["error"])
         del self.ex["model"]
         self.assertIn("missing model", self.invoke(2)["error"])
@@ -82,7 +93,7 @@ class Decoder(unittest.TestCase):
         self.assertEqual(aborted["stage"], "probe")
         self.assertEqual(aborted["past"], 0)
         self.assertEqual(read(self.folder / "validation.json")["steps"], [])
-        full = self.invoke(0, workload="smollm2-135m")
+        full = self.invoke(0, workload="smollm2-135m", ledger="full")
         folder = self.folder
         self.assertEqual(full["past"], 1)
         self.assertEqual(full["batch_count"], full["submitted_batches"])
@@ -98,13 +109,28 @@ class Decoder(unittest.TestCase):
         self.assertEqual(len(step["layers"]), 30)
         self.assertEqual(len(step["logits"]), 49152)
         self.assertEqual(full["generated_ids"], [max(range(49152), key=step["logits"].__getitem__)])
+        self.assertTrue(full["frame_replayable"])
+        raw = (folder / "batches.jsonl").read_bytes()
+        digest = self.invoke(0, ledger="digest")
+        self.assertFalse(digest["frame_replayable"])
+        self.assertIsNone(digest["batches_file"])
+        self.assertFalse((self.folder / "batches.jsonl").exists())
+        self.assertTrue(filecmp.cmp(self.folder / "validation.json", folder / "validation.json", shallow=False))
+        for record in (full, digest, digest["positions"][0], read(self.folder / "plan.json")):
+            self.assertEqual(record["batches_bytes"], len(raw))
+            self.assertEqual(record["batches_sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(record["batch_count"], raw.count(b"\n"))
         timing = self.invoke(0, mode="timing", replay_ids=full["generated_ids"], trace=True)
+        self.assertNotIn("ledger", read(self.folder / "manifest.json")["experiment"])
         self.assertFalse(timing["executed_numeric"])
         self.assertEqual(timing["generated_ids"], [])
         self.assertEqual(timing["replayed_ids"], full["generated_ids"])
-        for key in ("nodes", "sim_time_ns", "token_times_ns", "positions", "ddr_read_bytes",
+        for key in ("nodes", "sim_time_ns", "token_times_ns", "ddr_read_bytes",
                     "ddr_write_bytes", "command_bytes", "control_bytes", "window_occupancy_fraction"):
             self.assertEqual(full[key], timing[key])
+        for p in timing["positions"]:
+            for key, value in p.items():
+                self.assertEqual(full["positions"][p["position"]][key], value)
         self.assertTrue(filecmp.cmp(folder / "batches.jsonl", self.folder / "batches.jsonl",
                                      shallow=False))
         last = 0
