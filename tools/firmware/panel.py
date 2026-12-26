@@ -28,15 +28,19 @@ def differences(before, after, field=""):
         yield dict(field=field, before=before, after=after)
 
 
-def preview(stream):
+def preview(stream, *, for_archive=False):
     raw = stream.read(8193)
     if len(raw) > 8192:
         raise Invalid("SIZE", "preview", "配置预览最多 8192 B")
     request = parse_json(raw, "preview", "stdin")
-    fields(request, "preview", "schema_version sample settings")
+    pinned = for_archive and type(request) is dict and "expected_input_sha256" in request
+    fields(request, "preview", "schema_version sample settings" + (" expected_input_sha256" if pinned else ""))
     choose(request["schema_version"], "schema_version", 1)
     choose(request["sample"], "sample", "h723-lab")
-    return candidate(request["settings"])
+    report = candidate(request["settings"])
+    if pinned and request["expected_input_sha256"] != report["input_sha256"]:
+        raise Invalid("STALE_PREVIEW", "expected_input_sha256", "当前配置或生成工具已变更，请重新预览")
+    return report
 
 
 def candidate(selected):
@@ -77,7 +81,7 @@ def project_archive(stream):
     from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
     from project import generate
 
-    report = preview(stream)
+    report = preview(stream, for_archive=True)
     fingerprint, hashes = identity(report)
     if fingerprint != report["input_sha256"]:
         raise Invalid("SOURCE_CHANGED", "project", "生成过程中源文件发生变化")

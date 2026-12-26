@@ -143,6 +143,13 @@ class IOC(unittest.TestCase):
         settings = envelope(settings=report["settings"])
         raw = invoke("preview-project", settings)
         self.assertEqual(raw, invoke("preview-project", settings))
+        pinned = dict(settings, expected_input_sha256=report["input_sha256"])
+        self.assertEqual(raw, invoke("preview-project", pinned))
+        self.assertEqual(invoke("preview", pinned, status=2), "UNKNOWN")
+        for value in (0, None, False, "a" * 64, ""):
+            self.assertEqual(invoke("preview-project", dict(pinned, expected_input_sha256=value),
+                                    status=2), "STALE_PREVIEW")
+        self.assertEqual(invoke("preview-project", dict(pinned, settings={}), status=2), "STALE_PREVIEW")
         with ZipFile(io.BytesIO(raw)) as archive:
             self.assertIsNone(archive.testzip())
             manifest = json.loads(archive.read("project/manifest.json"))
