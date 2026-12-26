@@ -1,10 +1,15 @@
 // Shared by the browser and deterministic replay tests. A missing sequence
 // number requires a new snapshot, even when the next payload looks newer.
 export function applyEvent(snapshot, event) {
-  if (event.service_id !== snapshot.service_id || event.event_type === 'gap') return 'gap';
+  if (event?.service_id !== snapshot.service_id || event.event_type === 'gap' ||
+      typeof event.cursor !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(event.cursor)) return 'gap';
   const incoming = BigInt(event.cursor);
   const current = BigInt(snapshot.cursor);
-  if (event.event_type === 'ready') return current === incoming ? 'ready' : 'gap';
+  if (['ready', 'heartbeat'].includes(event.event_type)) {
+    return current === incoming && Number.isSafeInteger(event.server_time_ms) ? event.event_type : 'gap';
+  }
+  if (typeof event.revision !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(event.revision) ||
+      !event.payload || typeof event.payload !== 'object') return 'gap';
   if (incoming <= current) return 'duplicate';
   if (incoming !== current + 1n) return 'gap';
 

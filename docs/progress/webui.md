@@ -257,6 +257,14 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 
 计划批次不计启动探测。失败或取消后保留的计划行可能尚未提交，页面另列已提交批次。Linux 已核对同一运行的两种保留模式，合计均为 39,853,750 B，声明摘要相同。91 项网页测试与 7 项相关 CTest 通过。可用 `SIANT_WEBUI_LEDGER="$DIGEST" SIANT_WEBUI_LEDGER_FULL="$FULL" node --test --test-name-pattern=ledger tests/webui/reference.test.mjs tests/webui/browser.test.mjs` 重跑，手机截图为 `tests/webui/test-results/simulation-ledger-mobile.png`。
 
+## UI4 · 长连接与断线恢复
+
+- `/api/v1/events` 仅收当前服务标识与十进制游标。每 3 秒发送一次传输层 ping 和包含原有数据游标、服务端时间的 `heartbeat`。上次 ping 未收到对应 pong 时只关闭该连接。心跳不更新设备观测、不分配指令序号，也不续约终端。浏览器在 9 秒无消息时断开重试。
+- 实时事件、历史补发、独占会话帧、订阅应答和心跳共用每连接 256 KiB 的发送缓冲上限。积压时服务以 1013 关闭连接，原作业继续。浏览器恢复时重取快照。未确认的串口发送不会自动重试。
+- 无法补发时 `gap.reason` 标明 `service_changed`、`invalid_cursor`、`cursor_ahead` 或 `history_lost`。只有当前服务的历史被淘汰时，`missing` 才包含闭区间的两端。游标保留十进制字符串，浏览器按整数比较。公开事件与终端的帧缺口独立处理。
+
+`node --test tests/webui/events.test.mjs tests/webui/api.test.mjs tests/webui/state.test.mjs` 验证缺失和过期 pong、有界发送、游标跨越 2⁵³、会话独占和断线重播。`node --test --test-name-pattern='idle browser|browser keeps old|terminal' tests/webui/browser.test.mjs` 用 Chromium 检查空闲超时、过期观测、日志缺失、服务实例变化和终端重订阅。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

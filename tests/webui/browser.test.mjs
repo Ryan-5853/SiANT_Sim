@@ -17,8 +17,8 @@ const { chromium } = createRequire(new URL('../../apps/manager/package.json', im
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
 await mkdir(evidence, { recursive: true });
 
-async function open(t, width = 1440, height = 960, simulation, route = '') {
-  const service = createManager({ tickMs: 500, stageMs: 180, simulation });
+async function open(t, width = 1440, height = 960, simulation, route = '', options = {}) {
+  const service = createManager({ tickMs: 500, stageMs: 180, simulation, ...options });
   const base = await service.start(0);
   let browser;
   t.after(async () => {
@@ -419,6 +419,27 @@ test('mobile device tree, search and detail fit at 390 px', async t => {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
+test('idle browser keeps one socket across watchdog periods and shows expired device data', async t => {
+  const { page, service } = await open(t, 1280, 920, undefined, '', { tickMs: 0, heartbeatMs: 200 });
+  let connections = 0;
+  service.server.on('upgrade', () => connections++);
+  await page.clock.install();
+  const connected = page.waitForEvent('websocket');
+  await page.reload();
+  const ws = await connected;
+  await page.locator('#connection.connected').waitFor();
+  const start = Date.now();
+  service.cluster.clock = () => start + 7000;
+  for (let i = 0; i < 4; i++) {
+    await ws.waitForEvent('framereceived', { predicate: frame => JSON.parse(frame.payload).event_type === 'heartbeat' });
+    await page.clock.fastForward(4000);
+  }
+  assert.equal(connections, 1);
+  assert.equal(ws.isClosed(), false);
+  assert.equal(service.cluster.cursor, 0n);
+  await page.locator('#sim-a .badge').filter({ hasText: '数据过期' }).waitFor();
+});
+
 test('browser keeps old values offline, replays an interruption and refreshes on service change', async t => {
   const { page, service } = await open(t);
   const { server, cluster } = service;
@@ -440,9 +461,14 @@ test('browser keeps old values offline, replays an interruption and refreshes on
   await page.locator('#connection.connected').waitFor();
   assert.equal(snapshots, 1);
   await disconnect();
+  for (let i = 0; i < cluster.historySize + 2; i++) cluster.hostTick('sim-b');
+  await page.locator('#connection.connected').waitFor();
+  await page.locator('#notice').filter({ hasText: /事件 [0-9]+–[0-9]+ 已过期/ }).waitFor();
+  assert.equal(snapshots, 2);
+  await disconnect();
   cluster.serviceId = 'new-service';
   await page.locator('#connection.connected').waitFor();
-  assert.equal(snapshots, 2);
+  assert.equal(snapshots, 3);
   assert.equal(await page.locator('#rows tr').count(), 5);
 });
 

@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { WebSocketServer } from 'ws';
+import { eventStream } from './events.mjs';
 import { Cluster, Problem } from './cluster.mjs';
 import { Arbiter } from './debug/arbiter.mjs';
 import { Queue } from './jobs/queue.mjs';
@@ -58,7 +58,7 @@ async function body(req, limit = 8192) {
 }
 
 export function createManager({
-  cluster = new Cluster(), tickMs = 2000, stageMs = 400, journal, firmware, simulation,
+  cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation,
 } = {}) {
   const reports = openSimulation(simulation);
   const previews = new PreviewService();
@@ -180,56 +180,8 @@ export function createManager({
     connections.add(socket);
     socket.on('close', () => connections.delete(socket));
   });
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: 2048 });
-  server.on('upgrade', (req, socket, head) => {
-    let url;
-    try { url = new URL(req.url, 'http://localhost'); } catch { return socket.destroy(); }
-    if (!local(req, true) || url.pathname !== '/api/v1/events') return socket.destroy();
-    sockets.handleUpgrade(req, socket, head, ws => {
-      ws.on('error', () => ws.terminate());
-      const search = url.searchParams;
-      const events = cluster.replay(search.get('service_id'), search.get('cursor'));
-      if (!events) {
-        ws.send(JSON.stringify({ event_type: 'gap', service_id: cluster.serviceId }));
-        return ws.close(1000);
-      }
-      for (const event of events) ws.send(JSON.stringify(event));
-      ws.send(JSON.stringify({ event_type: 'ready', service_id: cluster.serviceId,
-        cursor: String(cluster.cursor), server_time_ms: cluster.clock() }));
-      ws.on('message', (bytes, binary) => {
-        if (binary) return ws.close(1008);
-        try {
-          const input = JSON.parse(bytes.toString());
-          if (input.action !== 'subscribe') return ws.close(1008);
-          const response = router.subscribe(input, input.token, input.after);
-          ws.binding = { session_id: input.session_id, generation: input.generation, target_id: input.target_id };
-          ws.send(JSON.stringify(response));
-        } catch {
-          ws.binding = null;
-          ws.send(JSON.stringify({ event_type: 'terminal.denied' }));
-        }
-      });
-    });
-  });
-  const broadcast = event => {
-    const data = JSON.stringify(event);
-    for (const ws of sockets.clients) {
-      if (ws.bufferedAmount > 256 * 1024) ws.close(1013, 'slow consumer');
-      else if (ws.readyState === ws.OPEN) ws.send(data);
-    }
-  };
-  cluster.on('event', broadcast);
-  router.on('frame', frame => {
-    for (const ws of sockets.clients) {
-      const binding = ws.binding;
-      if (!binding || frame.session_id !== binding.session_id ||
-          frame.generation !== binding.generation || frame.target_id !== binding.target_id) continue;
-      if (ws.bufferedAmount > 256 * 1024) ws.close(1013, 'slow consumer');
-      else if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
-    }
-  });
-
-  let timer, poll, stages;
+  const stream = eventStream(server, cluster, router, local);
+  let timer, poll, stages, heartbeat;
   return {
     server, cluster, router, queue,
     async start(port = 8787) {
@@ -237,6 +189,7 @@ export function createManager({
         server.once('error', reject);
         server.listen(port, '127.0.0.1', resolve);
       });
+      heartbeat = setInterval(stream.heartbeat, heartbeatMs);
       if (tickMs) {
         timer = setInterval(() => cluster.hostTick(), tickMs);
         stages = setInterval(() => queue.tick(), stageMs);
@@ -251,12 +204,11 @@ export function createManager({
       clearInterval(timer);
       clearInterval(poll);
       clearInterval(stages);
+      clearInterval(heartbeat);
       previews.close();
       router.close();
       queue.db.close();
-      cluster.off('event', broadcast);
-      for (const socket of sockets.clients) socket.terminate();
-      sockets.close();
+      stream.close();
       const closing = new Promise(resolve => server.close(resolve));
       // A browser can preconnect a TCP socket before sending an HTTP request.
       for (const socket of connections) socket.destroy();

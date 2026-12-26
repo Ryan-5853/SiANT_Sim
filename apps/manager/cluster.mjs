@@ -136,10 +136,22 @@ export class Cluster extends EventEmitter {
   }
 
   // A decimal cursor never crosses the JS Number boundary, including after replay.
-  replay(id, cursor) {
-    if (id !== this.serviceId || !/^(0|[1-9][0-9]{0,19})$/.test(cursor)) return null;
+  gap(id, cursor) {
+    const gap = { event_type: 'gap', service_id: this.serviceId, cursor: String(this.cursor) };
+    if (id !== this.serviceId) return { ...gap, reason: 'service_changed' };
+    if (typeof cursor !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(cursor)) {
+      return { ...gap, reason: 'invalid_cursor' };
+    }
     const after = BigInt(cursor);
-    if (after > this.cursor || after < this.cursor - BigInt(this.history.length)) return null;
+    if (after > this.cursor) return { ...gap, reason: 'cursor_ahead' };
+    const boundary = this.cursor - BigInt(this.history.length);
+    if (after < boundary) return { ...gap, reason: 'history_lost', missing: [String(after + 1n), String(boundary)] };
+    return null;
+  }
+
+  replay(id, cursor) {
+    if (this.gap(id, cursor)) return null;
+    const after = BigInt(cursor);
     return this.history.filter(event => BigInt(event.cursor) > after);
   }
 

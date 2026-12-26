@@ -84,11 +84,13 @@ async function connect(full) {
   clearTimeout(watchdog);
   socket?.close();
   setConnection(false, !full && snapshot ? '正在补发断线期间的观测，保留上次数据…' : '');
-  const failed = () => {
-    if (instance !== generation) return;
+  let retired = false, needSnapshot = full;
+  const failed = (forceSnapshot = false) => {
+    if (retired || instance !== generation) return;
+    retired = true;
     clearTimeout(watchdog);
     setConnection(false, snapshot ? '管理服务已断开，保留上次观测。正在尝试恢复连接…' : '暂时无法读取设备清单，正在重试…');
-    retry = setTimeout(() => connect(!snapshot), 1200);
+    retry = setTimeout(() => connect(forceSnapshot || needSnapshot || !snapshot), 1200);
   };
   try {
     if (full) {
@@ -99,22 +101,37 @@ async function connect(full) {
       syncTime(data.server_time_ms);
       if (!target()) focus = snapshot.targets[0].target_id;
       buildDashboard();
+      needSnapshot = false;
     }
     const params = new URLSearchParams({ service_id: snapshot.service_id, cursor: snapshot.cursor });
-    socket = new WebSocket(`ws://${location.host}/api/v1/events?${params}`);
+    const ws = socket = new WebSocket(`ws://${location.host}/api/v1/events?${params}`);
     const arm = () => {
       clearTimeout(watchdog);
-      watchdog = setTimeout(() => { socket.close(); failed(); }, 9000);
+      watchdog = setTimeout(() => { ws.close(); failed(); }, 9000);
     };
     arm();
-    socket.onclose = failed;
-    socket.onmessage = message => {
-      if (instance !== generation) return;
+    ws.onclose = ({ code }) => {
+      if (retired || instance !== generation) return;
+      if (code === 1013) notice('接收积压，恢复时将重新读取快照');
+      failed(code === 1013);
+    };
+    ws.onmessage = message => {
+      if (retired || instance !== generation) return;
       arm();
-      const event = JSON.parse(message.data);
-      if (event.event_type.startsWith('terminal.')) return terminal.event(event);
+      let event;
+      try { event = JSON.parse(message.data); }
+      catch { ws.close(); return failed(true); }
+      if (typeof event?.event_type === 'string' && event.event_type.startsWith('terminal.')) {
+        return terminal.event(event);
+      }
       const change = applyEvent(snapshot, event);
-      if (change === 'gap') return connect(true);
+      if (change === 'gap') {
+        notice(event?.reason === 'history_lost' && Array.isArray(event.missing)
+          ? `事件 ${event.missing.join('–')} 已过期，重新读取快照`
+          : '服务标识或事件游标已变化，重新读取快照');
+        return connect(true);
+      }
+      if (change === 'heartbeat') return syncTime(event.server_time_ms);
       if (change === 'ready') {
         syncTime(event.server_time_ms);
         setConnection(true);
