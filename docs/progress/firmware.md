@@ -817,3 +817,27 @@ Arm GCC 10.3.1 生成的四份镜像都使用 16384 B 测试栈，栈顶 0x20020
 | UART 与 MDMA 并发的四种轨迹中的最大值 | 1828 | 1816 | 10144 |
 
 写回 SP 的时刻和数据存储的时刻可以不同。只有写入时才采样 SP，未写入的局部空间、未执行分支、异常入口自动压栈、浮点上下文、真实嵌套中断和抢占时序都可能增加峰值。表中是本次回放观察到的下界。报告保留 `stack_peak_bytes=null`，不可据此缩减保留区或判定真实目标安全余量。
+
+### 从冷启动和收发过程复核 H723 串口资源
+
+`firmware.routes` 用固定 Unicorn 包执行本地复建的 M7 镜像。单独配置 `SIANT_FW_UNICORN_WHEEL` 时，原生 command 和 RAM 自检各覆盖 RX0 与 RX2，合计 4 个镜像、16 个阶段和 58 项解码负测。同时传入 `SIANT_FW_ST_ROOT` 与 `SIANT_H723_SUITE` 时，再检查 Linux 归档中的 8 个工程。以下命令在仓库根目录执行，路径可替换为其他只读归档所在目录。
+
+```sh
+set -eu
+mkdir -p build
+work=$(mktemp -d "$PWD/build/fw-routes-XXXXXX")
+wheel="$PWD/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+st="$PWD/out/st"
+TMPDIR="$work" python3 -B tests/firmware/test_routes.py --wheel "$wheel" \
+    --st-root "$st" --suite "$st/h723ze-suite-v3" --output "$work/report"
+```
+
+完整验收共 12 个镜像、36 个阶段、40 例发送忙故障和 62 项解码负测。`summary.json` 含每个偏差的镜像名、字段、实际值和预期值，以及 `snapshots.json` 的 SHA-256。后者保存每份 BIN 的 SHA-256、寄存器快照、NVIC 写入顺序、注入前后原始字节、首次写入位置和诊断值。输出目录须新建或为空。测试使用 [board_suite.py](../../tools/boards/board_suite.py) 的工程检查和构建函数核对生成源树、报告、ELF、MAP、HEX 和 BIN，核对归档总表和三份启动报告的摘要链。总表的 SHA-256 用于追溯本次输入，重新生成时可以变化。只将本地重新构建的 BIN 放入断网隔离环境，不调用 CubeMX 或执行归档提供的脚本。
+
+- 直接核对 PD8/PD9 的 AF7、推挽、速度和上拉，排查 PB10/PB11、PC10/PC11 同信号复用。OCTOSPI 组合工程另查 10 个引脚。跟踪时钟门控、USART3 帧格式及分频、DMAMUX1 请求 45/46、两组 DMA 的 16 条 Stream、传输方向、单字节宽度、RX 循环、允许的中断、地址与长度。RX 的 2048 B 和 TX 的 64 B 位于 SRAM2，必须对齐且互不覆盖。
+- 合成 MMIO 的普通内存无法反映 NVIC 写一置位与写一清零的语义。按 CPU 写入顺序重建使能集合，逐项核对 VTOR、向量入口、优先级、掩码和别名。IRQ 11 或 13 对应 RX，IRQ 12 对应 TX，IRQ 39 对应 USART3。原始 HAL 和 OCTOSPI 空循环只查启动状态，此时 DMA 尚未启用。接入命令端点的 8 个镜像还在发送中、DMA 完成、串口完成三个时刻取样。HAL 在 DMA 完成后转入 USART TC 中断，原生路径轮询 TC。
+- 解码负测只修改独立快照的副本，要求指出具体字段。40 例故障注入在执行中的 HAL 命令镜像里完成。两个场景先调用真实 `HAL_UART_Transmit_DMA` 发起 17 B 的合成传输，分别停在 DMA 进行中和等待 TC。另八个场景逐项设置 EN、TCIE、DMAT、串口发送状态、DMA 状态、DMA 锁、错误 Stream 指针和空句柄。句柄布局与状态常量从固定 ST 头文件交叉编译取得。COPY 的 32 B 已写入 DTCM 时，下一帧应答若无法开始，必须保留上一笔 TX 源与描述符，报告故障 12 并屏蔽中断。未收到应答不能证明 COPY 未执行。
+
+逐例比对两版的注入初态，UART、DMA、HAL 句柄和 TX 源的值全部相同。在 `89faa13` 与旧版 v1 样本上，40 个场景都覆盖了 TX 源。EN、TCIE、DMAT、错误 Stream 指针和空句柄这五类共 20 例，在 20 万条指令的观察窗口内未报告故障。4 个原生镜像的 RX/TX 都缺少 DMA_SxCR.TRBUFF。按 [ST ES0491 第 2.5.1、2.19.3 节](https://www.st.com/resource/en/errata_sheet/dm00625312-stm32h72xx73xx-device-errata-stmicroelectronics.pdf#page=30) 和固定 CubeH7 HAL 的 USART 路径，核对收发两路的第 20 位。在 `a85ed06` 与 Linux v3 复建的镜像上，该位均已设置，40 个场景均为零次 TX 源和描述符写入，故障码均为 12。
+
+以上结果仅证明 CPU 可观察的配置和软件处理路径。请求传播、总线竞争下的 DMA 锁定、真实中断抢占、引脚电气、时钟稳定性、PCB 连接和外部数据协议仍需另行验证。所有报告保持 `hardware_verified=false` 和 `deployable=false`。
