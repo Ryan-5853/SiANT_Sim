@@ -195,7 +195,10 @@ def dma(board, memory):
 
 
 def check(target_path):
-    resolved = inputs(target_path)
+    return resolve(inputs(target_path))
+
+
+def resolve(resolved):
     board, fw, target = (resolved[key] for key in ("board", "firmware", "target"))
     clock = clocks(board["clock"])
     uart = serial(board["command"], clock)
