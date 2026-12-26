@@ -170,6 +170,21 @@ if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_HAL_BOARDS_DIR)
         LABELS "fw-config;fw-build;fw-boot;integration" TIMEOUT 240)
 endif()
 
+add_test(NAME integration.link_map
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_board_suite.py")
+set_tests_properties(integration.link_map PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
+set(SIANT_H723_SUITE "" CACHE PATH "Optional complete eight-project Linux HAL archive")
+if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_H723_SUITE)
+    if(NOT SIANT_FW_ST_ROOT OR NOT SIANT_FW_UNICORN_WHEEL)
+        message(FATAL_ERROR "SIANT_H723_SUITE requires SIANT_FW_ST_ROOT and SIANT_FW_UNICORN_WHEEL")
+    endif()
+    add_test(NAME integration.board_suite
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/boards/board_suite.py" verify
+                --st-root "${SIANT_FW_ST_ROOT}" --wheel "${SIANT_FW_UNICORN_WHEEL}" --suite "${SIANT_H723_SUITE}")
+    set_tests_properties(integration.board_suite PROPERTIES LABELS "fw-config;fw-build;fw-boot;integration"
+        TIMEOUT 600 RUN_SERIAL TRUE)
+endif()
+
 set(SIANT_OSPI_BOARDS_DIR "" CACHE PATH "Optional directory with two verified ospi-rx{0,2} CubeMX runs")
 if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_OSPI_BOARDS_DIR)
     if(NOT SIANT_FW_ST_ROOT)
