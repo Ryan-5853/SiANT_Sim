@@ -8,11 +8,11 @@ const status = {
   queued: '已排队', running: '执行中', cancelled: '已停止', needs_review: '需复查',
   completed: '已完成', failed: '失败', passed: '已通过', review: '已隔离', not_run: '未执行',
   skipped: '已跳过', identity: '核验身份', writing: '模拟写入', verify: '内容校验', reset: '模拟复位',
-  startup: '启动检查', self_test: '命令自检', select: '已选路', preflight: '预检',
+  startup: '启动检查', self_test: '命令自检', select: '已选路', preflight: '预检', draining: 'Host 排空',
 };
 const errors = {
   UID_MISMATCH: '模拟 UID 不符', SELF_TEST_FAILED: '模拟自检失败', RESTART_UNKNOWN: '重启前结果未知',
-  WRITE_TIMEOUT: '模拟写入超时',
+  WRITE_TIMEOUT: '模拟写入超时', HOST_TIMEOUT: '模拟 Host 排空超时，目标暂停派发',
   MAPPING_CHANGED: '映射已变化', FIRMWARE_CHANGED: '固件配置已变化', MOCK_UNAVAILABLE: '离线执行器不可用',
 };
 const active = job => ['queued', 'running'].includes(job.status);

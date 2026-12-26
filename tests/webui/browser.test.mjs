@@ -46,6 +46,31 @@ async function capture(page, name) {
   if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
 }
 
+test('host drain is visible before selection and a later callback cannot reopen the MCU', async t => {
+  const { page, service } = await open(t);
+  const { cluster, queue, router } = service;
+  const binding = cluster.host.submit('sim-a', ['command', 'dma', 'window', 'dependency']);
+  const plan = queue.preview({ profile: 'command', target_ids: ['sim-a'] });
+  const job = queue.submit({ preview_id: plan.preview_id, plan_digest: plan.plan_digest,
+    idempotency_key: 'browser-host-drain' });
+  await page.locator('#properties').filter({ hasText: '正在排空' }).waitFor();
+  await page.locator('#properties').filter({ hasText: '窗口 1' }).waitFor();
+  assert.equal(router.adapter.history.length, 0);
+  assert.equal(await page.locator('#metrics [data-state="MAINTENANCE"] b').innerText(), '1');
+  assert.equal(await page.locator('#metrics [data-state="RUNNING"] b').innerText(), '0');
+  await page.locator('#metrics [data-state="MAINTENANCE"]').click();
+  assert.equal(await page.locator('#rows tr:visible').count(), 1);
+  await capture(page, 'host-drain');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#detail').evaluate(el => el.scrollIntoView());
+  await capture(page, 'host-drain-mobile');
+  for (const kind of ['command', 'dma', 'window', 'dependency']) assert.equal(cluster.host.complete(binding, kind), true);
+  await page.locator('#occupancy').filter({ hasText: '更新独占' }).waitFor();
+  assert.equal(cluster.host.complete(binding, 'window'), false);
+  await page.locator('#last-job').filter({ hasText: '已完成' }).waitFor();
+  assert.equal(queue.get(job.job_id).status, 'completed');
+});
+
 test('route audit requires fresh, explicit confirmation and shows a verified disconnect', async t => {
   const { page, service } = await open(t);
   const { router } = service;

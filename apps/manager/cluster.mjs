@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { MockHost } from './host.mjs';
 
 export class Problem extends Error {
   constructor(status, code, message) {
@@ -69,6 +70,7 @@ export class Cluster extends EventEmitter {
         running_build: build, last_written: build, self_check: '命令节点自检通过',
       }, at - 48000, false);
     }
+    this.host = new MockHost(this);
   }
 
   get(id) {
@@ -93,15 +95,14 @@ export class Cluster extends EventEmitter {
   }
 
   maintenance(id, enabled) {
-    const target = this.get(id);
-    if (target.maintenance === enabled) return;
-    target.maintenance = enabled;
-    target.revision = String(BigInt(target.revision) + 1n);
-    this.publish('device.observed', id, target);
+    this.get(id);
+    return this.host.paused(id, enabled);
   }
 
   hostTick(onlyId) {
-    if ((!onlyId || onlyId === 'sim-a') && !this.get('sim-a').maintenance) this.sample++;
+    const worker = this.host.inspect('sim-a');
+    if ((!onlyId || onlyId === 'sim-a') && worker?.state === 'host' &&
+        Object.values(worker.pending).every(value => value === 0)) this.sample++;
     for (const target of this.targets.values()) {
       if (onlyId && onlyId !== target.target_id) continue;
       if (target.refresh !== 'host' || target.maintenance) continue;
@@ -110,7 +111,7 @@ export class Cluster extends EventEmitter {
         if (field.source === 'host') values[name] = field.value;
       }
       if (target.target_id === 'sim-a') values.progress = (16 + this.sample * 3) % 101;
-      this.observe(target.target_id, 'host', values);
+      this.host.sample(target.target_id, values);
     }
   }
 
@@ -118,6 +119,7 @@ export class Cluster extends EventEmitter {
     const target = this.get(id);
     if (target.maintenance) throw new Problem(409, 'MAINTENANCE', '目标处于模拟维护中');
     if (target.refresh !== 'host') throw new Problem(409, 'UNSAFE_QUERY', target.refresh_reason);
+    if (this.host.inspect(id)?.state !== 'host') throw new Problem(409, 'HOST_UNAVAILABLE', '模拟 Host 未返回观测');
     this.hostTick(id);
     return { request_id: randomUUID(), queued: false, reason: '模拟 Host 已返回观测' };
   }

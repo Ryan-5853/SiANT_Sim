@@ -4,6 +4,7 @@ import { Firmware, digest, validateArtifact } from './firmware.mjs';
 import { Journal } from './journal.mjs';
 
 const phases = ['identity', 'writing', 'verify', 'reset', 'startup', 'self_test'];
+const DRAIN_MS = 15000;
 const terminal = ['passed', 'failed', 'skipped', 'not_run', 'review'];
 const conflict = (code, message) => new Problem(409, code, message);
 const invalid = message => new Problem(400, 'INVALID_PLAN', message);
@@ -95,7 +96,7 @@ export class Queue {
     // Conservatively stop this group instead of blindly continuing at startup.
     const interrupted = this.router.status().fault;
     if (job.status === 'running' || (job.status === 'queued' && interrupted?.job_id === job.job_id)) {
-      const current = job.items.find(item => phases.includes(item.phase) ||
+      const current = job.items.find(item => phases.includes(item.phase) || item.phase === 'draining' ||
         (item.phase === 'queued' && interrupted?.job_id === job.job_id && interrupted.target_id === item.target_id));
       if (current) {
         this.#step(current, current.phase, 'RESTART_UNKNOWN');
@@ -303,6 +304,7 @@ export class Queue {
   }
 
   #fail(job, item, code, review) {
+    if (item.phase === 'draining' && !this.#held) item.failed_maintenance = true;
     item.error = code;
     item.phase = review ? 'review' : 'failed';
     if (review) {
@@ -315,9 +317,16 @@ export class Queue {
   #run(job, item) {
     const target = this.#checkMapping(item);
     const second = job.items.indexOf(item) === 1;
-    if (item.phase === 'queued') {
+    if (item.phase === 'queued' || item.phase === 'draining') {
       if (this.router.status().owner) return false;
-      if (eligibility(target, item.artifact, this.cluster.clock()).skip) {
+      if (item.phase === 'draining' && job.cancel_requested) {
+        this.cluster.maintenance(item.target_id, item.was_maintenance);
+        item.phase = 'not_run';
+        this.#step(item, 'draining', 'CANCELLED_BEFORE_SELECT');
+        this.#stop(job, 'cancelled');
+        return true;
+      }
+      if (item.phase === 'queued' && eligibility(target, item.artifact, this.cluster.clock()).skip) {
         item.phase = 'skipped';
         this.#step(item, 'preflight', 'ALREADY_CURRENT');
         if (!this.#current(job)) job.status = 'completed';
@@ -326,8 +335,24 @@ export class Queue {
       if (job.firmware_revision !== this.catalog().firmware_revision) {
         throw conflict('FIRMWARE_CHANGED', '执行前固件配置发生变化');
       }
-      item.was_maintenance = target.maintenance;
-      this.cluster.maintenance(item.target_id, true);
+      item.was_maintenance ??= target.maintenance;
+      const transfer = this.cluster.maintenance(item.target_id, true);
+      if (item.phase === 'draining' && this.cluster.clock() - item.drain_started_ms >= DRAIN_MS) {
+        this.#step(item, 'draining', 'HOST_TIMEOUT', transfer);
+        this.#fail(job, item, 'HOST_TIMEOUT', false);
+        return true;
+      }
+      if (!this.cluster.host.ready(item.target_id)) {
+        if (item.phase === 'queued') {
+          item.phase = 'draining';
+          job.status = 'running';
+          item.drain_started_ms = this.cluster.clock();
+          this.#step(item, 'draining', 'HOST_PENDING', transfer);
+          return true;
+        }
+        return false;
+      }
+      this.#step(item, 'draining', 'OK', transfer);
       this.#held = this.router.hold(job.job_id, item.target_id);
       item.generation = this.#held.generation;
       item.actual_uid = second && job.scenario === 'wrong_uid' ? 'DEMO-UID-MISMATCH' : target.expected_uid;
@@ -418,6 +443,9 @@ export class Queue {
     const preflight = this.firmware.stage('preflight', mapping(target), null);
     if (!preflight.ok || digest(preflight.artifact) !== digest(item.artifact)) {
       throw conflict('FIRMWARE_CHANGED', '模拟镜像摘要不符，保持隔离');
+    }
+    if (!this.cluster.host.ready(item.target_id)) {
+      throw conflict('HOST_PENDING', '模拟 Host 尚未确认排空，保持隔离');
     }
     this.router.recover(job.job_id);
     try {

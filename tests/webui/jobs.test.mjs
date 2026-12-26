@@ -215,6 +215,88 @@ test('a cancelled retry cannot put a previously failed node back in service', t 
   assert.equal(cluster.get('sim-b').maintenance, false);
 });
 
+test('maintenance waits for command, DMA, windows and dependencies before selecting an update route', t => {
+  const { cluster, queue, router, preview, request, finish } = rig(t);
+  const lease = cluster.host.submit('sim-a', ['command', 'dma', 'window', 'dependency']);
+  const job = queue.submit(request(preview({ target_ids: ['sim-a'] })));
+  const item = () => queue.get(job.job_id).items[0];
+  queue.tick();
+  assert.equal(item().phase, 'draining');
+  assert.equal(cluster.get('sim-a').host.state, 'draining');
+  assert.equal(cluster.host.submit('sim-a'), null);
+  assert.equal(cluster.host.complete({ ...lease, target_id: 'sim-b' }, 'command'), false);
+  assert.equal(cluster.host.complete({ ...lease, service_id: 'old' }, 'command'), false);
+  assert.equal(cluster.host.complete({ ...lease, generation: '0' }, 'command'), false);
+  for (const kind of ['command', 'window', 'dependency']) {
+    assert.equal(cluster.host.complete(lease, kind), true);
+    assert.equal(cluster.host.complete(lease, kind), false);
+    queue.tick();
+    assert.equal(item().phase, 'draining');
+    assert.equal(router.adapter.history.length, 0);
+    assert.throws(() => router.hold(job.job_id, 'sim-a'), { code: 'HOST_PENDING' });
+  }
+  assert.deepEqual(cluster.host.inspect('sim-a').pending, { command: 0, dma: 1, window: 0, dependency: 0 });
+  assert.equal(cluster.host.complete(lease, 'dma'), true);
+  queue.tick();
+  assert.equal(item().phase, 'identity');
+  assert.equal(router.status().confirmed_target, 'sim-a');
+  assert.equal(cluster.get('sim-a').host.state, 'maintenance');
+  assert.equal(cluster.host.complete(lease, 'dma'), false);
+  assert.equal(cluster.host.submit('sim-a'), null);
+  finish();
+  assert.equal(item().phase, 'passed');
+  assert.equal(cluster.get('sim-a').host.state, 'host');
+  assert.ok(cluster.host.submit('sim-a'));
+  const evidence = item().steps.find(step => step.phase === 'draining' && step.code === 'OK').evidence;
+  assert.equal(evidence.simulated, true);
+  assert.deepEqual(evidence.pending, { command: 0, dma: 0, window: 0, dependency: 0 });
+});
+
+test('drain cancellation leaves existing callbacks valid but a deadline blocks route acquisition', t => {
+  const { cluster, queue, router, preview, request } = rig(t);
+  const pending = cluster.host.submit('sim-e');
+  const first = queue.submit(request(preview({ target_ids: ['sim-e'] })));
+  queue.tick();
+  queue.cancel(first.job_id);
+  queue.tick();
+  assert.equal(queue.get(first.job_id).status, 'cancelled');
+  assert.equal(cluster.get('sim-e').maintenance, false);
+  assert.equal(cluster.host.complete(pending, 'command'), true);
+  assert.equal(router.adapter.history.length, 0);
+  cluster.host.availability('sim-e', false);
+  assert.throws(() => cluster.refresh('sim-e'), { code: 'HOST_UNAVAILABLE' });
+  const second = queue.submit(request(preview({ target_ids: ['sim-e'] }), 'drain-timeout'));
+  queue.tick();
+  const started = queue.get(second.job_id).items[0].drain_started_ms;
+  cluster.clock = () => started + 15000;
+  queue.tick();
+  assert.equal(queue.get(second.job_id).items[0].error, 'HOST_TIMEOUT');
+  assert.equal(cluster.get('sim-e').maintenance, true);
+  assert.equal(router.adapter.history.length, 0);
+  cluster.host.availability('sim-e', true);
+  assert.equal(cluster.get('sim-e').host.state, 'maintenance');
+  assert.equal(cluster.host.submit('sim-e'), null);
+});
+
+test('losing host maintenance after selection stops dispatch and blocks review until synchronized', t => {
+  const { cluster, queue, router, preview, request, firmware } = rig(t);
+  const job = queue.submit(request(preview({ target_ids: ['sim-a', 'sim-b'] })));
+  queue.tick();
+  queue.tick();
+  cluster.host.availability('sim-a', false);
+  queue.tick();
+  const result = queue.get(job.job_id);
+  assert.equal(result.status, 'needs_review');
+  assert.equal(firmware.calls.some(([phase]) => phase === 'writing'), false);
+  assert.equal(router.status().fault.job_id, job.job_id);
+  const review = () => queue.review(job.job_id, { confirmed: true, plan_digest: job.plan_digest });
+  assert.throws(review, { code: 'HOST_PENDING' });
+  cluster.host.availability('sim-a', true);
+  review();
+  assert.equal(router.status().fault, null);
+  assert.equal(cluster.get('sim-a').maintenance, true);
+});
+
 test('SQLite restart retains idempotency and prevents replay of unknown work or a switch to another target', t => {
   const folder = new URL('./test-results/', import.meta.url);
   mkdirSync(folder, { recursive: true });

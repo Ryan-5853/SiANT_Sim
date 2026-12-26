@@ -197,7 +197,8 @@ export class Arbiter extends EventEmitter {
     if (!target || target.mapping_revision !== mapping || this.cluster.revision !== mapping ||
         target.mode !== 'mock' || target.endpoint !== session.endpoint ||
         target.uart_role !== role || (!deployment && target.terminal_reason) ||
-        target.maintenance !== deployment || (!deployment && role === 'siant' && !target.safe_probe)) {
+        target.maintenance !== deployment || (deployment && !this.cluster.host.ready(id)) ||
+        (!deployment && role === 'siant' && !target.safe_probe)) {
       this.#quarantine(id, '目标映射、权限或串口用途发生变化', 'MAPPING_CHANGED');
     }
     const { known, selected, busy } = this.#readback();
@@ -260,6 +261,9 @@ export class Arbiter extends EventEmitter {
     if (target.mode !== 'mock' || target.mapping_revision !== this.cluster.revision ||
         target.maintenance !== deployment || target.uart_role !== role || (!deployment && unsafePort)) {
       throw conflict('UNSUPPORTED', target.terminal_reason ?? '此目标或模式无法申请调试');
+    }
+    if (deployment && !this.cluster.host.ready(id)) {
+      throw conflict('HOST_PENDING', '模拟 Host 未确认排空，禁止切换');
     }
     if (!deployment) this.#checkConsole(target);
     const binding = { session_id: randomUUID(), target_id: id, generation: String(++this.#generation) };

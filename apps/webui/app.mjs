@@ -8,7 +8,8 @@ import { RouteAudit } from './audit.mjs';
 const $ = selector => document.querySelector(selector);
 const icon = id => `<svg class="icon ${id}" aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`;
 const text = (el, value) => { if (el.textContent !== String(value)) el.textContent = value; };
-const names = { all: '全部节点', RUNNING: '运行中', READY: '就绪', FAULT: '故障', STALE: '数据过期', UNKNOWN: '无数据' };
+const names = { all: '全部节点', RUNNING: '运行中', READY: '就绪', FAULT: '故障', STALE: '数据过期',
+  UNKNOWN: '无数据', MAINTENANCE: '维护中' };
 const sources = { host: 'Host 事件', report: '串口 REPORT', diagnostic: '启动诊断' };
 const roles = { console: '独立控制台', siant: 'SiANT 命令口', unknown: '用途未知' };
 const selected = new Set();
@@ -152,7 +153,9 @@ function buildDashboard() {
   $('#tree').replaceChildren();
   $('#rows').replaceChildren();
   $('#metrics').replaceChildren();
-  for (const [type, symbol] of Object.entries({ all: 'chip', RUNNING: 'pulse', READY: 'board', FAULT: 'fault', STALE: 'clock' })) {
+  for (const [type, symbol] of Object.entries({
+    all: 'chip', RUNNING: 'pulse', READY: 'board', FAULT: 'fault', STALE: 'clock', MAINTENANCE: 'link',
+  })) {
     const button = document.createElement('button');
     button.dataset.state = type;
     button.innerHTML = `<span class="symbol">${icon(symbol)}</span><span><label>${names[type]}</label><b></b></span>`;
@@ -234,7 +237,7 @@ function drawRow(t, state, different) {
   const work = part('.work');
   work.className = 'work';
   let summary = '无活动任务';
-  if (t.maintenance) summary = '模拟维护';
+  if (t.maintenance) summary = t.host?.state === 'draining' ? 'Host 排空中' : '模拟维护';
   else if (state === 'RUNNING') {
     work.classList.add('task');
     summary = `${fields.task.value} · ${fields.progress.value}%`;
@@ -269,7 +272,7 @@ function drawDetails() {
       ['身份核验', snapshot.routers[0]?.confirmed_target === focus ? '模拟回读通过' : '待选路核验'],
     ], [
       ['通信链路', value('communication', v => v === 'online' ? '可达' : '不可达')],
-      ['设备状态', value('state', s => names[s])],
+      [t.maintenance ? '上次状态' : '设备状态', value('state', s => names[s])],
       ['观测来源', f.state ? `${source} · 有效期 ${f.state.ttl_ms / 1000} 秒` : '无数据'],
       ['温度', value('temperature')],
     ], [
@@ -279,6 +282,16 @@ function drawDetails() {
   ];
   if (f.axi) {
     sections[1].push(['容量', `AXI ${value('axi', b => b / 1024 + ' KiB')} · DTCM ${value('dtcm', b => b / 1024 + ' KiB')}`]);
+  }
+  if (t.host && (t.refresh === 'host' || t.maintenance)) {
+    const hostState = { host: 'Host 持有', draining: '正在排空', maintenance: '已交接维护',
+      unavailable: '不可用', unassigned: '未占用' };
+    sections[0].push(['模拟 Host', hostState[t.host.state] + ' · 代次 ' + t.host.generation]);
+    sections[1].push(['发出 / 应答', t.host.submitted + ' / ' + t.host.responded]);
+    if (t.host.state === 'draining') {
+      const p = t.host.pending;
+      sections[2].push(['待排空', `命令 ${p.command} · DMA ${p.dma} · 窗口 ${p.window} · 依赖 ${p.dependency}`]);
+    }
   }
   const properties = $('#properties');
   const key = JSON.stringify(sections);
@@ -331,7 +344,7 @@ function draw() {
   const filter = $('#filter').value;
   const visible = [];
   for (const t of snapshot.targets) {
-    const state = stateOf(t, now());
+    const state = t.maintenance ? 'MAINTENANCE' : stateOf(t, now());
     counts[state] = (counts[state] ?? 0) + 1;
     const build = t.fields.running_build;
     const different = fresh(build, now()) && build.value !== t.planned_build;
@@ -342,7 +355,10 @@ function draw() {
     if (match) visible.push(t.target_id);
     drawRow(t, state, different);
   }
+  const maintenance = !!counts.MAINTENANCE || filter === 'MAINTENANCE';
+  $('#metrics').classList.toggle('has-maintenance', maintenance);
   for (const button of $('#metrics').children) {
+    if (button.dataset.state === 'MAINTENANCE') button.hidden = !maintenance;
     text(button.querySelector('b'), counts[button.dataset.state] ?? 0);
     button.setAttribute('aria-pressed', button.dataset.state === filter);
   }

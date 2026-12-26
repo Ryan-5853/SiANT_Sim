@@ -231,6 +231,16 @@ SIANT_WEBUI_MODEL="$MODEL_RUN" npm test --prefix apps/manager
 
 已检查 16 个实际运行目录，包含 1/2/4/8 节点、三种精度及 Full 和 Timing。双窗口 W8A8 单位置样例提交 14,218 批次，包括 6,192 个 MCU 请求帧与 8,026 个控制请求帧。`SIANT_WEBUI_PIPELINE` 指定已有的双窗口异步合帧目录后，`npm test --prefix apps/manager` 会写出 `tests/webui/test-results/simulation-pipeline.png` 与 `simulation-pipeline-mobile.png`。
 
+## UI4 · 模拟 Host 交接
+
+`MockHost` 是服务内部的离线适配器，目标详情的 `host` 对象提供派发状态、独立代次、累计命令发出数和应答数。计数以十进制字符串保存。模拟心跳不会增加命令计数。演示中主动运行 GEMV 的节点在空闲时每轮同步完成一个模拟指令。共享命令口仍由 Host 持有，网页不能另行分配 ISA 序号。
+
+- 更新任务先阻止新的模拟派发。命令应答、DMA、窗口和同步依赖必须全部排空，才能进入已移交的维护状态。每个完成回调绑定服务、目标、Host 代次和操作。重复、迟到或来源不同的回调无效。无待处理操作时可直接移交。排空证据保存在原任务步骤中。
+- `draining` 阶段可取消，尚在途的回调仍可安全完成。管理服务等待上限为 15 秒。若模拟 Host 不可用或超时则暂停该目标，任务停止且不选路。若已经选路后失去维护状态，则隔离调试组，等 Host 就绪后从原任务复核。自检失败或写入结果不明时不允许自动重新参与派发。
+- 模拟命令回调和掉线注入只供进程内测试使用，不提供网页入口。该流程没有覆盖真实 Host 调度器、多节点耦合推理作业、实体串口或用户路由板。
+
+`node --test --test-name-pattern='host|drain|maintenance' tests/webui/jobs.test.mjs tests/webui/browser.test.mjs` 覆盖转交、取消、超时、选路后掉线和桌面与手机状态。Linux 已验证 85 项 WebUI 测试与 7 项相关 CTest。截图为 `tests/webui/test-results/host-drain.png`、`host-drain-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
