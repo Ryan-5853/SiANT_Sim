@@ -92,4 +92,40 @@ build/p3-release/bin/siant-sim --experiment configs/experiments/p3-w8a8.json --o
 
 - 改为 4,099 行后按 1024、1025、1025、1025 分片，259 次 GEMV，DDR 输出 16,396 B。窗口缩至 32 KiB 或分区改为 11 且 AXI 池缩至 64 KiB 时，原布局被拒。单独改变这两项并分别开启 `replan=true`，每块改为 8 行或 6 行，所有对象重新排布。8 节点流水需要 16 个窗口，固定 8 窗口时显式拒绝。
 - 单改 DDR 为 1 MB/s，Full 与 Timing 均为 16,829,270,946 ns，DDR 忙 16,826,438,700 ns。各批次耗时均在 1 s 预算内。共享控制链路上已有应答排队时，尚未发出的重试能在收回应答后取消。双请求回归中原来的误报超时已消失，两批在 6,080 ns 内结束。
-- 使用合成成本，未进行板测或真实模型推理。时间线检查覆盖进程与线程标识、重复隔离、元数据及时间单位。该环境没有 Perfetto 解析器，未做可视化导入。下一项是 P4 的 tiny-zero 与 tiny-dense 合成模型验证。
+- 使用合成成本，未进行板测或真实模型推理。时间线检查覆盖进程与线程标识、重复隔离、元数据及时间单位。该环境没有 Perfetto 解析器，未做可视化导入。当时的下一项是 P4 的 tiny-zero 与 tiny-dense 合成模型验证。
+
+## P4 Tiny 因果解码器
+
+基于 `a15c2ca`，`58c2fa2` 支持 GEMM 和 I8 逐行解码，`a401acd` 增加逐项运算、归一化、RoPE 与量化，`7592227` 增加跨批次在线注意力，`fb8e2b5` 提供只供互测的 `siant-compute-test`。模型布局和计划在 `c140f02`，会话执行在 `574a5e9`，原生分层记录在 `88682d4`，实验入口及独立数值检查在 `a7f081e`。
+
+```sh
+cmake -S . -B build/p4-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/p4-release --parallel 4
+ctest --test-dir build/p4-release -L p4 --output-on-failure --no-tests=error
+build/p4-release/bin/siant-sim --experiment configs/experiments/tiny-zero.json --output runs/tiny-zero
+build/p4-release/bin/siant-sim --experiment configs/experiments/tiny-dense.json --output runs/tiny-dense
+```
+
+P4 除沿用 P3 的三个程序文件外，同目录还需 `siant_language.py` 和 `siant_reference.py`。参数采用 [Tiny 固定规则](../OPERATORS.md#63-可复现模型阶梯)。切换 `hardware` 为 lab-1 可复查单节点。可设置 `precision` 为 f32、w8a8 或 w4a8，`tile_rows` 约束投影行块，`kv_block` 控制历史块长。预填与解码均逐位置提交，默认历史块长为 2。Timing 在 `max_new_tokens` 非零时必须提供完整 `replay_ids`，只重放输入，不自行选择 ID。
+
+- 同步 MCU 原语经批次预检与派发，在完成点发布本地写入。动态量化按完整激活取尺度，权重按行取尺度，整数点积逐项检查 I32 范围。W4A8 保留共享 embedding 的 I8 版本，其余矩阵由显式 UNPACK4 展开至受预算限制的 DTCM。F32 和量化路径都将 KV 作为 F32 保存。
+- 归一化、残差与 SwiGLU 由设备执行。每节点独占一个窗口，投影按输出行切分，各分片汇合后推进。每组查询头复用同一段 K/V，当前层所有 K、V 分片的 FLUSH 成功后才读取历史。设备状态占用实际本地存储。跨批次检查查询地址、维度、缩放、FIRST 和状态区，禁止中途改写活动查询。
+- 每位置都保存独立的层检查点并读取一次完整 logits。Host 读取计入共享 DDR 载荷与换向，采样成本合成设为 0。计时从首个工作请求开始，不含模型准备、探测、RESET 或 tokenizer。名字为 `ttft_ns` 的指标仅覆盖该已加载设备路径。无采样时不计算首个输出时间，不足两次输出时不计算稳态速率。
+- `validation.json` 按位置和层保存展开的 Q、旋转后 Q 和 K、V、各头结果、两次残差及最终 logits。用独立的整段因果参考比较，浮点门槛取 atol=0.0001、rtol=0.001，首差记录层、头、元素和提交批次。`summary.json` 与 `validation-summary.json` 省去大向量和报文。Timing 的向量和数值判定留空。
+
+### 验证记录
+
+`a7f081e` 在上述 Linux 环境中独立配置 Debug、Release 和 ASan/UBSan（选项同 P1）。三套各 44/44 通过，无失败或跳过，含 P4 的 15 项测试。Debug 和 Release 从不同工作目录运行 tiny-dense，`plan.json`、`events.jsonl`、`trace.json`、`validation.json` 和 `validation-summary.json` 逐字节一致，`result.json` 仅宿主墙钟不同。两种模型各三种精度分别比较 Full 与 Timing，每组的发送和应答、各批起止、资源与虚拟总时长一致。
+
+| 四节点实验 | 精度 | 虚拟总时长 ns | 请求数 | 逐项最大绝对误差 |
+|---|---|---:|---:|---:|
+| tiny-zero | F32 | 200,449,880 | 2,796 | 2.21×10⁻⁷ 以内 |
+| tiny-zero | W8A8 | 250,232,080 | 3,528 | 2.60×10⁻⁹ 以内 |
+| tiny-zero | W4A8 | 256,136,904 | 3,528 | 2.60×10⁻⁹ 以内 |
+| tiny-dense | F32 | 254,050,815 | 3,525 | 4.67×10⁻⁷ 以内 |
+| tiny-dense | W8A8 | 316,278,565 | 4,440 | 1.55×10⁻⁷ 以内 |
+| tiny-dense | W4A8 | 323,659,595 | 4,440 | 1.44×10⁻⁷ 以内 |
+
+- Tiny Zero 输入 [2,5,7]，输出 [7,7]，最终 past=4。最后一个采样值尚未回灌，不能计入 KV。Tiny Dense 额外强制输入 [1,9]，最终 past=5，KV 读 3,840 B、写 1,280 B。三个精度的五个位置取最大值所得 ID 均为 [27,5,7,1,9]。
+- 切成单节点 5 行块、历史长 1，与四节点 16 行块、历史长 2 相比，Dense 各层检查点及 logits 均逐位相同。强制丢失第二位置末阶段的首个输出 FLUSH 应答，重发后总共三帧、只执行一次写入，past 保持 1。各层新 KV 作废，历史行保留，失败会话禁止继续，另建会话可重建前缀。
+- 上表使用人工合成成本，未测量实板或能耗。P4 只使用合成矩阵。P5 须绑定真实映像并独立比较逐层输出和量化质量。
