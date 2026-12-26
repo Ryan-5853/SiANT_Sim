@@ -39,7 +39,7 @@ add_test(NAME p6.qwen_cli
 set_tests_properties(p6.qwen_cli PROPERTIES LABELS "p6;qwen-experiment" TIMEOUT 180)
 add_test(NAME p6.qwen_layer_cli
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
-            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer" "missing" "Decoder.synthetic")
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer" "missing" "Decoder.synthetic" "Decoder.coded")
 set_tests_properties(p6.qwen_layer_cli PROPERTIES LABELS "p6;qwen-experiment" TIMEOUT 300)
 set(SIANT_QWEN_DECODER_DIR "" CACHE PATH "Optional complete Qwen F32 prefix snapshots")
 if(SIANT_QWEN_DECODER_DIR)
@@ -54,6 +54,19 @@ if(SIANT_QWEN_DECODER_DIR)
     set_tests_properties(p6.qwen_decoder_assets p6.qwen_prefix_assets PROPERTIES
         LABELS "p6;qwen-experiment;model-assets" TIMEOUT 3600 RUN_SERIAL TRUE)
 endif()
+foreach(precision IN ITEMS W8A8 W4A8)
+    set(fixture "SIANT_QWEN_${precision}_DIR")
+    set(${fixture} "" CACHE PATH "Optional complete Qwen ${precision} prefix snapshots")
+    if(${fixture})
+        string(TOLOWER "${precision}" slug)
+        add_test(NAME p6.qwen_${slug}_assets
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
+                    "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer"
+                    "${${fixture}}" "Decoder.position")
+        set_tests_properties(p6.qwen_${slug}_assets PROPERTIES
+            LABELS "p6;qwen-experiment;model-assets" TIMEOUT 3600 RUN_SERIAL TRUE)
+    endif()
+endforeach()
 set(SIANT_QWEN_DIR "" CACHE PATH "Optional directory of verified Qwen attention snapshots")
 if(SIANT_QWEN_DIR)
     add_test(NAME p6.qwen_assets

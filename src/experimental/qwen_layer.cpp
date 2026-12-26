@@ -18,10 +18,10 @@ LayerResult complete(Input x, const LayerWeights& w, Projections& mlp, Run atten
         kernel::rms(result.post_norm, w.post_gain, true);
 
         std::array<float, intermediate> gate;
-        kernel::project(w.gate, result.post_norm, gate, mlp);
-        kernel::project(w.up, result.post_norm, result.product, mlp);
+        result.scales[0] = kernel::project(w.gate, result.post_norm, gate, mlp);
+        result.scales[1] = kernel::project(w.up, result.post_norm, result.product, mlp);
         kernel::gate(result.product, gate, false);
-        kernel::project(w.down, result.product, result.output, mlp);
+        result.scales[2] = kernel::project(w.down, result.product, result.output, mlp);
         kernel::add(result.output, result.residual);
     });
     return result;
@@ -54,5 +54,16 @@ void logits(Output values, Input rows, Input normalized, Projections& traffic) {
         throw std::invalid_argument("normalized hidden width");
     kernel::checked(siant_qwen_project(kernel::out(values), kernel::in(rows), kernel::in(normalized)));
     traffic.record(values.size(), normalized.size());
+}
+
+void logits(Output values, Matrix rows, const Activation& x, Projections& traffic) {
+    if (rows.bits != 8 || x.codes.size() != hidden)
+        throw std::invalid_argument("expected I8 tied head and complete activation");
+    kernel::coded_tile(values, rows, x, traffic);
+}
+
+void embedding(Output value, Bytes row, float scale) {
+    if (value.size() != hidden) throw std::invalid_argument("embedding width");
+    kernel::checked(siant_qwen_embedding(kernel::out(value), kernel::bytes(row), scale));
 }
 } // namespace siant::qwen

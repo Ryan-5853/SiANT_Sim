@@ -89,20 +89,22 @@ struct Run {
     std::vector<std::unique_ptr<Source>> files;
     std::vector<std::unique_ptr<Stage>> layers;
     std::vector<LayerResult> candidates = std::vector<LayerResult>(layer_count);
-    Vec normalized, outputs;
+    Vec normalized, outputs, head_scales;
     Projections head;
     std::uint64_t embedding_bytes = 0, replay_bytes = 0;
     Index head_aborts = 0;
 
-    Run(Index count, Index tile, char** args) : n(count), columns(tile) {
+    Run(Index count, Index tile, Index bits, char** args) : n(count), columns(tile) {
         require(n && n <= max_positions && tile && tile <= linear_width, "invalid stream shape");
         for (Index l = 0; l <= layer_count; ++l) {
             files.emplace_back(std::make_unique<Source>(args[2*l], args[2*l+1]));
+            files.back()->image.bits = bits;
             if (l < layer_count)
                 layers.emplace_back(std::make_unique<Stage>(l % 4 != 3, columns, n));
         }
         normalized.reserve(n * hidden);
         outputs.reserve(n * vocabulary);
+        head_scales.reserve(n);
     }
 
     std::uint64_t external_bytes() const {
@@ -125,32 +127,16 @@ struct Run {
         return saved;
     }
 
-    Vec score(Vec& x, Image& image, Index base) {
-        image.cursor = 1;
-        const auto gain = image.take(hidden);
-        final_norm(x, gain);
-        Vec row(vocabulary);
-        constexpr Index rows = 16;
-        image.source->seekg(base);
-        for (Index start = 0; start < vocabulary; start += rows) {
-            auto tile = tensor(rows * hidden, *image.source);
-            image.bytes_read += rows * hidden * 4;
-            logits(Output(row).subspan(start, rows), tile, x, head);
-        }
-        return row;
-    }
-
     void attempt(Index p, Index token) {
         auto& image = files.back()->image;
-        const auto base = image.offsets.at(0);
-        require(token < vocabulary, "input ID outside the vocabulary");
-        const auto embedding = image.read(base + 4 * hidden * token, hidden);
-        embedding_bytes += hidden * 4;
+        const auto begin = image.bytes_read;
+        const auto embedding = image.gather(token);
+        embedding_bytes += image.bytes_read - begin;
         Input x = embedding;
         const auto id = ++ticket;
         Index started = 0;
         bool scoring = false;
-        Vec xnorm, row;
+        Vec xnorm, row, scale;
         try {
             for (Index l = 0; l < layer_count; ++l) {
                 auto& layer = *layers[l];
@@ -166,7 +152,7 @@ struct Run {
             }
             scoring = true;
             xnorm.assign(x.begin(), x.end());
-            row = score(xnorm, image, base);
+            row = tied(image, xnorm, head, scale);
             if (interruption.active(p, layer_count)) throw Injected("after tied logits");
             // Validate the entire cohort first. The subsequent publication
             // consists only of changing bank selectors and logical lengths.
@@ -187,6 +173,7 @@ struct Run {
         }
         normalized.insert(normalized.end(), xnorm.begin(), xnorm.end());
         outputs.insert(outputs.end(), row.begin(), row.end());
+        head_scales.insert(head_scales.end(), scale.begin(), scale.end());
     }
 
     void evaluate(const std::vector<Index>& tokens) {
@@ -254,6 +241,7 @@ struct Run {
         part.commits = n;
         part.aborted = head_aborts;
         part.attention = head;
+        if (!head_scales.empty()) part.factors["model.embed_tokens.weight"] = std::move(head_scales);
         const auto norm = image.take(n * hidden), expected = image.take(n * vocabulary);
         part.put("logits", outputs, expected, vocabulary);
         part.put("norm", normalized, norm, hidden);
@@ -268,9 +256,9 @@ struct Run {
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 6 + 2 * (layer_count + 1), "use siant-qwen-layer --help");
+        require(argc == 7 + 2 * (layer_count + 1), "use siant-qwen-layer --help");
         const auto ids = numbers(argv[1]);
-        Run run(static_cast<Index>(ids.size()), number(argv[2]), argv + 6);
+        Run run(static_cast<Index>(ids.size()), number(argv[2]), precision(argv[6]), argv + 7);
         if (std::string_view(argv[3]) != "-") {
             auto& target = run.interruption;
             target.position = number(argv[3]);

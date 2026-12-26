@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a Qwen3.5 F32 layer or a complete text prefix. No ISA or timing model."""
+"""Check a Qwen3.5 layer or text prefix in F32, W8A8 or W4A8. No ISA or timing model."""
 
 import argparse
 import hashlib
@@ -68,8 +68,9 @@ class Failure(Exception):
         self.code = code if code in (2, 3) else 5
 
 
-def info(experiment):
-    return dict(schema_version="0.1", experiment=experiment, model_id=MODEL, revision=REVISION,
+def info(experiment, precision):
+    return dict(schema_version="0.1", experiment=f"{experiment}-{precision}", precision=precision,
+                model_id=MODEL, revision=REVISION,
                 isa_version=None, sim_time_ns=None, measured_hardware=False,
                 dtype="f32", byte_order="little")
 
@@ -77,7 +78,7 @@ def info(experiment):
 def layer_info(spec, tile, chained, inject):
     kind = spec["layer_type"]
     index = spec["layer_index"]
-    meta = info("qwen-layer-f32")
+    meta = info("qwen-layer", spec.get("precision", "f32"))
     meta.update(layer_type=kind, layer_index=index, positions=spec["positions"],
                 tile_cols=tile if kind == "linear_attention" else None,
                 input_source="snapshot" if not chained else
@@ -107,7 +108,8 @@ def compute(layer, src, out, previous, columns, inject=None):
     index = spec["layer_index"]
     save(out / "manifest.json", dict(meta, build=BUILD, fixture=spec))
     argv = [ENGINE, kind, str(spec["positions"]), str(tile), position, site,
-            previous.absolute() if previous else "-", *(str(row[0]) for row in entries.values())]
+            previous.absolute() if previous else "-", meta["precision"],
+            *(str(row[0]) for row in entries.values())]
     proc = subprocess.run(argv, cwd=out, stdin=src, capture_output=True)
     if proc.returncode not in (0, 4):
         message = proc.stderr.decode(errors="replace").strip() or "layer engine failed"
@@ -122,6 +124,8 @@ def prefix(root):
     tokens = None
     for index, (spec, _, _) in enumerate(layers):
         require(spec["layer_index"] == index, f"unexpected index for layer {index}")
+        require(spec.get("precision", "f32") == layers[0][0].get("precision", "f32"),
+                f"mixed precision at layer {index}")
         ids = spec.get("oracle", {}).get("token_ids")
         require(type(ids) is list and len(ids) == spec["positions"] and
                 all(type(i) is int and 0 <= i < VOCAB for i in ids), f"invalid IDs at layer {index}")
@@ -131,7 +135,7 @@ def prefix(root):
 
 
 def summary(reports, tokens, columns):
-    result = info("qwen-text-prefix-f32")
+    result = info("qwen-text-prefix", reports[0]["precision"])
     result.update(positions=len(tokens), input_ids=tokens, tile_cols=columns,
                   atol=reports[0]["atol"], rtol=reports[0]["rtol"],
                   numeric_checked=True, numeric_valid=all(r["numeric_valid"] for r in reports),
@@ -140,6 +144,7 @@ def summary(reports, tokens, columns):
                   expected_top1=[s["expected_top1"] for s in reports[-1]["steps"]])
     result["status"] = "OK" if result["numeric_valid"] else "MISMATCH"
     keys = ("elements", "mismatches", "projection_macs", "projection_tiles",
+            "projection_weight_bytes", "projection_scale_bytes",
             "kv_read_bytes", "kv_write_bytes", "kv_clear_bytes", "state_read_bytes",
             "state_write_bytes", "history_read_bytes", "history_write_bytes", "tile_transfers")
     for key in keys:
@@ -172,12 +177,13 @@ def interrupted(value, layers, columns):
 
 def by_position(args, out, layers, tokens, tile):
     fault = interrupted(args.interrupt, layers, tile)
-    manifest = info("qwen-text-prefix-f32")
+    manifest = info("qwen-text-prefix", layers[0][0].get("precision", "f32"))
     manifest.update(input_ids=tokens, positions=len(tokens), tile_cols=tile, build=BUILD,
                     execution="position_major", interrupt=args.interrupt,
                     images=[s["image"] for s, _, _ in layers])
     save(out / "manifest.json", manifest)
-    argv = [ENGINE.with_name("siant-qwen-prefix-engine"), ",".join(map(str, tokens)), str(tile), *fault]
+    argv = [ENGINE.with_name("siant-qwen-prefix-engine"), ",".join(map(str, tokens)), str(tile),
+            *fault, manifest["precision"]]
     with ExitStack() as stack:
         descriptors = []
         for index, layer in enumerate(layers):
@@ -228,23 +234,24 @@ def stack(args, out):
     if args.execution == "position":
         return by_position(args, out, layers, tokens, tile)
     require(args.interrupt is None, "--interrupt needs --execution position")
-    manifest = info("qwen-text-prefix-f32")
+    manifest = info("qwen-text-prefix", layers[0][0].get("precision", "f32"))
     manifest.update(input_ids=tokens, positions=len(tokens), tile_cols=tile,
                     execution="layer_major", build=BUILD,
                     images=[s["image"] for s, _, _ in layers])
     save(out / "manifest.json", manifest)
     reports = []
     with image(layers[-1]) as head:
-        # A byte-for-byte gather from the actual tied embedding, never from
-        # the layer-0 input checkpoint. Only C/C++ kernels compute values.
-        base = layers[-1][1]["model.embed_tokens.weight"][0]
+        # Both loop orders gather from the same tied weight rows. Only
+        # the C/C++ kernels compute embedding and projection values.
+        offsets = layers[-1][1]
+        base = offsets["model.embed_tokens.weight"][0]
+        scale = offsets.get("model.embed_tokens.weight.scale", (0, 0))[0]
         previous = out / "embedding.bin"
-        with previous.open("xb") as embeddings:
-            for token in tokens:
-                head.seek(base + token * WIDTH * 4)
-                row = head.read(4 * WIDTH)
-                require(len(row) == 4 * WIDTH, "truncated embedding")
-                embeddings.write(row)
+        argv = [ENGINE, "gather", manifest["precision"], str(base), str(scale), *map(str, tokens)]
+        proc = subprocess.run(argv, cwd=out, stdin=head, capture_output=True)
+        if proc.returncode:
+            message = proc.stderr.decode(errors="replace").strip() or "embedding gather failed"
+            raise Failure(proc.returncode, message)
         for index, layer in enumerate(layers[:-1]):
             folder = out / f"layer-{index}"
             folder.mkdir()

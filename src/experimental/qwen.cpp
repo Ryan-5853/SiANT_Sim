@@ -29,6 +29,12 @@ bool overlaps(Input a, Input b) {
 }
 } // namespace
 
+Activation::Activation(Input x) {
+    const auto n = length(x.size());
+    codes.resize(n);
+    checked(siant_qwen_quantize(codes.data(), n, {&scale, 1}, in(x)));
+}
+
 void l2(Output x, bool query) {
     checked(siant_qwen_l2(out(x), query));
 }
@@ -136,10 +142,10 @@ Result LinearBlock::step(Input x, const LinearWeights& w, Fault fault, const Bef
         std::array<float, channels> mixed;
         std::array<float, projected> gate;
         std::array<float, linear_heads> a, b;
-        project(w.qkv, x, mixed, projections_);
-        project(w.z, x, gate, projections_);
-        project(w.a, x, a, projections_);
-        project(w.b, x, b, projections_);
+        result.scales[0] = project(w.qkv, x, mixed, projections_);
+        result.scales[1] = project(w.z, x, gate, projections_);
+        result.scales[2] = project(w.a, x, a, projections_);
+        result.scales[3] = project(w.b, x, b, projections_);
 
         // The committed bank is time-major. Gather a bounded channel
         // stripe so that history and weights each fit into a local tile.
@@ -181,7 +187,7 @@ Result LinearBlock::step(Input x, const LinearWeights& w, Fault fault, const Bef
             rms(y, w.gain, false);
             kernel::gate(y, Input(gate).subspan(at, linear_width), false);
         }
-        project(w.output, result.heads, result.output, projections_);
+        result.scales[4] = project(w.output, result.heads, result.output, projections_);
         if (finish) finish(result);
         if (fault.site == Fault::Site::commit) throw Injected("before position commit");
     } catch (...) {
@@ -209,16 +215,16 @@ Result FullBlock::step(Input x, const FullWeights& w, bool fail_before_commit,
     Candidate::Attempt attempt(candidate_, ticket);
     std::array<float, 2 * projected> q_gate;
     std::array<float, kv_width> key, value;
-    project(w.q_gate, x, q_gate, projections_);
-    project(w.key, x, key, projections_);
-    project(w.value, x, value, projections_);
+    Result result;
+    result.scales[0] = project(w.q_gate, x, q_gate, projections_);
+    result.scales[1] = project(w.key, x, key, projections_);
+    result.scales[2] = project(w.value, x, value, projections_);
     for (Index h = 0; h < kv_heads; ++h) {
         auto k = Output(key).subspan(h * full_width, full_width);
         rms(k, w.k_gain, true);
         rotate(k, past_);
     }
 
-    Result result;
     std::array<float, max_positions> scores;
     for (Index h = 0; h < full_heads; ++h) {
         // Each query head is followed by its own 256 gate components.
@@ -252,7 +258,7 @@ Result FullBlock::step(Input x, const FullWeights& w, bool fail_before_commit,
         }
         kernel::gate(output, gate, true);
     }
-    project(w.output, result.heads, result.output, projections_);
+    result.scales[3] = project(w.output, result.heads, result.output, projections_);
     if (finish) finish(result);
     if (fail_before_commit) throw Injected("before full attention commit");
     std::copy(key.begin(), key.end(), keys_.begin() + past_ * kv_width);

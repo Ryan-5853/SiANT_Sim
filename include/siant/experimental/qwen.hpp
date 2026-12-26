@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
-// Isolated F32 attention-block experiments. No ISA opcodes, MCU commands
+// Isolated attention-block experiments. No ISA opcodes, MCU commands
 // or modeled execution times are associated with this API.
 namespace siant::qwen {
 using Index = std::uint32_t;
@@ -20,28 +20,60 @@ constexpr Index kv_width = kv_heads * full_width;
 constexpr Index max_positions = 512; // bounded experiment, text only
 constexpr float epsilon = 1e-6f;
 
+using Bytes = std::span<const std::uint8_t>;
+// Matrix views borrow storage throughout one call. A coded matrix has
+// one positive F32 scale per output row and no dequantized duplicate.
+struct Matrix {
+    Input floats;
+    Bytes codes;
+    Input scales;
+    const Index bits = 32;
+    Matrix(Input data) : floats(data) {}
+    Matrix(const std::vector<float>& data) : Matrix(Input(data)) {}
+    Matrix(Index width, Bytes data, Input factors) : codes(data), scales(factors), bits(width) {
+        if (bits != 4 && bits != 8) throw std::invalid_argument("quantized weight width");
+    }
+    std::size_t size() const { return bits == 32 ? floats.size() : codes.size() * (8 / bits); }
+};
+struct Activation {
+    std::vector<std::uint8_t> codes;
+    float scale = 0;
+    explicit Activation(Input x);
+};
+
 struct LinearWeights {
-    Input qkv, z, a, b, conv, dt_bias, a_log, gain, output;
+    Matrix qkv, z, a, b;
+    Input conv, dt_bias, a_log, gain;
+    Matrix output;
 };
 struct FullWeights {
-    Input q_gate, key, value, q_gain, k_gain, output;
+    Matrix q_gate, key, value;
+    Input q_gain, k_gain;
+    Matrix output;
 };
 struct Result {
     std::array<float, projected> heads{}; // after the output gate
     std::array<float, hidden> output{};   // before the block residual
+    std::array<float, 5> scales{};         // quantized projections in evaluation order
 };
 
 // Projection counters include actual rounded-down tail tiles. These
 // exclude state transfers, KV reads, and any reference-only data.
 struct Projections {
     std::uint64_t tiles = 0, macs = 0, maximum_bytes = 0, operand_peak_bytes = 0;
-    void record(std::size_t rows, std::size_t columns) {
+    std::uint64_t weight_bytes = 0, scale_bytes = 0;
+    void record(std::size_t rows, std::size_t columns, Index bits = 32) {
         const auto elements = rows * columns;
-        const auto bytes = 4 * (elements + rows + columns);
+        const auto weights = elements * bits / 8;
+        const auto factors = bits == 32 ? 0 : rows * 4;
+        const auto activation = bits == 32 ? columns * 4 : columns + 4;
+        const auto bytes = weights + factors + activation + rows * 4;
         if (bytes > operand_peak_bytes) operand_peak_bytes = bytes;
         ++tiles;
         macs += elements;
-        if (4 * elements > maximum_bytes) maximum_bytes = 4 * elements;
+        weight_bytes += weights;
+        scale_bytes += factors;
+        if (weights > maximum_bytes) maximum_bytes = weights;
     }
 };
 using BeforeCommit = std::function<void(const Result&)>;

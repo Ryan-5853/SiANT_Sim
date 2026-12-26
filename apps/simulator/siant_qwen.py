@@ -43,7 +43,10 @@ def validated_table(path, tensor_shapes=shapes, *, decoder=False):
         spec = read_json(source.read(1024 * 1024 + 1))
     keys = {"schema_version", "model_id", "revision", "layer_index", "layer_type",
             "positions", "byte_order", "image", "tensors"}
-    require(keys <= spec.keys() <= keys | {"oracle"}, "unexpected or missing manifest fields")
+    optional = {"oracle", "precision"} if decoder else {"oracle"}
+    require(keys <= spec.keys() <= keys | optional, "unexpected or missing manifest fields")
+    precision = spec.get("precision", "f32")
+    require(precision in ("f32", "w8a8", "w4a8"), "unknown precision")
     require(spec["schema_version"] == "0.1" and spec["byte_order"] == "little",
             "expected little-endian schema 0.1")
     require(spec["model_id"] == MODEL and spec["revision"] == REVISION, "model revision mismatch")
@@ -54,21 +57,31 @@ def validated_table(path, tensor_shapes=shapes, *, decoder=False):
     require(spec["layer_type"] == kind, "layer type differs from the locked model")
     require(type(spec.get("oracle", {})) is dict, "oracle metadata must be an object")
     canonical(spec)  # reject nonfinite metadata too
-    expected = dict(tensor_shapes(kind, n))
+    expected = {}
+    for name, shape in tensor_shapes(kind, n):
+        if precision != "f32" and len(shape) == 2 and name.endswith(".weight"):
+            bits = 8 if precision == "w8a8" or kind == "lm_head" else 4
+            expected[name] = shape, f"i{bits}"
+            expected[name + ".scale"] = [shape[0]], "f32"
+        else:
+            expected[name] = shape, "f32"
     require(type(spec["tensors"]) is list, "missing tensor table")
     table = {}
     for row in spec["tensors"]:
         require(type(row) is dict and type(row.get("name")) is str, "invalid tensor descriptor")
         name = row["name"]
         require(name in expected and name not in table, f"unexpected or duplicate tensor {name}")
-        shape = expected[name]
+        shape, dtype = expected[name]
         offset = row.get("offset")
         require(type(offset) is int and 0 <= offset < 2**32, f"bad offset for {name}")
-        size = math.prod(shape) * 4
-        wanted = dict(name=name, shape=shape, offset=offset, dtype="f32", bytes=size)
+        size = math.prod(shape) * int(dtype[1:]) // 8
+        wanted = dict(name=name, shape=shape, offset=offset, dtype=dtype, bytes=size)
         require(canonical(row) == canonical(wanted), f"wrong shape, type or size for {name}")
         table[name] = (offset, size)
     require(table.keys() == expected.keys(), "incomplete tensor table")
+    for name, (_, dtype) in expected.items():
+        if dtype != "f32":
+            require(table[name + ".scale"][0] == sum(table[name]), f"misplaced scale for {name}")
     cursor = 0
     for offset, length in sorted(table.values()):
         require(cursor == offset, "noncontiguous tensor offsets")

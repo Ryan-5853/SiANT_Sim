@@ -5,12 +5,14 @@ namespace siant::qwen {
 constexpr Index intermediate = 3584, vocabulary = 248320;
 
 struct LayerWeights {
-    Input input_gain, post_gain, gate, up, down;
+    Input input_gain, post_gain;
+    Matrix gate, up, down;
 };
 struct LayerResult {
     std::array<float, hidden> hidden_states{}, residual{}, post_norm{}, output{};
     std::array<float, intermediate> product{};
     Result attention;
+    std::array<float, 3> scales{};
 };
 
 // Attention publishes its candidate state only after the finishing function
@@ -23,4 +25,7 @@ LayerResult layer_step(FullBlock& block, Input residual, const FullWeights& atte
 void final_norm(Output hidden_state, Input gain);
 // One output tile of the tied embedding, at most 16 contiguous rows.
 void logits(Output values, Input rows, Input normalized, Projections& traffic);
+// I8 tied rows. The same complete activation covers every tile.
+void logits(Output values, Matrix rows, const Activation& x, Projections& traffic);
+void embedding(Output value, Bytes row, float scale);
 } // namespace siant::qwen

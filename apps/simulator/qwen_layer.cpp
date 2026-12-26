@@ -6,12 +6,33 @@ int main(int argc, char** argv) {
         _setmode(_fileno(stdin), _O_BINARY);
 #endif
         std::ios::sync_with_stdio(false);
-        require(argc >= 8, "use siant-qwen-layer --help");
+        require(argc >= 6, "use siant-qwen-layer --help");
         const std::string_view kind = argv[1];
+        Image image;
+        if (kind == "gather") {
+            image.bits = precision(argv[2]);
+            image.offsets = {number(argv[3]), number(argv[4])};
+            require(argc - 5 <= static_cast<int>(max_positions), "too many input tokens");
+            std::ofstream dst;
+            dst.exceptions(std::ios::badbit | std::ios::failbit);
+            dst.open("embedding.bin", std::ios::binary);
+            for (int i = 5; i < argc; ++i) {
+                const auto x = image.gather(number(argv[i]));
+                for (float value : x) {
+                    auto bytes = std::bit_cast<std::array<char, 4>>(value);
+                    if constexpr (std::endian::native != std::endian::little)
+                        std::reverse(bytes.begin(), bytes.end());
+                    dst.write(bytes.data(), 4);
+                }
+            }
+            dst.close();
+            return 0;
+        }
+        require(argc >= 9, "use siant-qwen-layer --help");
         const Index n = number(argv[2]), tile = number(argv[3]);
         require(n && n <= max_positions && tile && tile <= linear_width, "invalid shape");
-        Image image;
-        for (int i = 7; i < argc; ++i) image.offsets.push_back(number(argv[i]));
+        image.bits = precision(argv[7]);
+        for (int i = 8; i < argc; ++i) image.offsets.push_back(number(argv[i]));
         Archive report(n);
         Decoder run{image, report, n, tile, {}, {}, {}};
         if (std::string_view(argv[4]) != "-") {
