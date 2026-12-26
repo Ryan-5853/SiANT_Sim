@@ -408,3 +408,24 @@ cmp "$work/rebuilt/siant-selftest.hex" "$work/package/artifacts/siant-selftest.h
 `boot_selftest.status=linked_only` 只表示自检代码已链接。运行结果预期由 `siant_diagnostic.self_test` 的低两位给出，位 0 对应初始化数据和 CRC，位 1 对应完整 RAM 回环。失败时进入故障处理并将 `0x20000 | error` 写入 fault，具体错误见 `firmware/selftest/ram_loop.h`。诊断结构偏移 96 起有八个小端 u32，依次为错误号、接收和发送字节、段数、提交数、重放数和两个结果位模式。正常预期为 `0, 36, 8, 8, 3, 1, 0x41100000, 0x41200000`。宿主测试遍历了 32 个节点号和容量、重叠反例。QEMU 在 MPS2 上执行了同一自检核心，读回 9 和 10，并通过后续全部 Tiny 重放。固件模拟部署入口只接受默认命令镜像，拒绝自检包混用。
 
 Linux Arm GCC 10.3.1 实测独立复建后的自检 BIN 与 HEX 各自逐字节一致。Intel HEX 导出显式填充向量表与后续 8 B 对齐代码之间的零字节，保留与 ELF 加载段的严格一致性检查。此版 `node0` 自检 BIN 为 18216 B，SHA-256 为 `bcaeb7878923a1deb8da5ee6aed8f799431bd67dbd1a135cd5c29a74a7ff6568`。默认命令 BIN 为 4736 B，SHA-256 为 `0fbdcfc52edb42b8ab2543dedbd1ed0630d64c2956c5da6371049e693e6c60ab`，构建标识为 `1f64c25a2efd9812c6a267ff68053bbc124e8066c945a45623004e2f2b6e2d51`。另验证 96 B AXI、32 B DTCM 的最小自检池、分区 11 及 -O2。
+
+### 用真实 H723 BIN 做 CPU 级离线回归
+
+`firmware.boot_model` 是可选验收，使用 [Unicorn 2.1.4](https://github.com/unicorn-engine/unicorn/releases/tag/2.1.4) 的 Cortex-M7 CPU 模型和合成 MMIO。预先取得 [PyPI 官方 Linux x86-64 wheel](https://pypi.org/project/unicorn/2.1.4/#files)，本测试不联网或向系统安装包。导入前按包名、16436886 B 文件长度和 SHA-256 `9d6e6dea140560de4ebd8446661f7ef84a357d428c14a3ef09dacd306ec8c239` 核对。仅在全新临时目录展开测试需要的 Python 和共享库文件。运行进程通过 bubblewrap 断网，仅只读映射运行库、模型和生成的夹具。
+
+```sh
+set -eu
+wheel="$PWD/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+cmake -S tests/firmware -B build/fw-boot -DSIANT_FW_UNICORN_WHEEL="$wheel"
+ctest --test-dir build/fw-boot -L fw-boot -V
+```
+
+脚本在新目录重建并核对两份 node0 镜像和一份重配置镜像，仅读取生成器自己的 BIN、符号和资源表。模型将 BIN 加载到 0x08000000，从最初两个向量设置栈和程序计数器。RAM 初值填充 0xA5，用来检查清零、启动拷贝和自检清理。固件实际执行启动指令、诊断、串口处理、DMA 配置和帧解析。模拟器提供就绪状态、时钟切换反馈、串口寄存器及 DMA 环形缓冲输入，并按场景显式调用真实向量指向的处理函数。验证了超时后恢复、CRC 丢弃、序号与重放、COPY 回读、拒绝计算请求、HALT、换代和两项发送完成条件。中断入口按子程序方式执行，合成时序不复现 NVIC 堆栈、抢占、实际 DMA 并发、电气或实物带宽。
+
+| 合成配置 | 有效往返 | 接收环回绕 | 诊断 self_test |
+| --- | ---: | ---: | ---: |
+| 默认 node0，命令版 | 87 | 2 | 1 |
+| 默认 node0，开机自检版 | 87 | 2 | 3 |
+| 节点 31，分区 11，PCLK1，PB10/PC11，RX Stream7、TX Stream5，544 B 环，-O2 自检版 | 29 | 2 | 3 |
+
+故障场景覆盖供电未就绪时禁止写入 RAM、分区或 Boost 位与配置不符、缓存或 MPU 初态不符、DMA 通道繁忙、自检输入损坏、接收环溢出、UART 过载、收发 DMA 错误及毫秒回绕后的发送超时。自检输入损坏在计算入口注入，要求错误号 8、fault 为 0x20008，已用缓存行清零且 UART 仍关闭。该模型不提供真实板卡启动、时序或部署证据。
