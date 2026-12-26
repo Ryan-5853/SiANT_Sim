@@ -29,12 +29,18 @@
         "SIANT_TEST_FIRMWARE": "ON",
         "SIANT_TEST_WEBUI": "ON"
       }
+    },
+    {
+      "name": "cross",
+      "inherits": "offline",
+      "cacheVariables": { "SIANT_FW_BUILD_TESTS": "ON" }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug", "jobs": 4 },
     { "name": "release", "configurePreset": "release", "jobs": 4 },
-    { "name": "offline", "configurePreset": "offline", "jobs": 4 }
+    { "name": "offline", "configurePreset": "offline", "jobs": 4 },
+    { "name": "cross", "configurePreset": "cross", "jobs": 4 }
   ],
   "testPresets": [
     {
@@ -45,6 +51,7 @@
     },
     { "name": "debug", "inherits": "common", "configurePreset": "debug" },
     { "name": "release", "inherits": "common", "configurePreset": "release" },
-    { "name": "offline", "inherits": "common", "configurePreset": "offline" }
+    { "name": "offline", "inherits": "common", "configurePreset": "offline" },
+    { "name": "cross", "inherits": "common", "configurePreset": "cross" }
   ]
 }

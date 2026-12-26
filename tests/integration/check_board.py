@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-from check_endpoints import AXI_BYTES, DTCM_BYTES, FILL, FILLED
+from check_endpoints import AXI_BYTES, DTCM_BYTES, Case, FILL, FILLED, check_driver
 from check_lab import ROOT, expected_time, load, run
 
 
@@ -15,7 +15,7 @@ def require(value, expected, field):
         raise AssertionError(f"{field}: expected {expected!r}, got {value!r}")
 
 
-def verify(simulator, work):
+def verify(simulator, drivers, work):
     target = ROOT / "configs/targets/node0.json"
     board = work / "board"
     subprocess.run([ROOT / "tools/firmware/siant-fw", "check", "--target", target,
@@ -58,12 +58,27 @@ def verify(simulator, work):
     require(result["response_hex"], FILLED.hex(), "FILL reply")
     require(result["output_hex"], "a5" * 32, "AXI bytes")
     require(result["sim_time_ns"], expected_time(combined), "synthetic time")
+    # Generation is offline even when there is no cross-compiler installed.
+    # Run the emitted test vectors against *both* implementations, in order.
+    generated = work / "generated"
+    subprocess.run([ROOT / "tools/firmware/siant-fw", "generate", "--target", target,
+                    "--output", generated], cwd=work, timeout=30, check=True,
+                   stdout=subprocess.DEVNULL)
+    samples = load(generated / "project/vectors.json")["samples"]
+    require([s["op"] for s in samples], ["RESET", "FILL", "COPY"], "generated steps")
+    require(samples[1]["request"], FILL.hex(), "generated request")
+    require(samples[1]["response"], FILLED.hex(), "generated response")
+    cases = [Case(s["op"], bytes.fromhex(s["request"]), bytes.fromhex(s["response"]))
+             for s in samples]
+    for driver in drivers:
+        check_driver(driver, cases)
     print(f"{exported['id']} / {caps['profile']}: FW1 export + lab-1 costs + P1 verified")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("simulator", type=Path)
+    parser.add_argument("drivers", type=Path, nargs="+")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="siant board ") as tmp:
-        verify(args.simulator.resolve(), Path(tmp))
+        verify(args.simulator.resolve(), args.drivers, Path(tmp))

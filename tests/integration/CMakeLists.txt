@@ -10,7 +10,7 @@ set_tests_properties(integration.lab PROPERTIES LABELS "p1;integration" TIMEOUT 
 if(SIANT_TEST_FIRMWARE)
     list(APPEND endpoint_drivers "$<TARGET_FILE:siant-fw-endpoint>")
     add_test(NAME integration.board
-        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_board.py" "${simulator}")
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_board.py" "${simulator}" ${endpoint_drivers})
     set_tests_properties(integration.board PROPERTIES LABELS "fw-config;integration" TIMEOUT 90)
 endif()
 
