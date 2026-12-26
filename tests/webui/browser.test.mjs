@@ -2,9 +2,8 @@ import { test as nodeTest } from 'node:test';
 
 const test = (name, run) => nodeTest(name, { timeout: 30000 }, run);
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { mkdir, readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { readFile } from 'node:fs/promises';
+import { open, capture } from './browser-harness.mjs';
 import { createManager } from '../../apps/manager/server.mjs';
 import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
@@ -16,39 +15,19 @@ import { costFixture } from './cost-fixture.mjs';
 import { calibrationFixture } from './calibration-fixture.mjs';
 import { cubeBundle } from './cubemx-fixture.mjs';
 
-const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
-const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
-await mkdir(evidence, { recursive: true });
+import { fixtureRunner } from './rebuild-fixture.mjs';
+import { checkRebuildPage } from './rebuild-flow.mjs';
 
-async function open(t, width = 1440, height = 960, simulation, route = '', options = {}) {
-  const service = createManager({ tickMs: 500, stageMs: 180, simulation, ...options });
-  const base = await service.start(0);
-  let browser;
-  t.after(async () => {
-    try { await browser?.close(); }
-    finally { await service.stop(); }
-  }, { timeout: 8000 });
-  browser = await chromium.launch({ timeout: 12000 });
-  const context = await browser.newContext({ viewport: { width, height }, locale: 'zh-CN' });
-  const page = await context.newPage();
-  page.setDefaultTimeout(5000);
-  const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
-  page.on('console', msg => {
-    if (msg.type() === 'error' && !msg.text().includes('WebSocket connection') &&
-        !msg.text().includes('422 (Unprocessable Entity)')) errors.push(msg.text());
+test('CubeMX UI requires an exact native candidate and keeps running after a dialog closes', async t => {
+  const fake = fixtureRunner(t);
+  const { page, service } = await open(t, 1440, 970, undefined, '', {
+    cubeReport: cubeBundle(t, true).directory, cubeRunner: fake.run, tickMs: 0,
   });
-  await page.goto(base + route);
-  await page.locator('#connection.connected').waitFor();
-  t.after(() => assert.deepEqual(errors, []));
-  return { service, base, browser, page };
-}
-
-async function capture(page, name) {
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  await page.screenshot({ path: evidence + name + '.png', fullPage: ['desktop', 'mobile'].includes(name) });
-  if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
-}
+  await checkRebuildPage(page, fake);
+  assert.equal(fake.calls.length, 1);
+  assert.equal(service.router.adapter.history.length, 0);
+  assert.equal(service.cluster.jobs.length, 0);
+});
 
 test('calibration compares train and holdout in separate units and cannot select a device', async t => {
   const path = process.env.SIANT_WEBUI_CALIBRATION || calibrationFixture(t).directory;

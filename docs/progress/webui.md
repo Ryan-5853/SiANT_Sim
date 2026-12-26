@@ -347,18 +347,23 @@ Linux 正式合成样例共 9 组、47 条训练及 27 条留出记录。复核�
 node apps/manager/server.mjs --cubemx-report "$BUNDLE" --cubemx-root "$ST_ROOT"
 ```
 
+在“外设预览”中打开“Linux CubeMX 证据”。选择 RX0 或 RX2，若当前设置不同，先点“检查原生样例”核对七项参数，再回到证据页。选中确认框并点击“重建并对比”。可关闭面板后回来查看，重开时会重新检查最近的原生配置。生成过程、此次结果、原有归档和实板核验分别显示。更换服务或确认响应丢失后先重读状态。
+
 - `GET /api/v1/firmware/cubemx-rebuild` 返回启用状态、可重建的 DMA1 RX 流、确认票据及当前或最近的任务。`POST` 仅接受 `mode=mock`、`inventory_revision`、`service_id`、`ticket`、`rx_stream`、`expected_input_sha256`、`confirmed=true`。仅允许 RX0 或 RX2、TX1、PD9 与 PD8、PLL2_Q、3 Mbaud、20 ms 的登记配置。服务重算原生预览摘要后才接受任务。最近一次相同确认可重试，不会重复生成。
 - 服务器固定调用 `tools/boards/cubemx_lab.py generate` 和 `tools/boards/cubemx_command.py`。任务只使用登记模板，不接受任意路径、命令或上传文件。CubeMX 仍在原工具的 bwrap 隔离环境中运行。同一工作树仅允许一个任务。生成与链接阶段各限 450 秒，退出管理服务时终止当前阶段。关闭网页不会终止服务端重建。
 - 服务器的 `build/webui-cube-<job_id>/` 私有目录保留 `generated/` 原始工程、`command/` 命令工程、报告和阶段日志。重启服务后可通过 `--cubemx-report` 单独查看完成的 `command/`。HTTP 不提供日志、源码或二进制文件。默认保留既有输出，不自动覆盖。
 - 服务复算新工程的输入模板、引脚表、命令身份、测试向量及 BIN、HEX、ELF 摘要。用七项设置、时钟、引脚、厂商源码、身份、向量、构建标识与 BIN、HEX 和已归档基线比较。另列可能受路径影响的源码树、资源报告和 ELF 摘要。重建不运行模拟启动器，不参与设备或更新队列。
 
-常规测试只用替身文件验证绑定和拒绝路径。以下两项显式集成检查才会调用真实 Linux 离线工具，分别检查 RX2 工程重建和服务退出时的进程清理。设置 `SIANT_WEBUI_M7` 为含两组 M7 记录的正式命令归档目录。请逐项运行以免互斥。
+常规测试只用替身文件验证绑定和拒绝路径。以下三项显式集成检查才会调用真实 Linux 离线工具，分别检查 RX2 工程重建、服务退出时的进程清理和完整网页流程。设置 `SIANT_WEBUI_M7` 为含两组 M7 记录的正式命令归档目录。请逐项运行以免互斥。
 
 ```sh
 export SIANT_WEBUI_REBUILD="$ST_ROOT" SIANT_WEBUI_M7="$BUNDLE"
 node --test tests/webui/rebuild-linux.mjs
 node --test tests/webui/rebuild-interrupt.mjs
+node --test tests/webui/rebuild-browser.mjs
 ```
+
+Linux 实测两种 RX 的 BIN、HEX 与正式命令基线一致。终止管理服务时已检查 Python、bwrap、Xvfb 和 Java 后代进程均结束，内核锁已释放。浏览器截图在 `tests/webui/test-results/cubemx-build-{confirm,running,matched,digests,matched-mobile,digests-mobile}.png`。
 
 ## 待验证
 

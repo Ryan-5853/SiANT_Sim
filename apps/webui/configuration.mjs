@@ -1,4 +1,5 @@
 import { cubeEvidence } from './cubemx.mjs';
+import { RebuildPanel } from './cubemx-builds.mjs';
 
 const $ = selector => document.querySelector(selector);
 const labels = {
@@ -32,7 +33,9 @@ export class Configuration {
     $('#open-configuration').disabled = true;
     $('#open-configuration').onclick = () => {
       $('#configuration').showModal();
-      this.mode(false);
+      // Recheck the last native selection, so a background RX2 build still
+      // has the matching preview on reopen. Imported text is never reused.
+      this.mode(false, this.report && !this.report.ioc ? this.report.settings : {});
     };
     $('#close-configuration').onclick = () => $('#configuration').close();
     $('#configuration').onclose = () => {
@@ -58,7 +61,10 @@ export class Configuration {
   }
 
   async showEvidence(active) {
+    this.build?.close();
+    this.build = null;
     this.reviewing = active;
+    $('.cube-head h3').textContent = '已归档的离线检查';
     $('#cube-view').hidden = !active;
     $('#configuration .toolbar .sim').textContent = active ? '只读归档 · 离线' : '合成样例 · 离线';
     $('#config-editor').hidden = active;
@@ -72,17 +78,28 @@ export class Configuration {
     if (!active) return outlet.replaceChildren();
     outlet.replaceChildren(el('p', '正在读取本机归档…'));
     try {
-      const data = await this.api('/firmware/cubemx-report');
+      const [data, initial] = await Promise.all([
+        this.api('/firmware/cubemx-report'), this.api('/firmware/cubemx-rebuild'),
+      ]);
       if (version !== this.readVersion) return;
       if (data.service_id !== this.service || data.mode !== 'mock' || !this.online) throw new Error();
-      outlet.replaceChildren(cubeEvidence(data, this.report));
+      if (initial.enabled) {
+        if (initial.service_id !== this.service || initial.mode !== 'mock') throw new Error();
+        this.build = new RebuildPanel({
+          api: this.api, initial, revision: this.revision, serviceId: this.service, preview: this.report,
+          load: settings => this.mode(false, settings),
+        });
+        $('#configuration .toolbar .sim').textContent = '锁定样例 · 离线';
+        $('.cube-head h3').textContent = '归档与工程重建';
+      }
+      outlet.replaceChildren(cubeEvidence(data, this.report, this.build));
     } catch {
       if (version === this.readVersion) outlet.replaceChildren(el('p', '证据不可用或管理服务已切换，请重新读取。'));
     }
   }
 
   mode(importing, settings = {}, expected = null) {
-    const preserve = this.reviewing && importing === this.importing && !expected;
+    const preserve = this.reviewing && importing === this.importing && !expected && !Object.keys(settings).length;
     this.showEvidence(false);
     if (preserve) return;
     this.importing = importing;
@@ -108,6 +125,7 @@ export class Configuration {
     this.online = online;
     if (restarted) this.invalidate('服务已切换，请重新检查');
     if (this.reviewing && (!online || restarted)) {
+      this.build?.close();
       this.readVersion++;
       $('#cube-content').replaceChildren(el('p', '管理服务失联或已切换。恢复后请重读报告。'));
     }

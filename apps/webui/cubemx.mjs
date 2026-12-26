@@ -65,14 +65,14 @@ function bus(data) {
   return section('OCTOSPIM 复用候选 · ' + options.length + ' 项，数据口未定', note, grid);
 }
 
-function reportChoices(reports, candidate) {
+function reportChoices(reports, candidate, rebuild) {
   const panel = el('div');
   const row = el('div', null, 'cube-choices');
   const content = el('div');
   const buttons = reports.map(report => el('button', 'DMA1 · RX ' + report.settings.rx_stream));
   function choose(i) {
     buttons.forEach((button, n) => button.setAttribute('aria-pressed', String(i === n)));
-    content.replaceChildren(cubeEvidence(reports[i], candidate));
+    content.replaceChildren(cubeEvidence(reports[i], candidate, rebuild));
   }
   buttons.forEach((button, i) => { button.onclick = () => choose(i); });
   row.append(...buttons);
@@ -98,8 +98,8 @@ function bootSection(boot) {
   ]), el('p', '本结果来自 synthetic_mmio 的模拟外设。未连接物理串口，不代表真实芯片时钟或启动表现。'));
 }
 
-export function cubeEvidence(data, candidate) {
-  if (data.reports) return reportChoices(data.reports, candidate);
+export function cubeEvidence(data, candidate, rebuild) {
+  if (data.reports) return reportChoices(data.reports, candidate, rebuild);
   const card = el('div', null, 'cube-report');
   if (!data.available) {
     card.append(el('strong', '未载入 Linux CubeMX 证据'),
@@ -114,7 +114,9 @@ export function cubeEvidence(data, candidate) {
     badge('ELF 链接', linked ? '已链接' : command ? '未绑定' : '无报告', linked),
     badge('模拟启动', data.boot ? data.boot.cpu_model_verified ? 'M7 自检通过' : '内核未核验' : '无报告',
       !!data.boot?.cpu_model_verified), badge('实板验证', '未验证'));
-  card.append(identity(data, candidate), status);
+  card.append(identity(data, candidate));
+  if (rebuild) card.append(rebuild.select(data), el('strong', '原有归档 · RX' + s.rx_stream));
+  card.append(status);
   if (command && !linked) card.append(el('p', '编译报告缺少与资源文件的摘要绑定，未采用其链接结果。', 'cube-caution'));
   if (!data.source_complete) {
     card.append(el('p', 'SysTick 时基源码缺项。不能确认命令运行时可启动。', 'cube-caution'));

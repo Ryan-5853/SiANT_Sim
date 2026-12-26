@@ -20,6 +20,7 @@ const routes = new Map([
   ['/jobs.mjs', 'jobs.mjs'], ['/jobs.css', 'jobs.css'],
   ['/configuration.mjs', 'configuration.mjs'], ['/configuration.css', 'configuration.css'],
   ['/cubemx.mjs', 'cubemx.mjs'], ['/cubemx.css', 'cubemx.css'],
+  ['/cubemx-builds.mjs', 'cubemx-builds.mjs'],
   ['/simulation.mjs', 'simulation.mjs'], ['/simulation.css', 'simulation.css'],
   ['/calibration.mjs', 'calibration.mjs'], ['/calibration.css', 'calibration.css'],
   ['/comparison.mjs', 'comparison.mjs'], ['/comparison.css', 'comparison.css'],
