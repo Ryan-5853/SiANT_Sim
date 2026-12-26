@@ -86,6 +86,7 @@ export class Queue {
       const current = job.items.find(item => phases.includes(item.phase));
       if (current) {
         this.#step(current, current.phase, 'RESTART_UNKNOWN');
+        if (current.phase === 'writing') this.#unknownWrite(current);
         current.phase = 'review';
         current.error = 'RESTART_UNKNOWN';
         this.#stop(job, 'needs_review');
@@ -94,10 +95,11 @@ export class Queue {
     }
     for (const item of job.items) {
       if (item.phase === 'review') {
-        this.router.isolate(item.target_id, '上次操作结果未知，需先复查模拟目标');
-        this.cluster.maintenance(item.target_id, true);
+        this.router.isolate(item.target_id, '上次操作结果未知，需先复查模拟目标', item.actual_uid);
       }
       if (!this.cluster.targets.has(item.target_id)) continue;
+      if (item.phase === 'review' || item.failed_maintenance) this.cluster.maintenance(item.target_id, true);
+      if (item.phase === 'passed') this.cluster.maintenance(item.target_id, false);
       this.cluster.get(item.target_id).planned_build = item.artifact.build_id;
       for (const [key, field] of Object.entries(item.diagnostics ?? {})) {
         this.cluster.observe(item.target_id, 'diagnostic', { [key]: field.value }, field.at_ms, false);
@@ -148,7 +150,7 @@ export class Queue {
     if (data.profile !== 'command') throw invalid('仅有命令节点能力，缺少数据与推理功能集');
     const targets = this.#targets(data);
     const scenario = data.scenario ?? 'normal';
-    if (!['normal', 'wrong_uid', 'self_test_failure'].includes(scenario) ||
+    if (!['normal', 'wrong_uid', 'self_test_failure', 'write_timeout'].includes(scenario) ||
         (scenario !== 'normal' && targets.length < 2)) throw invalid('故障演示需要至少两颗 MCU');
     if (this.router.status().fault) throw conflict('QUARANTINED', '共享组已隔离，需先复查原任务');
     const catalog = this.catalog();
@@ -271,10 +273,16 @@ export class Queue {
     this.cluster.observe(item.target_id, 'diagnostic', values, at_ms);
   }
 
-  #unlock(item) {
+  #unknownWrite(item) {
+    item.write_unknown = true;
+    this.#diagnose(item, { last_written: null, running_build: null, self_check: null });
+  }
+
+  #unlock(item, isolateTarget = false) {
     if (this.#held) this.router.finish(this.#held);
     this.#held = null;
-    this.cluster.maintenance(item.target_id, false);
+    item.failed_maintenance = isolateTarget;
+    if (this.cluster.targets.has(item.target_id)) this.cluster.maintenance(item.target_id, isolateTarget);
   }
 
   #fail(job, item, code, review) {
@@ -283,7 +291,7 @@ export class Queue {
     if (review) {
       this.router.isolate(item.target_id, '身份或执行结果异常，需复查模拟目标', item.actual_uid);
       this.#held = null;
-    } else this.#unlock(item);
+    } else this.#unlock(item, !!item.writes);
     this.#stop(job, review ? 'needs_review' : 'failed');
   }
 
@@ -320,12 +328,14 @@ export class Queue {
       return true;
     }
     const fault = second && job.scenario === 'self_test_failure' && item.phase === 'self_test'
-      ? 'SELF_TEST_FAILED' : null;
+      ? 'SELF_TEST_FAILED' : second && job.scenario === 'write_timeout' && item.phase === 'writing'
+        ? 'WRITE_TIMEOUT' : null;
     const previous = item.phase === 'identity' ? item.preflight : item.steps.at(-1).evidence;
     const result = this.firmware.stage(item.phase, item, previous, fault);
     this.#step(item, item.phase, result.code, result.evidence);
     if (!result.ok) {
       if (item.phase === 'self_test') this.#diagnose(item, { self_check: '模拟自检失败' });
+      if (item.phase === 'writing') this.#unknownWrite(item);
       this.#fail(job, item, result.code, item.phase !== 'self_test');
       return true;
     }
@@ -353,6 +363,7 @@ export class Queue {
     } catch (error) {
       const code = error.code ?? 'EXECUTOR_ERROR';
       this.#step(item, item.phase, code);
+      if (item.phase === 'writing') this.#unknownWrite(item);
       this.#fail(job, item, code, !!this.#held || !!this.router.status().fault);
     }
     this.#save(job, item);
@@ -381,7 +392,7 @@ export class Queue {
       this.#step(item, 'review', 'IDENTITY_RECHECKED', {
         actual_uid: target.expected_uid, generation: this.#held.generation, image_sha256: item.artifact.image_sha256,
       });
-      this.#unlock(item);
+      this.#unlock(item, !!(item.writes || item.write_unknown));
     } catch (error) {
       this.router.isolate(item.target_id, '复核未完成，保持隔离');
       this.#held = null;

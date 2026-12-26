@@ -1,5 +1,6 @@
 import { applyEvent, fresh, selectedIds, stateOf } from './state.mjs';
 import { Terminal } from './terminal.mjs';
+import { Jobs } from './jobs.mjs';
 
 const $ = selector => document.querySelector(selector);
 const icon = id => `<svg class="icon ${id}" aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`;
@@ -14,6 +15,7 @@ const now = () => serverAt + performance.now() - localAt;
 let snapshot, socket, retry, serverAt, localAt, watchdog, generation = 0;
 let focus, online = false, requestInFlight = false;
 const terminal = new Terminal({ api, sendSubscription: data => socket.send(JSON.stringify(data)) });
+const jobs = new Jobs(api, () => selection().length ? selection() : [focus]);
 
 const clock = time => new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
 function age(field) {
@@ -53,6 +55,7 @@ function setConnection(connected, message = '') {
   if (snapshot) {
     drawDetails();
     terminal.connection(snapshot, connected);
+    jobs.update(snapshot, online);
   }
 }
 
@@ -216,11 +219,12 @@ function drawRow(t, state, different) {
   row.classList.toggle('active', focus === t.target_id);
   row.dataset.state = state;
   part('input').checked = selected.has(t.target_id);
-  text(part('.badge span'), names[state]);
+  text(part('.badge span'), t.maintenance ? '维护中' : names[state]);
   const work = part('.work');
   work.className = 'work';
   let summary = '无活动任务';
-  if (state === 'RUNNING') {
+  if (t.maintenance) summary = '模拟维护';
+  else if (state === 'RUNNING') {
     work.classList.add('task');
     summary = `${fields.task.value} · ${fields.progress.value}%`;
     part('progress').value = fields.progress.value;
@@ -230,9 +234,9 @@ function drawRow(t, state, different) {
   } else if (state === 'STALE') summary = `上次${names[fields.state.value]}`;
   else if (state === 'UNKNOWN') summary = '无数据';
   text(work, summary);
-  part('progress').hidden = state !== 'RUNNING';
+  part('progress').hidden = state !== 'RUNNING' || t.maintenance;
   const build = fields.running_build;
-  text(part('.firmware'), build ? build.value + (fresh(build, now()) ? '' : ' (过期)') : '未知');
+  text(part('.firmware'), build?.value ? build.value + (fresh(build, now()) ? '' : ' (过期)') : '未知');
   part('.different').hidden = !different;
   text(part('.origin'), sources[fields.state?.source] ?? '无数据');
   text(part('.age'), age(fields.state));
@@ -244,7 +248,7 @@ function drawDetails() {
   const source = f.state && sources[f.state.source];
   const value = (key, format = String) => {
     const field = f[key];
-    return field ? format(field.value) + (fresh(field, now()) ? '' : '（过期）') : '无数据';
+    return field?.value != null ? format(field.value) + (fresh(field, now()) ? '' : '（过期）') : '无数据';
   };
   text($('#detail-name'), t.name + ' 详情');
   const sections = [
@@ -283,7 +287,7 @@ function drawDetails() {
     }
   }
   $('#open-terminal').disabled = !online;
-  $('#refresh').disabled = !online || !t.refresh || requestInFlight;
+  $('#refresh').disabled = !online || !t.refresh || t.maintenance || requestInFlight;
   text($('#reason'), t.refresh_reason ?? '');
 }
 
@@ -291,12 +295,14 @@ function drawRouter() {
   const router = snapshot.routers[0], poll = router.poll;
   const node = id => snapshot.targets.find(t => t.target_id === id)?.name;
   text($('#occupancy'), router.fault ? '已隔离 · ' + router.fault.message :
-    router.owner ? `${node(router.confirmed_target)} · ${router.owner === 'terminal' ? '终端独占' : '轮询中'}` : '调试通路空闲');
+    router.owner ? `${node(router.confirmed_target)} · ${{ terminal: '终端独占', deployment: '更新独占', poll: '轮询中' }[router.owner]}` :
+      router.waiting_job ? '更新作业已预约' : '调试通路空闲');
   $('#router').classList.toggle('faulted', !!router.fault);
   text($('#poll-status'), `${node(poll.target_id)} · ${poll.pending ? '等待刷新' : poll.paused ? '轮询暂停' :
     '只读轮询 ' + poll.period_ms / 1000 + ' 秒'}`);
   text($('#poll-age'), poll.measured_ms === null ? '实际周期待测' : `上轮间隔 ${(poll.measured_ms / 1000).toFixed(1)} 秒`);
   terminal.update(snapshot, now());
+  jobs.update(snapshot, online);
 }
 
 let scheduled = false;

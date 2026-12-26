@@ -32,6 +32,7 @@ class Probe {
       simulated: true, deployable: false, part: item.part, node_id: item.node_id, target_id: item.target_id,
       profile: 'command', board_id: 'h723-lab', board_revision: 'A', build_id: 'cmd.043',
       image_sha256: String(item.node_id).repeat(64), flash: this.flash, affected_sectors: [0],
+      image_bytes: 350, input_sha256: 'a'.repeat(64), format: 'siant-mock-text-v1',
     };
     return { ok: code === 'OK', code, evidence: { phase }, artifact };
   }

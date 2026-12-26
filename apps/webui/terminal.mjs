@@ -218,6 +218,8 @@ export class Terminal {
     const blocked = !this.connected ? '服务已断开，停止收发。交互租期到期后将回收会话。' :
       stale ? '通信观测不可用或已过期，请先刷新状态' :
       route.fault?.message ?? t.terminal_reason ??
+      (t.maintenance ? '目标正处于模拟维护，当前不能打开终端' : null) ??
+      (!this.session && route.waiting_job ? '模拟更新已预约或独占通路，请等待作业结束' : null) ??
       (!this.session && holder ? `${holder.name} 正独占调试通路，请等待释放` : '');
     const allowed = this.connected && this.ready && this.session && !blocked;
     $('#terminal-target').disabled = !!this.session || this.busy;

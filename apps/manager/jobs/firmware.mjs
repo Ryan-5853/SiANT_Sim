@@ -46,6 +46,12 @@ export class Firmware {
       if (result.schema_version !== 1 || result.phase !== phase || result.simulated !== true ||
           result.hardware_verified !== false || typeof result.ok !== 'boolean' || !result.evidence ||
           typeof result.code !== 'string') throw unavailable();
+      const evidence = result.evidence;
+      if (evidence.phase !== phase || evidence.target_id !== target.target_id ||
+          evidence.node_id !== target.node_id || evidence.generation !== target.generation ||
+          evidence.hardware_verified !== false || evidence.simulated !== true ||
+          evidence.code !== result.code || evidence.ok !== result.ok ||
+          evidence.image_sha256 !== result.artifact?.image_sha256) throw unavailable();
       if (item.artifact && digest(item.artifact) !== digest(result.artifact)) throw unavailable();
       return result;
     } catch { throw unavailable(); }
@@ -60,7 +66,9 @@ export function validateArtifact(item, artifact, catalog) {
       artifact.board_revision !== item.board_revision || artifact.board_revision !== catalog.capabilities.revision ||
       artifact.board_id !== catalog.capabilities.board_id || artifact.profile !== 'command' ||
       artifact.build_id !== catalog.build_id || artifact.simulated !== true || artifact.deployable !== false ||
-      !/^[0-9a-f]{64}$/.test(artifact.image_sha256) || !artifact.flash ||
+      !/^[0-9a-f]{64}$/.test(artifact.image_sha256) || !/^[0-9a-f]{64}$/.test(artifact.input_sha256) ||
+      !Number.isSafeInteger(artifact.image_bytes) || artifact.image_bytes <= 0 ||
+      artifact.image_bytes > flash.bytes || artifact.format !== 'siant-mock-text-v1' || !artifact.flash ||
       Object.keys(flash).some(key => JSON.stringify(artifact.flash[key]) !== JSON.stringify(flash[key])) ||
       !Array.isArray(artifact.affected_sectors) || !artifact.affected_sectors.length ||
       artifact.affected_sectors.some(n => !Number.isInteger(n) || n < 0 || n >= sectorCount ||

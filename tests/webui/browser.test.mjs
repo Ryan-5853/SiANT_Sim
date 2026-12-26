@@ -12,7 +12,7 @@ const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
 await mkdir(evidence, { recursive: true });
 
 async function open(t, width = 1440, height = 960) {
-  const service = createManager({ tickMs: 500 });
+  const service = createManager({ tickMs: 500, stageMs: 180 });
   const base = await service.start(0);
   let browser;
   t.after(async () => {
@@ -36,7 +36,7 @@ async function open(t, width = 1440, height = 960) {
 
 async function capture(page, name) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  await page.screenshot({ path: evidence + name + '.png', fullPage: !name.startsWith('terminal') });
+  await page.screenshot({ path: evidence + name + '.png', fullPage: ['desktop', 'mobile'].includes(name) });
 }
 
 test('desktop renders 4 boards and 5 unique MCUs, filters, drills down and updates', async t => {
@@ -246,4 +246,58 @@ test('three observing pages share one polling cycle and merge refreshes during a
   assert.equal(router.adapter.history.length, initial + 3);
   assert.equal(router.status().poll.pending, null);
   assert.equal(router.status().owner, null);
+});
+
+test('desktop previews a frozen set, follows an FW3 job across reload and exports one target', async t => {
+  const { page, service } = await open(t);
+  await page.locator('#B01 input').check();
+  await page.locator('#open-jobs').click();
+  await page.locator('#preview').click();
+  await page.locator('#submit-plan').waitFor();
+  assert.equal(await page.locator('#plan-items .job-row').count(), 2);
+  assert.match(await page.locator('#plan-items').innerText(), /扇区 0/);
+  await capture(page, 'preview');
+  await page.locator('#submit-plan').click();
+  await page.locator('#cancel-job').waitFor();
+  await page.reload();
+  await page.locator('#connection.connected').waitFor();
+  await page.locator('#last-job').click();
+  await page.locator('#job-summary').getByText('已完成', { exact: true }).waitFor({ timeout: 15000 });
+  assert.equal(service.cluster.jobs.length, 1);
+  assert.equal(service.cluster.jobs[0].counts.passed, 2);
+  const download = page.waitForEvent('download');
+  await page.locator('#job-items button').first().click();
+  const stream = await (await download).createReadStream();
+  let raw = '';
+  for await (const chunk of stream) raw += chunk.toString();
+  const file = JSON.parse(raw);
+  assert.equal(file.items.length, 1);
+  assert.equal(file.items[0].steps.at(-1).evidence.command_passed, true);
+  assert.equal(file.items[0].steps.at(-1).evidence.hardware_verified, false);
+  await capture(page, 'jobs');
+});
+
+test('mobile shows UID failure, stops other targets, permits review and limits retries', async t => {
+  const { page, service } = await open(t, 390, 844);
+  await page.locator('#open-jobs').click();
+  await page.locator('#pick-targets input[value="sim-b"]').check();
+  await page.locator('#pick-targets input[value="sim-c"]').check();
+  await page.locator('#scenario').selectOption('wrong_uid');
+  await page.locator('#preview').click();
+  await page.locator('#submit-plan').click();
+  await page.locator('#confirm-review').waitFor({ timeout: 15000 });
+  assert.match(await page.locator('#job-items').innerText(), /UID_MISMATCH/);
+  assert.equal(service.router.status().fault.actual_uid, 'DEMO-UID-MISMATCH');
+  assert.equal(await page.locator('#jobs').evaluate(el => el.scrollWidth === el.clientWidth), true);
+  await capture(page, 'jobs-mobile');
+  await page.locator('#confirm-review').check();
+  await page.locator('#review-job').click();
+  await page.locator('#retry-job').waitFor();
+  assert.equal(await page.locator('#job-items input').count(), 2);
+  await page.locator('#job-items input[value="sim-c"]').uncheck();
+  await page.locator('#retry-job').click();
+  await page.locator('#preview').click();
+  await page.locator('#submit-plan').waitFor();
+  assert.equal(await page.locator('#plan-items .job-row').count(), 1);
+  assert.match(await page.locator('#plan-items').innerText(), /MCU 01/);
 });
