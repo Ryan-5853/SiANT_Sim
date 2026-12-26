@@ -19,7 +19,7 @@ LIBRARY = "sdk/lib/libsiant-compute.a"
 ARCH = ["-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard"]
 FLAGS = [*ARCH, "-Os", "-std=c11", "-ffreestanding", "-Wall", "-Wextra", "-Werror",
          "-fstack-usage", "-fdata-sections", "-ffunction-sections", "-ffp-contract=off", "-fno-fast-math",
-         "-I", RUNTIME, "-I", HERE]
+         "-I", RUNTIME, "-I", HERE, "-I", ROOT / "firmware/selftest"]
 QEMU_SHA256 = "bf53f97051acb4534d77976099784d98399776408d11507b27c2f9e047f1768c"
 
 
@@ -195,9 +195,10 @@ def replay(folder, driver, root, tapes):
     data, summaries = trace(driver, tapes)
     (folder / "trace.bin").write_bytes(data)
     run(folder, "arm-none-eabi-gcc", *FLAGS, "-c", HERE / "m7/runner.c", "-o", "runner.o")
+    run(folder, "arm-none-eabi-gcc", *FLAGS, "-c", ROOT / "firmware/selftest/ram_loop.c", "-o", "ram_loop.o")
     run(folder, "arm-none-eabi-gcc", *ARCH, "-c", HERE / "m7/fixture.S", "-o", "fixture.o")
     run(folder, "arm-none-eabi-gcc", *ARCH, "-nostdlib", "-Wl,--gc-sections,--build-id=none,-Map=lab.map",
-        "-T", HERE / "m7/mps2.ld", "runner.o", "fixture.o", LIBRARY, "-lm", "-lc", "-lgcc",
+        "-T", HERE / "m7/mps2.ld", "runner.o", "ram_loop.o", "fixture.o", LIBRARY, "-lm", "-lc", "-lgcc",
         "-o", "lab.elf")
     # No network, device passthrough, writable host paths or caller-supplied
     # firmware. BKPT semihosting in this locally compiled runner prints and exits.
@@ -215,7 +216,8 @@ def replay(folder, driver, root, tapes):
     if fail and int(fail[1], 16):
         index = int(fail[1], 16) - 1
         print("Failure", index, repr(Recorder.actions[index])[:500], file=sys.stderr)
-    if result.returncode or "HAL checks OK" not in log or f"PASS {len(Recorder.actions):08x}" not in log:
+    if (result.returncode or "HAL checks OK" not in log or "RAM loop 41100000\n41200000" not in log
+            or f"PASS {len(Recorder.actions):08x}" not in log):
         raise RuntimeError("MPS2 replay failed: " + log)
     return dict(machine="mps2-an500", hal_checks=True, mcu_transport="byte_stream", tapes=summaries, actions=len(Recorder.actions), cpuid=re.search("CPUID ([0-9a-f]{8})", log)[1],
                 fixture_sha256=sha256(data).hexdigest(), elf_sha256=sha256((folder / "lab.elf").read_bytes()).hexdigest())

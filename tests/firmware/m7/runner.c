@@ -1,6 +1,7 @@
 /* This ELF is exclusively for QEMU's MPS2 AN500 memory layout. It never
  * contains an H723 boot vector, peripheral driver or physical transport. */
 #include "hal_scenarios.h"
+#include "ram_loop.h"
 
 extern const uint8_t fixture[], fixture_end[];
 extern uint32_t bss_start[], bss_end[], stack_top[];
@@ -84,6 +85,16 @@ static _Noreturn void boot_m7(void)
     number(cpuid);
     if (((cpuid >> 4) & 0xfffu) != 0xc27u)
         stop(3);
+    struct fw_ram_evidence e;
+    if (fw_ram_selftest(&board, 0, (struct fw_pool){axi, aximap, sizeof axi},
+                        (struct fw_pool){dtcm, dtcmmap, sizeof dtcm}, &e) != FW_RAM_OK) {
+        host_message(4, "RAM error ");
+        number(e.error);
+        stop(6);
+    }
+    host_message(4, "RAM loop ");
+    number(e.result_bits[0]);
+    number(e.result_bits[1]);
     int failed_line = hal_scenarios();
     if (failed_line) {
         host_message(4, "HAL line ");

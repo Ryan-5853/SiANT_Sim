@@ -16,6 +16,10 @@ PROJECT_FILES = frozenset((
 ))
 
 
+RAM_FILES = frozenset(("compute.h", "compute_internal.h", "compute.c", "layout.c", "kernels.c",
+                       "port_hal.h", "port_hal.c", "ram_loop.h", "ram_loop.c"))
+
+
 def build_identity(inputs, report):
     """Bind all exported resources and capabilities to the ID compiled into Flash."""
     capabilities = dict(report["capabilities"])
@@ -143,7 +147,11 @@ def _inspect(project, folder):
     manifest = json.loads((project / "manifest.json").read_text(encoding="utf-8"))
     require(type(manifest["schema_version"]) is int and manifest["schema_version"] == 1,
             "unsupported project manifest")
-    require(PROJECT_FILES == manifest["source_sha256"].keys(), "incomplete project manifest")
+    image_name = manifest.get("image", "siant-command")
+    require(image_name in ("siant-command", "siant-selftest"), "unknown image type")
+    ram = image_name == "siant-selftest"
+    expected = PROJECT_FILES | RAM_FILES if ram else PROJECT_FILES
+    require(expected == manifest["source_sha256"].keys(), "incomplete project manifest")
     for name, expected in manifest["source_sha256"].items():
         path = project / name
         require(path.is_file() and not path.is_symlink() and digest(path) == expected, f"source changed: {name}")
@@ -154,12 +162,16 @@ def _inspect(project, folder):
             and capabilities["synthetic"] is True and report["resolved"]["board"]["synthetic"] is True
             and capabilities["status"] == "planned" and capabilities["profile"] == "command",
             "project must remain a synthetic, offline command profile")
+    require(capabilities.get("boot_selftest") == ("ram-loop-v1" if ram else None) and
+            capabilities["data_port"] is False and capabilities["mdma_channels"] == 0 and
+            capabilities["ops"] == ["NOP", "HALT", "RESET", "REPORT", "COPY", "FILL"],
+            "invalid command or RAM loop capability declaration")
     require(build_identity(manifest["input_sha256"], report) == manifest["build_id"],
             "resource or configuration identity mismatch")
     flash, mem, dma = (resources[k] for k in ("flash", "memory", "dma"))
     base, limit = flash["origin"], flash["origin"] + flash["bytes"]
     require(base == 0x08000000 and base < limit <= base + 524288, "invalid application Flash")
-    paths = {e: folder / ("siant-command." + e) for e in ("elf", "hex", "bin", "map")}
+    paths = {e: folder / (image_name + "." + e) for e in ("elf", "hex", "bin", "map")}
     elf = paths["elf"].read_bytes()
     entry, programs, sections, sym = unpack_elf(elf)
     linkmap = paths["map"].read_text(encoding="utf-8")
@@ -198,6 +210,9 @@ def _inspect(project, folder):
     require(sym["_estack"] == 0x20020000 and sym["_stack_bottom"] == stack, "stack symbols")
     require(sym["_axi_end"] == axi_end, "AXI physical boundary")
     require("fw_request" in sym and "fw_crc32" in sym and "fw_stream_take" in sym, "missing command runtime")
+    for name in ("fw_ram_selftest", "fw_hal_init", "fw_hal_take", "fw_kernel", "fw_layout"):
+        require((name in sym) == ram, "unexpected self-test linkage: " + name)
+    require(sections[".diagnostic"]["bytes"] == (128 if ram else 96), "diagnostic layout")
     for name in ("itcm", "data"):
         section = sections["." + name]
         require(sym["_" + name] == section["base"] and
@@ -271,11 +286,17 @@ def _inspect(project, folder):
         expected = 0 if i in (7, 8, 9, 10, 13) else sym[handlers.get(i, "Default_Handler")] | 1
         require(vectors[i] == expected, f"vector {i} differs from resources")
     sectors = affected_sectors(flash, intervals)
-    return dict(schema_version=1, build_id=manifest["build_id"], verified=True, deployable=False,
+    result = dict(schema_version=1, build_id=manifest["build_id"], verified=True, deployable=False,
                 hardware_verified=False, bin_base=base, entry=entry, initial_stack=vectors[0],
                 flash_used=high - base, flash_free=limit - high, affected_sectors=sectors,
                 diagnostic_address=sym["siant_diagnostic"], loads=intervals, sections=sections,
                 sha256={p.name: digest(p) for p in paths.values()})
+    if ram:
+        result["boot_selftest"] = dict(kind="ram-loop-v1", status="linked_only",
+                                       evidence_address=sym["siant_diagnostic"] + 96,
+                                       expected_result_bits=[0x41100000, 0x41200000],
+                                       physical_transfer=False, hardware_verified=False)
+    return result
 
 
 if __name__ == "__main__":

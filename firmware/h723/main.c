@@ -6,8 +6,15 @@ static uint8_t axi[AXI_BYTES] REGION(".axi_pool");
 static uint8_t dtcm[DTCM_BYTES] REGION(".dtcm_pool");
 static uint8_t aximap[AXI_BYTES / 8] REGION(".valid");
 static uint8_t dtcmmap[DTCM_BYTES / 8] REGION(".valid");
+#ifdef SIANT_RAM_SELFTEST
+/* The boot-only compute engine is cleared before the command-only service. */
+static struct fw_hal bootstrap;
+#define endpoint bootstrap.node.ep
+#define stream bootstrap.rx
+#else
 static struct fw_endpoint endpoint;
 static struct fw_stream stream;
+#endif
 static uint8_t reply[FW_REPLY_BYTES];
 static volatile uint32_t data_check = 0x5aa55aa5u;
 
@@ -24,7 +31,15 @@ int main(void)
     if (data_check != 0x5aa55aa5u ||
         fw_crc32((const uint8_t *)"123456789", 9) != 0xcbf43926u)
         board_fatal(14);
-    siant_diagnostic.self_test = 1; /* initialization/CRC only */
+    siant_diagnostic.self_test = 1; /* initialized data and CRC */
+#ifdef SIANT_RAM_SELFTEST
+    enum fw_ram_error failure = fw_ram_selftest(&bootstrap, NODE_ID,
+        (struct fw_pool){axi, aximap, sizeof axi}, (struct fw_pool){dtcm, dtcmmap, sizeof dtcm},
+        &siant_diagnostic.ram);
+    if (failure != FW_RAM_OK)
+        board_fatal(0x20000u | (uint32_t)failure);
+    siant_diagnostic.self_test = 3; /* RAM loop and readback also completed */
+#endif
     fw_init(&endpoint, NODE_ID, (struct fw_pool){axi, aximap, sizeof axi},
             (struct fw_pool){dtcm, dtcmmap, sizeof dtcm});
     board_init();

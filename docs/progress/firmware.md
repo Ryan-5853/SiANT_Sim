@@ -386,3 +386,25 @@ Linux 两个正式生成目录都交叉比对了公开数据库与 CubeMX 6.18.1
 `verify-cubemx` 单列 `hal_timebase`。既有 `generator_verified` 只涵盖资源核对。时基检查另查生成工程 .ioc 的中断与代码生成标志、TICK_INT_PRIORITY、目标源文件、向量第 15 项、头文件声明、唯一明确的处理函数及一次 HAL_IncTick 调用。缺项写入 `missing` 并标为 `incomplete`。纯资源比对仍可继续。通过这些限定源码检查时标为 `source_checked`。源码结论不证明 ELF 已把 SysTick 绑定到强符号，也不证明计时实际工作，`elf_binding_verified`、`hardware_verified` 和 `deployable` 均为 false。
 
 首次生成的 rx0、rx2 以及 matched 虽然写有优先级 15，但缺少代码生成标志、声明、定义和计时递增，均被标为时基不完整。启用 SysTick 的 tick01 修订样本通过八项源码检查。测试还覆盖了弱定义、静态定义、注释、条件编译、重复函数、重复递增和向量替换。
+
+### H723 命令镜像的独立开机自检版
+
+默认 `build` 生成 `siant-command`，新入口 `build-selftest` 在独立新目录生成 `siant-selftest`。两者均为合成 command 目标。自检版具备启动向量及冷启动源码，但没有实物验收或部署资格。命令服务均只支持原六个 op。
+
+```sh
+set -eu
+work=$(mktemp -d)
+tools/firmware/siant-fw build-selftest --target configs/targets/node0.json --output "$work/package" > "$work/report.json"
+cp -R "$work/package/project" "$work/source"
+cmake -G Ninja -S "$work/source" -B "$work/rebuilt"
+cmake --build "$work/rebuilt" -j4
+python3 "$work/source/verify.py" "$work/rebuilt"
+cmp "$work/rebuilt/siant-selftest.bin" "$work/package/artifacts/siant-selftest.bin"
+cmp "$work/rebuilt/siant-selftest.hex" "$work/package/artifacts/siant-selftest.hex"
+```
+
+自检版在串口初始化前以板内 CPU 访问两个 32 B RAM 窗口，按 7 B 分段，复用计算引擎、整帧接收与票据代码。在 3 个 AXI 缓存行内执行 ISA §7.2 的矩阵和输入，使用紧凑偏移 0、32、64。验证异步读与 WAIT、GEMV、重复请求、异步写、回读、尾段保留以及复制到 DTCM。通过后清空工作区、有效位图和所用缓存行，再初始化独立的 IDLE 命令端点。没有外部 DDR、FPGA 协议、OctoSPI 或物理 MDMA 传输。
+
+`boot_selftest.status=linked_only` 只表示自检代码已链接。运行结果预期由 `siant_diagnostic.self_test` 的低两位给出，位 0 对应初始化数据和 CRC，位 1 对应完整 RAM 回环。失败时进入故障处理并将 `0x20000 | error` 写入 fault，具体错误见 `firmware/selftest/ram_loop.h`。诊断结构偏移 96 起有八个小端 u32，依次为错误号、接收和发送字节、段数、提交数、重放数和两个结果位模式。正常预期为 `0, 36, 8, 8, 3, 1, 0x41100000, 0x41200000`。宿主测试遍历了 32 个节点号和容量、重叠反例。QEMU 在 MPS2 上执行了同一自检核心，读回 9 和 10，并通过后续全部 Tiny 重放。固件模拟部署入口只接受默认命令镜像，拒绝自检包混用。
+
+Linux Arm GCC 10.3.1 实测独立复建后的自检 BIN 与 HEX 各自逐字节一致。Intel HEX 导出显式填充向量表与后续 8 B 对齐代码之间的零字节，保留与 ELF 加载段的严格一致性检查。此版 `node0` 自检 BIN 为 18216 B，SHA-256 为 `bcaeb7878923a1deb8da5ee6aed8f799431bd67dbd1a135cd5c29a74a7ff6568`。默认命令 BIN 为 4736 B，SHA-256 为 `0fbdcfc52edb42b8ab2543dedbd1ed0630d64c2956c5da6371049e693e6c60ab`，构建标识为 `1f64c25a2efd9812c6a267ff68053bbc124e8066c945a45623004e2f2b6e2d51`。另验证 96 B AXI、32 B DTCM 的最小自检池、分区 11 及 -O2。

@@ -6,12 +6,12 @@ from pathlib import Path
 
 from config import Invalid, encode, export, publish
 from h723 import check
-from project import build, generate, identity, protect_project, toolchain
+from project import build, enable_ram_selftest, generate, identity, protect_project, toolchain
 
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False, description="SiANT H723 合成命令板离线工具，不连接设备")
-    parser.add_argument("action", choices=["check", "generate", "build", "mock-stage", "preview",
+    parser.add_argument("action", choices=["check", "generate", "build", "build-selftest", "mock-stage", "preview",
                                            "preview-project", "import-ioc", "verify-st",
                                            "audit-build", "rehearse", "verify-cubemx"])
     parser.add_argument("--target", type=Path, help="目标 JSON")
@@ -72,7 +72,9 @@ def main():
                 with publish(args.output) as folder:
                     export(folder, report)
         else:
-            tools = toolchain() if args.action == "build" else None
+            if args.action == "build-selftest":
+                enable_ram_selftest(report)
+            tools = toolchain() if args.action in ("build", "build-selftest") else None
             build_id, hashes = identity(report)
             cap = report["capabilities"]
             destination = args.output or (Path("out/firmware") / cap["board_id"] / cap["target_id"] /

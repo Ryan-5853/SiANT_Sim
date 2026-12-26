@@ -8,7 +8,7 @@ import subprocess
 import zlib
 
 from config import Invalid, encode, export
-from verify import PROJECT_FILES, build_identity, inspect_image, digest, ImageError
+from verify import PROJECT_FILES, RAM_FILES, build_identity, inspect_image, digest, ImageError
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[1] / "firmware"
@@ -39,14 +39,24 @@ def run(args, *, timeout=120):
     return log
 
 
-def sources():
-    return [*(SOURCE / "runtime" / f for f in RUNTIME),
+def sources(ram=False):
+    extra = [SOURCE / ("selftest" if name.startswith("ram_loop.") else "runtime") / name
+             for name in sorted(RAM_FILES)] if ram else []
+    return [*extra, *(SOURCE / "runtime" / f for f in RUNTIME),
             *(SOURCE / "h723" / f for f in TEMPLATES),
             *(HERE / f for f in ("verify.py", "project.py", "h723.py", "config.py", "siant-fw"))]
 
 
+def enable_ram_selftest(report):
+    """Add a startup-only feature. The command receiver still has exactly six ops."""
+    pools = report["resources"]["memory"]["pools"]
+    if pools["axi"]["bytes"] < 96:
+        raise Invalid("POOL", "firmware.axi_pool_bytes", "RAM 自检至少需要三条 32 B AXI 缓存行")
+    report["capabilities"]["boot_selftest"] = "ram-loop-v1"
+
+
 def identity(report):
-    hashes = {p.name: digest(p) for p in sources()}
+    hashes = {p.name: digest(p) for p in sources("boot_selftest" in report["capabilities"])}
     return build_identity(hashes, report), hashes
 
 
@@ -62,7 +72,7 @@ def protect_project(destination, build_id):
         previous = json.loads(manifest_path.read_text(encoding="utf-8"))
         if previous["build_id"] != build_id:
             changes.append("输入摘要不同")
-        known = PROJECT_FILES
+        known = PROJECT_FILES | RAM_FILES if previous.get("image") == "siant-selftest" else PROJECT_FILES
         for name in sorted(known):
             path = project / name
             if path.is_symlink() or not path.is_file():
@@ -155,8 +165,15 @@ def generate(folder, report, build_id, hashes):
         replacements[name.upper() + "_ADDRESS"] = hex(d["address"])
         replacements[name.upper() + "_BYTES"] = d["bytes"]
 
-    for path in sources():
-        if path.name not in TEMPLATES + RUNTIME + ("verify.py",):
+    ram = "boot_selftest" in report["capabilities"]
+    image = "siant-selftest" if ram else "siant-command"
+    extra = " " + " ".join(sorted(name for name in RAM_FILES if name.endswith(".c"))) if ram else ""
+    flags = ("target_compile_definitions(siant-selftest.elf PRIVATE SIANT_RAM_SELFTEST=1)\n"
+             "target_link_libraries(siant-selftest.elf PRIVATE m c gcc)") if ram else ""
+    replacements.update(IMAGE=image, EXTRA_SOURCES=extra, SELFTEST_TARGET=flags)
+
+    for path in sources(ram):
+        if path.name not in TEMPLATES + RUNTIME + ("verify.py",) and not (ram and path.name in RAM_FILES):
             continue
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != hashes[path.name]:
@@ -174,6 +191,8 @@ def generate(folder, report, build_id, hashes):
     export(project, report)
     manifest = dict(schema_version=1, build_id=build_id, input_sha256=hashes,
                     source_sha256={p.name: digest(p) for p in project.iterdir()})
+    if ram:
+        manifest["image"] = image
     (project / "manifest.json").write_text(encode(manifest), encoding="utf-8")
     return project
 
@@ -186,8 +205,11 @@ def build(project, tools):
     folder = project.parent / "artifacts"
     folder.mkdir()
     (folder / "build.log").write_text(log, encoding="utf-8")
+    image = json.loads((project / "manifest.json").read_text(encoding="utf-8")).get("image", "siant-command")
+    if image not in ("siant-command", "siant-selftest"):
+        raise Invalid("IMAGE", "manifest.image", "未登记的镜像类型", status=4)
     for ext in ("elf", "hex", "bin", "map"):
-        path = binary / ("siant-command." + ext)
+        path = binary / (image + "." + ext)
         shutil.copyfile(path, folder / path.name)
     try:
         inspection = inspect_image(project, folder)

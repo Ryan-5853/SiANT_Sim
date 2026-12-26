@@ -3,11 +3,21 @@
 
 #include <stdint.h>
 #include "config.h"
+#ifdef SIANT_RAM_SELFTEST
+#include "ram_loop.h"
+#endif
 
 struct diagnostic {
     uint32_t magic, node_id, stage, fault, self_test, executions, link_errors;
     char build_id[65];
+#ifdef SIANT_RAM_SELFTEST
+    struct fw_ram_evidence ram;
+#endif
 };
+#ifdef SIANT_RAM_SELFTEST
+_Static_assert(offsetof(struct diagnostic, ram) == 96 && sizeof(struct diagnostic) == 128,
+               "RAM diagnostic layout");
+#endif
 
 extern volatile struct diagnostic siant_diagnostic;
 extern volatile uint32_t milliseconds;

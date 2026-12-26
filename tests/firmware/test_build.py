@@ -244,6 +244,62 @@ class OfflineBuild(unittest.TestCase):
         linker_map.write_bytes(map_data)
         self.assertTrue(inspect_image(project, output)["verified"])
 
+    def test_ram_loop_build_relocation_and_profile_isolation(self):
+        result = self.run_cli("build-selftest", "loop")
+        command = self.run_cli("build", "ordinary")
+        self.assertNotEqual(result["build"]["build_id"], command["build"]["build_id"])
+        self.assertEqual(result["capabilities"]["ops"], command["capabilities"]["ops"])
+        self.assertFalse(result["capabilities"]["deployable"] or result["capabilities"]["data_port"])
+        self.assertNotIn("boot_selftest", command["capabilities"])
+        self.assertEqual(result["capabilities"]["boot_selftest"], "ram-loop-v1")
+        check = result["build"]["boot_selftest"]
+        self.assertEqual(check["status"], "linked_only")
+        self.assertEqual(check["evidence_address"], result["build"]["diagnostic_address"] + 96)
+        self.assertFalse(check["hardware_verified"] or check["physical_transfer"])
+        self.assertEqual(result["build"]["sections"][".diagnostic"]["bytes"], 128)
+        original = self.work / "loop" / "artifacts"
+        self.assertFalse((original / "siant-command.bin").exists())
+        command_dir = self.work / "ordinary" / "artifacts"
+        project = self.work / "copied"
+        shutil.copytree(self.work / "loop/project", project)
+        output = self.work / "rebuilt"
+        for cmd in (["cmake", "-S", project, "-B", output, "-G", "Ninja"],
+                    ["cmake", "--build", output], [sys.executable, project / "verify.py", output]):
+            subprocess.run(cmd, check=True, capture_output=True, timeout=90)
+        for ext in ("bin", "hex"):
+            key = "siant-selftest." + ext
+            self.assertEqual((original / key).read_bytes(), (output / key).read_bytes())
+        self.assertTrue(inspect_image(project, output)["verified"])
+        for src, dst in ((project, command_dir), (self.work / "ordinary/project", original)):
+            with self.assertRaises(ImageError):
+                inspect_image(src, dst)
+        for action in ("audit-build", "rehearse"):
+            proc = subprocess.run([CLI, action, "--target", self.target, "--input", self.work / "loop"],
+                                  cwd=self.work, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(json.loads(proc.stderr or proc.stdout)["ok"])
+        source = project / "ram_loop.c"
+        source.write_bytes(source.read_bytes() + b" /* modified */")
+        with self.assertRaisesRegex(ImageError, "ram_loop.c"):
+            inspect_image(project, output)
+
+    def test_ram_loop_minimum_pools_and_other_partition(self):
+        profile = self.work / "firmware/command.json"
+        fw = read(profile)
+        fw.update(axi_pool_bytes=64)
+        profile.write_text(json.dumps(fw))
+        self.assertEqual(self.run_cli("build-selftest", "toosmall", 2)["error"]["code"], "POOL")
+        self.assertFalse((self.work / "toosmall").exists())
+        self.assertTrue(self.run_cli("build", "small")["build"]["verified"])
+        fw.update(axi_pool_bytes=96, dtcm_pool_bytes=32, optimization="-O2")
+        profile.write_text(json.dumps(fw))
+        board = read(self.board)
+        board["memory"]["partition"] = "11"
+        self.board.write_text(json.dumps(board))
+        result = self.run_cli("build-selftest", "minimum")
+        self.assertEqual(result["build"]["sections"][".axi_pool"]["bytes"], 96)
+        self.assertEqual(result["build"]["sections"][".dtcm_pool"]["bytes"], 32)
+
     def test_corruption(self):
         self.run_cli("build", "good")
         project = self.work / "good/project"

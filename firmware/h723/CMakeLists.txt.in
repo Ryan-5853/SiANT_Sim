@@ -5,21 +5,22 @@ find_program(ARM_OBJCOPY arm-none-eabi-objcopy REQUIRED)
 find_program(ARM_SIZE arm-none-eabi-size REQUIRED)
 
 set(arch -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard)
-add_executable(siant-command.elf startup.S board.c main.c command.c stream.c)
-target_compile_features(siant-command.elf PRIVATE c_std_11)
-target_compile_definitions(siant-command.elf PRIVATE STM32H723xx)
-target_compile_options(siant-command.elf PRIVATE ${arch} @OPT@ -g3
+add_executable(@IMAGE@.elf startup.S board.c main.c command.c stream.c@EXTRA_SOURCES@)
+target_compile_features(@IMAGE@.elf PRIVATE c_std_11)
+target_compile_definitions(@IMAGE@.elf PRIVATE STM32H723xx)
+target_compile_options(@IMAGE@.elf PRIVATE ${arch} @OPT@ -g3
     -ffreestanding -ffunction-sections -fdata-sections -fno-tree-loop-distribute-patterns
     -fno-fast-math -ffp-contract=off -Wall -Wextra -Werror
     "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
     "-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=./build")
-target_link_options(siant-command.elf PRIVATE ${arch} -nostdlib
+target_link_options(@IMAGE@.elf PRIVATE ${arch} -nostdlib
     "-T${CMAKE_CURRENT_SOURCE_DIR}/h723.ld"
-    -Wl,--gc-sections,--build-id=none,-Map=siant-command.map)
-set_property(TARGET siant-command.elf APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/h723.ld")
-add_custom_command(TARGET siant-command.elf POST_BUILD
-    COMMAND "${ARM_OBJCOPY}" -O ihex siant-command.elf siant-command.hex
-    COMMAND "${ARM_OBJCOPY}" -O binary siant-command.elf siant-command.bin
-    COMMAND "${ARM_SIZE}" -A siant-command.elf
-    BYPRODUCTS siant-command.hex siant-command.bin siant-command.map
+    -Wl,--gc-sections,--build-id=none,-Map=@IMAGE@.map)
+@SELFTEST_TARGET@
+set_property(TARGET @IMAGE@.elf APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/h723.ld")
+add_custom_command(TARGET @IMAGE@.elf POST_BUILD
+    COMMAND "${ARM_OBJCOPY}" --gap-fill=0 -O ihex @IMAGE@.elf @IMAGE@.hex
+    COMMAND "${ARM_OBJCOPY}" -O binary @IMAGE@.elf @IMAGE@.bin
+    COMMAND "${ARM_SIZE}" -A @IMAGE@.elf
+    BYPRODUCTS @IMAGE@.hex @IMAGE@.bin @IMAGE@.map
     VERBATIM)
