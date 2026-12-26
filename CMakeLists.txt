@@ -10,6 +10,8 @@ add_library(siant_core
     src/core/clock.cpp
     src/runtime/runtime.cpp
     src/runtime/cluster.cpp
+    src/runtime/w8a8.cpp
+    src/scheduler/plan.cpp
     src/isa/wire.cpp
     src/hardware/fabric.cpp
     src/operators/dot.cpp
