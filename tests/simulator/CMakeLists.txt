@@ -7,9 +7,9 @@ add_test(NAME p4.compute_bridge
             "$<TARGET_FILE:siant-compute-test>")
 set_tests_properties(p4.compute_bridge PROPERTIES LABELS p4 TIMEOUT 30)
 add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp data.cpp dma.cpp
-    quantized.cpp cluster.cpp plan.cpp gemm.cpp vector.cpp attention.cpp)
+    quantized.cpp cluster.cpp plan.cpp gemm.cpp vector.cpp attention.cpp llama_layout.cpp)
 target_link_libraries(siant-tests PRIVATE siant_core)
-foreach(group IN ITEMS gemm vector norm quantize attention)
+foreach(group IN ITEMS gemm vector norm quantize attention llama_layout transformer_plan)
     add_test(NAME p4.${group} COMMAND siant-tests ${group})
     set_tests_properties(p4.${group} PROPERTIES LABELS p4)
 endforeach()

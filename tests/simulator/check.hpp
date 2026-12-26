@@ -46,4 +46,6 @@ void vector_ops();
 void norm();
 void quantize();
 void attention();
+void llama_layout();
+void transformer_plan();
 } // namespace test

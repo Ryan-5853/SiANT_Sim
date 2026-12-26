@@ -12,7 +12,8 @@ int main(int argc, char** argv) {
         {"commit", test::commit}, {"quantized", test::quantized}, {"arbitration", test::arbitration},
         {"plan", test::plan}, {"w8a8", test::w8a8}, {"gemm", test::gemm},
         {"vector", test::vector_ops}, {"norm", test::norm}, {"quantize", test::quantize},
-        {"attention", test::attention}
+        {"attention", test::attention}, {"llama_layout", test::llama_layout},
+        {"transformer_plan", test::transformer_plan}
     };
     if (argc != 2 || !tests.contains(argv[1])) {
         std::cerr << "Expected a registered test name\n";

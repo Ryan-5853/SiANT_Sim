@@ -12,6 +12,8 @@ add_library(siant_core
     src/runtime/cluster.cpp
     src/runtime/w8a8.cpp
     src/scheduler/plan.cpp
+    src/scheduler/model.cpp
+    src/scheduler/transformer.cpp
     src/isa/wire.cpp
     src/hardware/fabric.cpp
     src/operators/dot.cpp
