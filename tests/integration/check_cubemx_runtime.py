@@ -58,6 +58,9 @@ def check(source, destination, st, wheel):
             records = [json.loads(line) for line in data.splitlines()]
             require(len(records) == 3 and all(r["scope"] == "synthetic_mmio" and
                     r["hardware_verified"] is False for r in records), "wrong MMIO evidence")
+            require(records[2]["double_probe"] is True and all(
+                    type(r["cpu_model"]) is int and r["cpu_model"] == records[2]["cpu_model"]
+                    for r in records), "unverified processor model")
             for name, row in zip(("rx0", "rx2"), records[:2], strict=True):
                 project = (destination or work)/("hal-command-"+name)
                 require(row["name"] == name and row["frames"] == 87 and row["turns"] == 2
@@ -67,6 +70,7 @@ def check(source, destination, st, wheel):
             failures = records[2]["failures_checked"]
             require(len(set(failures)) == len(failures) == 18, "incomplete fault matrix")
             report = dict(schema_version=1, kind="cubemx-command-boot", scope="synthetic_mmio",
+                          cpu_model="Cortex-M7", cpu_model_verified=True, double_probe="vcvt.f64.f32",
                           hardware_verified=False, deployed=False, deployable=False, images=records[:2],
                           failures_checked=failures, wheel_sha256=digest(wheel), fixture_sha256=digest(entry),
                           base_fixture_sha256=digest(ROOT/"tests/firmware/m7/boot_model.py"))

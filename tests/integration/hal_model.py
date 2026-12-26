@@ -4,13 +4,16 @@ import sys
 
 sys.path.insert(0, "/")
 from boot_model import (Board, DMA, DTCM, END, RCC, PWR, UART, UC_ARM_REG_LR, UC_ARM_REG_R0,
-                        UC_HOOK_MEM_READ, UC_HOOK_CODE)
+                        UC_HOOK_MEM_READ, UC_HOOK_CODE, check_double)
+from unicorn.arm_const import UC_CPU_ARM_CORTEX_M7
 
 
 class Cube(Board):
     def __init__(self, name):
         self.hse_ready = True
         super().__init__(name)
+        if self.m.ctl_get_cpu_model() != UC_CPU_ARM_CORTEX_M7:
+            raise RuntimeError("CubeMX fixture expected a Cortex-M7 after CPU initialization")
         for label in ("siant_option_stop", "siant_supply_stop", "siant_cache_stop"):
             addr = self.sym[label] & ~1
             self.m.hook_add(UC_HOOK_CODE, self.breakpoint, begin=addr, end=addr)
@@ -176,9 +179,11 @@ def failures():
             c.dma_irq(channel, 8)  # TEIF, interrupt enabled in HAL_UART_*_DMA
             c.expect_fault(c.pc(), 0x410)
             checks.append(name+"_"+direction+"_transfer_error")
-    print(json.dumps(dict(scope="synthetic_mmio", hardware_verified=False, failures_checked=checks)))
+    print(json.dumps(dict(scope="synthetic_mmio", hardware_verified=False, failures_checked=checks,
+                          cpu_model=UC_CPU_ARM_CORTEX_M7, double_probe=True)))
 
 
+check_double()
 for name in ("rx0", "rx2"):
     Cube(name).exercise()
 failures()
