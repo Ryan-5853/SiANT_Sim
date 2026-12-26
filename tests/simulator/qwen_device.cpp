@@ -149,6 +149,17 @@ void transfers() {
     });
     d.store(output, b);
     EQ(read_f32(d.observe(output), 16), 17.0f);
+    d.position(Phase::begin, 0, 1);
+    rejects([&] { (void)d.observe(b); });
+    rejects([&] { d.position(Phase::begin, 0, 2); });
+    rejects([&] { d.position(Phase::discard, 0, 2); });
+    rejects([&] { d.position(Phase::commit, 1, 1); });
+    d.position(Phase::discard, 0, 1);
+    rejects([&] { d.position(Phase::begin, 0, 1); });
+    d.position(Phase::begin, 0, 2);
+    d.position(Phase::commit, 0, 2);
+    rejects([&] { d.position(Phase::discard, 0, 2); });
+    rejects([&] { d.position(Phase::begin, 0, 3); });
     d.halt();
     rejects([&] { d.load(a, input); });
     EQ(totals.requests, 2 * 2 + 3 * 2 + 2 + 2 * 3 * 3 + 1u);

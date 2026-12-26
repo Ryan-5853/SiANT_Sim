@@ -81,6 +81,7 @@ Device::Device(Limits limits, std::ostream* trace)
 void Device::bind(const Allocation& object, View initial) {
     expect(!started_ && !(object.range.address % 32), "late or unaligned DDR object");
     check(fabric_.ddr().allocate(object.range, object.writable, initial), object.name);
+    totals_.objects.try_emplace(object.range.address);
 }
 Region Device::local(std::string name, Index size, bool tightly_coupled) {
     expect(!started_, "local layout is fixed after boot");
@@ -98,7 +99,7 @@ void Device::active() const {
 }
 void Device::halt() {
     active();
-    ensure(drained(), "unreleased transfer at HALT");
+    ensure(drained() && !in_position_, "unreleased work at HALT");
     issue(node_, {Op::halt});
     halted_ = true;
 }
@@ -158,6 +159,7 @@ void Device::transfer(Region local, SharedRegion external, bool input) {
     check(memory.dma_range(local), "DMA region");
     if (!input) check(memory.readable(local), "STORE source");
     check(fabric_.ddr().check(external, !input), "transfer DDR address");
+    auto& usage = std::prev(totals_.objects.upper_bound(external.address))->second;
     const Index window = input ? 0 : 1;
     for (Index done = 0; done < local.size;) {
         const Index n = std::min(local.size - done, limits_.window_bytes);
@@ -167,6 +169,7 @@ void Device::transfer(Region local, SharedRegion external, bool input) {
         if (input) {
             issue(queue_, {Op::prefetch, {window, gen, lo, hi, n}});
             totals_.prefetch_bytes += n;
+            usage.reads += n;
             issue(node_, {Op::load, {local.address + done, window, gen, n}});
             totals_.load_bytes += n;
         } else {
@@ -175,6 +178,7 @@ void Device::transfer(Region local, SharedRegion external, bool input) {
             totals_.store_bytes += n;
             issue(queue_, {Op::flush, {window, gen, lo, hi, n}});
             totals_.flush_bytes += n;
+            usage.writes += n;
         }
         ensure(fabric_.windows().state(window) == WindowState::free, "leaked transfer window");
         done += n;
@@ -244,6 +248,33 @@ void Device::extension(const std::string& name, std::initializer_list<Operand> o
             if (access != Access::read) memory.invalidate(region);
         throw;
     }
+}
+
+void Device::position(Phase phase, Index index, Ticket ticket) {
+    active();
+    expect(drained() && index == published_ && index < limits_.context, "bad position boundary");
+    if (phase == Phase::begin) {
+        expect(!in_position_ && ticket > latest_, "duplicate or stale position");
+        // Scratch is logically dead at each attempt boundary. Revoke
+        // validity without synthesizing bytes or issuing a wire reset.
+        auto revoke = [&](const Layout& slots, Index base) {
+            for (const auto& obj : slots.entries())
+                node_.memory().invalidate({base + static_cast<Index>(obj.range.address), obj.range.size});
+        };
+        revoke(axi_, axi);
+        revoke(dtcm_, dtcm);
+    } else {
+        expect(in_position_ && ticket == latest_, "unmatched position ticket");
+    }
+    if (trace_) {
+        const auto label = phase == Phase::begin ? "begin" :
+                           phase == Phase::discard ? "discard" : "commit";
+        *trace_ << "{\"transaction\":\"" << label << "\",\"position\":" << index
+                << ",\"ticket\":" << ticket << "}\n";
+    }
+    in_position_ = phase == Phase::begin;
+    latest_ = ticket;
+    if (phase == Phase::commit) ++published_;
 }
 
 void Device::discard(SharedRegion r) {

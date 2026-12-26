@@ -244,7 +244,103 @@ class Decoder(unittest.TestCase):
         self.assertEqual(result["aborted_tensor_bytes"],
                          weights + 2 * (recurrence + history + kv_row) + 3 * kv_history)
 
+
+    def bounded(self):
+        from qwen_bounded import audit
+        precision = read(ROOT / "head" / "manifest.json")["precision"]
+        w4 = precision == "w4a8"
+        cmd = ("--stack", ROOT, "--execution", "bounded")
+        params = (507674112, 561925760, 250368) if w4 else (756481536, 810733184, 184832)
+        weights, capacity, axi = params
+        for args in (("--context", "7"), ("--tile-cols", "17"),
+                     ("--window-bytes", "16384", "--tile-cols", "64"),
+                     ("--ddr-bytes", str(capacity - 1)),
+                     ("--axi-bytes", str(axi - 1)), ("--dtcm-bytes", "13471")):
+            self.run_cli(*cmd, *args, code=2)
+        self.run_cli("--stack", ROOT, "--wire-log", code=2)
+        out = self.run_cli(*cmd, "--interrupt", "3:head:commit", "--ddr-bytes", str(capacity),
+                           "--axi-bytes", str(axi), "--dtcm-bytes", "13472",
+                           *(["--wire-log"] if w4 else []))
+        checks = audit(out)
+        result = checks.result
+        device = result["device"]
+        attempts = 9
+        self.assertEqual((result["attempts"], result["commits"], result["aborted"]), (9, 8, 1))
+        self.assertTrue(result["rollback_verified"])
+        self.assertEqual(result["elements"], 4_255_744)
+        self.assertEqual(result["weight_bytes"], weights)
+        self.assertEqual(result["ddr_allocated_bytes"], capacity)
+        self.assertEqual(result["axi_reserved_bytes"], axi)
+        self.assertEqual(result["dtcm_reserved_bytes"], 13472)
+        self.assertEqual(result["max_abs_error"], 0)
+        self.assertEqual(result["top1"], result["expected_top1"])
+        self.assertEqual(device["operations_file"], "operations.jsonl" if w4 else None)
+        self.assertEqual(checks.frames, device["requests"] if w4 else 0)
+        self.assertEqual(result["weight_read_bytes"], attempts * (weights + 1028))
+        self.assertEqual(result["kv_write_bytes"], attempts * 6 * 2 * 512 * 4)
+        self.assertEqual(result["kv_read_bytes"], 6 * 8 * 2 * 256 * 4 * (sum(range(1, 9)) + 4))
+        self.assertEqual(result["kv_clear_bytes"], 0)
+        for access in ("read", "write"):
+            self.assertEqual(result[f"history_{access}_bytes"], attempts * 18 * 3 * 6144 * 4)
+            self.assertEqual(result[f"state_{access}_bytes"], attempts * 18 * 16 * 128 * 128 * 4)
+        self.assertEqual(device["extensions"], dict(
+            unit_offset=attempts * 61, causal_conv4_silu=attempts * 18 * 24,
+            delta_coefficients=attempts * 18, delta_unit=attempts * 18 * 16,
+            delta_tile=attempts * 18 * 16 * 128 // result["tile_cols"],
+            sigmoid_gate=attempts * 6 * 8))
+        ops = {(item["op"], item["fmt"]): item["count"] for item in device["instructions"]}
+        self.assertEqual(ops[42, 2], attempts * 187)
+        self.assertEqual(ops[43, 2], attempts)
+        self.assertEqual(ops[33, 2], result["projection_tiles"])
+        self.assertEqual(ops[43, 3], result["projection_tiles"])
+        self.assertEqual((46, 4) in ops, w4)
+        self.assertEqual(ops[16, 0] + ops[17, 0], device["dma_locks_checked"])
+        self.assertEqual(ops[130, 0], device["flush_visibility_checked"])
+        self.check_outputs(out, result, exact=True)
+        if w4:
+            self.corruption(out, result)
+
+    def corruption(self, out, result):
+        from qwen_bounded import Frames
+        import struct
+        import zlib
+
+        checker = Frames(result, read(out / "layout.json"))
+        with (out / "operations.jsonl").open("rb") as log:
+            probe = json.loads(next(log))
+            bad = bytearray.fromhex(probe["response_hex"])
+            bad[40] ^= 1
+            with self.assertRaisesRegex(ValueError, "frame CRC"):
+                checker.frame(dict(probe, response_hex=bad.hex()))
+            bad[-4:] = struct.pack("<I", zlib.crc32(bad[:-4]))
+            with self.assertRaisesRegex(ValueError, "unexpected completion"):
+                checker.frame(dict(probe, response_hex=bad.hex()))
+            checker.frame(probe)
+            for _ in range(3):
+                checker.frame(json.loads(next(log)))
+            begin = json.loads(next(log))
+            checker.boundary(begin)
+            with self.assertRaisesRegex(ValueError, "duplicate ticket"):
+                checker.boundary(begin)
+            first_read = json.loads(next(log))
+            checker.frame(first_read)
+            with self.assertRaisesRegex(ValueError, "unmatched DMA"):
+                checker.transfer(16, [0x01000000, 0, 2, 1024])
+            checker.frame(json.loads(next(log)))
+            with self.assertRaisesRegex(ValueError, "unpublished operand"):
+                checker.local(0x01000000 + 1024, 4)
+            for row in checker.ddr.table:
+                if row["name"] == "layer.0.bank.0.state":
+                    with self.assertRaisesRegex(ValueError, "modified the live bank"):
+                        checker.ddr.access(row["address"], 32, True, 0)
+                    break
+            else:
+                self.fail("missing active state")
+            with self.assertRaisesRegex(ValueError, "incomplete write"):
+                checker.boundary(dict(begin, transaction="commit"))
+
     def assets(self):
+        self.run_cli("--stack", ROOT, "--execution", "bounded", code=2)
         out = self.run_cli("--stack", ROOT)
         result = read(out / "result.json")
         self.assertEqual(result["elements"], 4_255_744)
@@ -256,12 +352,23 @@ class Decoder(unittest.TestCase):
         self.assertEqual(result["expected_top1"], result["top1"])
         self.assertLessEqual(result["max_error_over_limit"], 1)
         self.assertEqual(result["mismatches"], 0)
+        self.check_outputs(out, result, exact=False)
+        for index in (0, 3):
+            source = ROOT / f"layer-{index}" / "manifest.json"
+            reference = self.run_cli("--manifest", source)
+            retry = self.run_cli("--manifest", source, "--inject", "2:commit")
+            a, b = read(reference / "result.json"), read(retry / "result.json")
+            self.assertEqual(a["actual_sha256"], b["actual_sha256"])
+            self.assertTrue(b["rollback_verified"])
+            self.assertGreater(b["projection_macs"], a["projection_macs"])
+
+    def check_outputs(self, out, result, exact):
         previous = (out / "embedding.bin").read_bytes()
         fields = {"input": "input", "hidden_states": "hidden_states", "heads": "expected_heads",
                   "attention": "expected", "residual": "expected_residual",
                   "post_norm": "expected_post_norm", "product": "expected_product",
                   "output": "expected_output", "norm": "expected_norm", "logits": "expected_logits"}
-        count = 0
+        count = scales = 0
         for i in range(25):
             directory = "head" if i == 24 else f"layer-{i}"
             layer = out / directory
@@ -273,6 +380,9 @@ class Decoder(unittest.TestCase):
             self.assertEqual(hashlib.sha256(file.read_bytes()).hexdigest(), report["actual_sha256"])
             self.assertEqual(report["layer_index"], i)
             self.assertEqual(report["commits"], 8)
+            if exact:
+                self.assertEqual(report["activation_scales"], src["oracle"]["activation_scales"])
+                scales += sum(len(v) for v in report["activation_scales"].values())
             actual = report["comparisons"]
             if i < 24:
                 self.assertEqual(chunk(file, actual["input"]), previous)
@@ -280,6 +390,11 @@ class Decoder(unittest.TestCase):
             for key, entry in actual.items():
                 ref = table[fields[key]]
                 self.assertEqual(entry["shape"], ref["shape"])
+                if exact:
+                    value, expected = chunk(file, entry), chunk(image, ref)
+                    self.assertTrue(value == expected, f"layer {i} {key} binary32")
+                    count += len(value) // 4
+                    continue
                 a, b = vector(chunk(file, entry)), vector(chunk(image, ref))
                 count += len(a)
                 error = max(abs(x-y) for x, y in zip(a, b, strict=True))
@@ -287,14 +402,7 @@ class Decoder(unittest.TestCase):
                 self.assertTrue(all(abs(x-y) <= 1e-4 + 1e-3 * abs(y)
                                     for x, y in zip(a, b, strict=True)))
         self.assertEqual(count, result["elements"])
-        for index in (0, 3):
-            source = ROOT / f"layer-{index}" / "manifest.json"
-            reference = self.run_cli("--manifest", source)
-            retry = self.run_cli("--manifest", source, "--inject", "2:commit")
-            a, b = read(reference / "result.json"), read(retry / "result.json")
-            self.assertEqual(a["actual_sha256"], b["actual_sha256"])
-            self.assertTrue(b["rollback_verified"])
-            self.assertGreater(b["projection_macs"], a["projection_macs"])
+        self.assertEqual(scales, 1496 if exact else 0)
 
 
 if __name__ == "__main__":

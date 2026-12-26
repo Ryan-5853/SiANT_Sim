@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a Qwen3.5 layer or text prefix in F32, W8A8 or W4A8. No ISA or timing model."""
+"""Check a Qwen3.5 layer or text prefix in F32, W8A8 or W4A8. No timing model. Bounded execution mixes v0.1 frames and local extensions."""
 
 import argparse
 import hashlib
@@ -14,6 +14,8 @@ from siant_qwen import BUILD, MODEL, REVISION, options, save, shapes, validated_
 
 ENGINE = Path(__file__).resolve().with_name("siant-qwen-layer-engine")
 VOCAB, WIDTH = 248320, 1024
+LIMITS = dict(context=512, ddr_bytes=1 << 30, axi_bytes=256 << 10,
+              dtcm_bytes=96 << 10, window_bytes=64 << 10)
 
 
 def layer_shapes(kind, n):
@@ -178,12 +180,25 @@ def interrupted(value, layers, columns):
 def by_position(args, out, layers, tokens, tile):
     fault = interrupted(args.interrupt, layers, tile)
     manifest = info("qwen-text-prefix", layers[0][0].get("precision", "f32"))
+    bounded = args.execution == "bounded"
+    execution = "bounded" if bounded else "position_major"
     manifest.update(input_ids=tokens, positions=len(tokens), tile_cols=tile, build=BUILD,
-                    execution="position_major", interrupt=args.interrupt,
+                    execution=execution, interrupt=args.interrupt,
                     images=[s["image"] for s, _, _ in layers])
-    save(out / "manifest.json", manifest)
     argv = [ENGINE.with_name("siant-qwen-prefix-engine"), ",".join(map(str, tokens)), str(tile),
             *fault, manifest["precision"]]
+    if bounded:
+        require(manifest["precision"] in ("w8a8", "w4a8"), "F32 exceeds the bounded 1 GiB limit")
+        limits = {key: upper if getattr(args, key) is None else getattr(args, key)
+                  for key, upper in LIMITS.items()}
+        for key, value in limits.items():
+            require(0 < value <= LIMITS[key], f"invalid {key} limit")
+        require(limits["context"] >= len(tokens), "bounded context too short")
+        require(tile in (8, 16, 32, 64, 128) and limits["window_bytes"] % 32 == 0 and
+                tile * 128 * 4 <= limits["window_bytes"], "invalid state stripe or window capacity")
+        manifest.update(limits=limits, wire_log=args.wire_log, v01_loadable=False,
+                        measured_hardware=False, node_count=1, window_count=2)
+    save(out / "manifest.json", manifest)
     with ExitStack() as stack:
         descriptors = []
         for index, layer in enumerate(layers):
@@ -198,6 +213,8 @@ def by_position(args, out, layers, tokens, tile):
                 descriptors.append(fd)
                 path = Path(f"/proc/self/fd/{fd}")
             argv.extend((path.absolute(), ",".join(str(v[0]) for v in offsets.values())))
+        if bounded:
+            argv.extend([*map(str, limits.values()), str(int(args.wire_log))])
         proc = subprocess.run(argv, cwd=out, capture_output=True, pass_fds=descriptors)
     if proc.returncode not in (0, 4):
         message = proc.stderr.decode(errors="replace").strip() or "prefix engine failed"
@@ -207,7 +224,7 @@ def by_position(args, out, layers, tokens, tile):
     for index, (layer, report) in enumerate(zip(layers, reports, strict=True)):
         folder = out / ("head" if index == 24 else f"layer-{index}")
         metadata = layer_info(layer[0], tile, True, None)
-        metadata.update(execution="position_major", interrupt=args.interrupt)
+        metadata.update(execution=execution, interrupt=args.interrupt)
         save(folder / "manifest.json", dict(metadata, build=BUILD, fixture=layer[0]))
         finish(folder, metadata, report)
     entry = reports[0]["comparisons"]["input"]
@@ -215,9 +232,17 @@ def by_position(args, out, layers, tokens, tile):
         src.seek(entry["offset"])
         dst.write(src.read(4 * WIDTH * len(tokens)))
     result = summary(reports, tokens, tile)
-    result.update(counters, execution="position_major", interrupt=args.interrupt)
+    result.update(counters, execution=execution, interrupt=args.interrupt)
     result.update(traffic_scope="weights_including_embedding_recurrent_history_kv",
                   peak_scope="single_kernel_operands", measured_hardware=False)
+    if bounded:
+        result.update(traffic_scope="all_device_prefetch_flush_including_retries",
+                      peak_scope="kernel_operands_and_separate_reserved_pools", v01_loadable=False)
+        with checked_open(out / "layout.json", limit=1 << 20) as layout:
+            result["layout_sha256"] = digest(layout)
+        if args.wire_log:
+            with checked_open(out / "operations.jsonl", size=(out / "operations.jsonl").stat().st_size) as log:
+                result["device"]["operations_sha256"] = digest(log)
     result["first_mismatch"] = min(
         (dict(r["first_mismatch"], layer_index=r["layer_index"])
          for r in reports if r["first_mismatch"]),
@@ -231,9 +256,9 @@ def stack(args, out):
     require(args.inject is None, "single-layer injection requires --manifest")
     layers, tokens = prefix(args.stack)
     tile, _, _ = options(layers[0][0], args.tile_cols, None)
-    if args.execution == "position":
+    if args.execution in ("position", "bounded"):
         return by_position(args, out, layers, tokens, tile)
-    require(args.interrupt is None, "--interrupt needs --execution position")
+    require(args.interrupt is None, "--interrupt needs --execution position or bounded")
     manifest = info("qwen-text-prefix", layers[0][0].get("precision", "f32"))
     manifest.update(input_ids=tokens, positions=len(tokens), tile_cols=tile,
                     execution="layer_major", build=BUILD,
@@ -273,11 +298,16 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--manifest", type=Path, help="one decoder layer manifest.json")
     mode.add_argument("--stack", type=Path, help="directory containing layer-0 through layer-23 and head")
-    parser.add_argument("--execution", choices=("layer", "position"), default="layer",
-                        help="stack loop order, position enables cohort publication")
-    parser.add_argument("--interrupt", help="position execution, abort and retry POSITION:LAYER:SITE")
+    parser.add_argument("--execution", choices=("layer", "position", "bounded"), default="layer",
+                        help="layer order, position transactions, or bounded one-node W8/W4 simulation")
+    for key, limit in LIMITS.items():
+        parser.add_argument("--" + key.replace("_", "-"), type=int,
+                            help=f"bounded execution only, default and maximum {limit}")
+    parser.add_argument("--wire-log", action="store_true",
+                        help="bounded only, log v0.1 frames and separate extensions (large output)")
+    parser.add_argument("--interrupt", help="position or bounded execution, abort and retry POSITION:LAYER:SITE")
     parser.add_argument("--output", type=Path, required=True, help="empty or new output directory")
-    parser.add_argument("--tile-cols", type=int, help="linear state columns (1..128, default 32)")
+    parser.add_argument("--tile-cols", type=int, help="linear state columns (1..128, default 32, bounded 8/16/32/64/128)")
     parser.add_argument("--inject", help="single layer rollback test at POSITION:history, :tile-N or :commit")
     args = parser.parse_args()
     out = args.output
@@ -286,11 +316,14 @@ def main():
         return 2
     out.mkdir(parents=True, exist_ok=True)
     try:
+        if args.execution != "bounded":
+            require(not args.wire_log and all(getattr(args, k) is None for k in LIMITS),
+                    "resource limits and wire logs need --execution bounded")
         if args.stack:
             result = stack(args, out)
         else:
             require(args.execution == "layer" and args.interrupt is None,
-                    "position execution requires --stack")
+                    "position or bounded execution requires --stack")
             layer = table(args.manifest)
             require(layer[0]["layer_index"] != 24, "use --stack to verify the tied head")
             with image(layer) as source:

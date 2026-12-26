@@ -254,17 +254,19 @@ struct Run {
 };
 } // namespace
 
+#include "qwen_bounded_io.hpp"
+
 int main(int argc, char** argv) {
     try {
-        require(argc == 7 + 2 * (layer_count + 1), "use siant-qwen-layer --help");
+        constexpr int common = 7 + 2 * (layer_count + 1);
+        require(argc == common || argc == common + 6, "use siant-qwen-layer --help");
         const auto ids = numbers(argv[1]);
-        Run run(static_cast<Index>(ids.size()), number(argv[2]), precision(argv[6]), argv + 7);
+        Interruption target;
         if (std::string_view(argv[3]) != "-") {
-            auto& target = run.interruption;
             target.position = number(argv[3]);
             target.layer = number(argv[4]);
             const std::string_view site = argv[5];
-            require(target.position < run.n && target.layer <= layer_count, "interruption out of range");
+            require(target.position < ids.size() && target.layer <= layer_count, "interruption out of range");
             if (site == "commit") target.fault.site = Fault::Site::commit;
             else if (target.layer < layer_count && target.layer % 4 != 3 && site == "history")
                 target.fault.site = Fault::Site::history;
@@ -272,6 +274,10 @@ int main(int argc, char** argv) {
                 target.fault = {Fault::Site::tile, number(site.substr(5))};
             else throw std::invalid_argument("invalid interruption");
         }
+        if (argc > common)
+            return run_bounded(ids, number(argv[2]), precision(argv[6]), target, argv + 7, argv + common);
+        Run run(static_cast<Index>(ids.size()), number(argv[2]), precision(argv[6]), argv + 7);
+        run.interruption = target;
         run.evaluate(ids);
         return run.report();
     } catch (const std::invalid_argument& e) {

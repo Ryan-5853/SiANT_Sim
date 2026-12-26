@@ -88,7 +88,11 @@ foreach(precision IN ITEMS W8A8 W4A8)
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
                     "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer"
                     "${${fixture}}" "Decoder.position")
-        set_tests_properties(p6.qwen_${slug}_assets PROPERTIES
+        add_test(NAME p6.qwen_bounded_${slug}_assets
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
+                    "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer"
+                    "${${fixture}}" "Decoder.bounded")
+        set_tests_properties(p6.qwen_${slug}_assets p6.qwen_bounded_${slug}_assets PROPERTIES
             LABELS "p6;qwen-experiment;model-assets" TIMEOUT 3600 RUN_SERIAL TRUE)
     endif()
 endforeach()
