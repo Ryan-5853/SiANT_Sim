@@ -140,9 +140,14 @@ void services(const Transaction& tx, Time offset) {
             blocked = nullptr;
         }
         if (e.type == "transfer_start" || e.type == "instruction_start" ||
-            e.type == "request_start" || e.type == "response_start")
+            e.type == "request_start" || e.type == "response_start" ||
+            e.type == "host_dispatch_start")
             emit(e.resource, e.slot, e.instruction);
     }
+    // A different endpoint can stop the clock before this ready batch
+    // acquires the Host. There is no command frame or service reservation.
+    if (tx.cancelled && !tx.events.empty() && tx.events.back().type == "host_dispatch_ready")
+        emit("host_dispatch_wait", {tx.ready_ns, tx.ready_ns, tx.end_ns}, no_index);
     if (blocked)
         emit("wait", {blocked->time_ns, blocked->time_ns, tx.end_ns}, blocked->instruction);
 }
@@ -193,12 +198,12 @@ void segment(const Step& s, Size offset, bool stream, bool detailed, const Hardw
         else std::cout << "null";
         if (stream) {
             std::cout << ",\"services\":[";
-            if (submitted) services(trace[i], s.start_ns);
+            if (i < trace.size()) services(trace[i], s.start_ns);
             std::cout << ']';
         }
         if (detailed || !stream) {
             std::cout << ",\"events\":[";
-            if (submitted) write_events(trace[i], s.start_ns, id, hw);
+            if (i < trace.size()) write_events(trace[i], s.start_ns, id, hw);
             std::cout << ']';
         }
         std::cout << (stream ? "}\n" : "}");

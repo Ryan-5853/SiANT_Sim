@@ -27,14 +27,15 @@ class Language(unittest.TestCase):
         self.root = Path(tmp.name)
         self.index = 0
 
-    def run_model(self, workload, *, code=0, nodes=4, **changes):
+    def run_model(self, workload, *, code=0, nodes=4, host_ns=0, **changes):
         self.index += 1
         source = CONFIGS / (workload + ".json")
-        if changes or nodes != 4:
+        if changes or nodes != 4 or host_ns:
             ex = load(source)
             ex.update(changes)
             hw = load(source.parent / ex["hardware"])
             hw["node_count"] = nodes
+            hw["host"]["dispatch_ns"] = host_ns
             (self.root / "test hw.json").write_text(json.dumps(hw))
             ex["hardware"] = "test hw.json"
             source = self.root / "test experiment.json"
@@ -83,6 +84,13 @@ class Language(unittest.TestCase):
         for step in self.validation["steps"]:
             self.assertIsNone(step["layers"])
             self.assertIsNone(step["logits"])
+        # A single node follows a single chain; every dispatch is on the
+        # critical path. Reset, probe and logits reads add no dispatch fee.
+        billed = self.run_model("tiny-zero", nodes=1, host_ns=1_000_000_000, trace=False)
+        self.assertEqual(billed["generated_ids"], full["generated_ids"])
+        self.assertEqual(billed["host_dispatches"], full["request_frames"])
+        self.assertEqual(billed["host_dispatch_wait_ns"], 0)
+        self.assertEqual(billed["sim_time_ns"], full["sim_time_ns"] + full["request_frames"] * 10**9)
         short = dict(prompt_ids=[7], max_new_tokens=4, eos_id=7, replay_ids=[7], trace=False)
         full = self.run_model("tiny-zero", **short)
         timing = self.run_model("tiny-zero", mode="timing", **short)

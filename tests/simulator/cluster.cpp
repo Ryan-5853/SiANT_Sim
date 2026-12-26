@@ -3,7 +3,89 @@
 
 namespace test {
 using namespace siant;
+
+static void host_dispatch() {
+    Hardware hw;
+    constexpr Time fee = 750'000, deadline = 500'000;
+    hw.host_dispatch_ns = fee;
+    Fabric f;
+    Endpoint m0(f.windows(), 0), m1(f.windows(), 1), m2(f.windows(), 2);
+    std::array<Endpoint*, 3> nodes{&m2, &m1, &m0};
+    for (auto* device : nodes) {
+        auto reset = Runtime(*device, hw, {}).reset(1);
+        EQ(reset.status, Status::ok);
+        EQ(reset.start_ns, 0u);
+        CHECK(reset.end_ns < fee);
+    }
+    const std::vector<LogicalBatch> work{
+        {1, {{Op::nop}}, {}}, {0, {{Op::nop}}, {}}, {2, {{Op::nop}}, {2}}
+    };
+    auto run = run_cluster(nodes, work, hw, {deadline, 0});
+    EQ(run.status, Status::ok);
+    const auto& first = run.transactions[1];
+    const auto& second = run.transactions[0];
+    const auto& third = run.transactions[2];
+    EQ(first.start_ns, fee);
+    EQ(first.ready_ns, 0u);
+    EQ(second.start_ns, fee * 2);
+    EQ(second.ready_ns, 0u);
+    EQ(third.ready_ns, first.end_ns);
+    EQ(third.start_ns, fee * 3);
+    EQ(run.elapsed, first.end_ns + fee * 2);
+    for (const auto& tx : run.transactions) {
+        EQ(tx.request_frames, 1u);
+        EQ(tx.events[0].type, "host_dispatch_ready");
+        EQ(tx.events[1].type, "host_dispatch_start");
+        EQ(tx.events[2].type, "host_dispatch_end");
+        EQ(tx.events[3].type, "request_start");
+        EQ(tx.events[3].slot.ready, tx.start_ns);
+        CHECK(tx.events[1].slot == (Slot{tx.ready_ns, tx.start_ns - fee, tx.start_ns}));
+    }
+    // Lost first response. The retry is a transport operation, so there
+    // is no second Host dispatch or second execution on the MCU.
+    auto retry = run_cluster(nodes, std::span(work).first(1), hw, {deadline, 1}, nullptr,
+        [](auto, const auto&) {
+            return [](std::uint64_t attempt, Bytes&) { return attempt > 1; };
+        });
+    EQ(retry.status, Status::ok);
+    const auto& sent = retry.transactions.front();
+    EQ(sent.request_frames, 2u);
+    EQ(sent.response_frames, 2u);
+    EQ(sent.instructions, 1u);
+    unsigned count = 0;
+    for (const auto& e : sent.events) {
+        count += e.type == "host_dispatch_start";
+        if (e.type == "request_start" && e.attempt == 2)
+            EQ(e.time_ns, fee + deadline);
+    }
+    EQ(count, 1u);
+    EQ(retry.elapsed, fee + deadline + 346'668u);
+
+    auto parallel = work;
+    parallel[2].predecessors.clear();
+    const auto seq1 = m1.next_seq(), seq2 = m2.next_seq();
+    // One frame starts. A second batch owns the dispatcher, a third is
+    // queued. Neither consumes a sequence at the endpoint or a wire byte.
+    auto failed = run_cluster(nodes, parallel, hw, {7, 0});
+    EQ(failed.status, Status::timeout);
+    EQ(failed.elapsed, fee + 7);
+    EQ(failed.failed_batch, 2u);
+    EQ(failed.transactions[1].request_frames, 1u);
+    EQ(failed.transactions[0].events.back().type, "host_dispatch_start");
+    EQ(failed.transactions[2].events.back().type, "host_dispatch_ready");
+    for (auto i : {0u, 2u}) {
+        const auto& tx = failed.transactions[i];
+        CHECK(tx.cancelled);
+        CHECK(tx.request.empty());
+        EQ(tx.end_ns, failed.elapsed);
+        EQ(tx.request_frames + tx.request_bytes + tx.response_frames + tx.response_bytes, 0u);
+    }
+    EQ(m1.next_seq(), seq1);
+    EQ(m2.next_seq(), seq2);
+}
+
 void arbitration() {
+    host_dispatch();
     Fabric f;
     Endpoint m0(f.windows(), 0), m1(f.windows(), 1), q0(f, 0), q1(f, 1);
     std::array<Endpoint*, 4> endpoints{&q1, &q0, &m1, &m0};

@@ -13,7 +13,7 @@ from contextlib import ExitStack
 
 from siant_image import load_manifest
 from siant_language import compact, describe_access, host_events, norm_traffic
-from siant_profile import (OPS, STARTS, PRIMARY, PENDING, account, intersection,
+from siant_profile import (OPS, STARTS, SHARED, PRIMARY, PENDING, account, intersection,
                            metrics as resource_totals, ratio, service, throughput, trace_writer)
 
 FRAME_COUNTS = ("request_bytes", "response_bytes", "request_frames", "response_frames",
@@ -99,7 +99,7 @@ class Trace:
                 resource = event["resource"]
                 if event["start_ns"] > event["ready_ns"]:
                     event["reason"] = resource + "_busy"
-                lane = 0 if resource in ("ddr", "control") else node + 1
+                lane = 0 if resource in SHARED else node + 1
                 self.interval(lane, resource, event.get("op", event["type"]), event["start_ns"],
                               event["end_ns"], event, "service")
             elif event["type"] == "wait_end":
@@ -154,6 +154,7 @@ class Metrics:
         self.count = Counter(dict.fromkeys((*COUNTS, "kv_read_bytes", "kv_write_bytes",
             "host_read_ns", "host_ddr_read_bytes", "host_sample_ns", "submitted_batches",
             "weight_read_bytes", "norm_read_bytes", "norm_reused_bytes",
+            "host_dispatch_busy_ns", "host_dispatch_wait_ns", "host_dispatches",
             "ddr_busy_ns", "ddr_wait_ns", "control_busy_ns", "control_wait_ns"), 0))
         for tag in ("mcu_", "control_"):
             self.count.update({tag + k: 0 for k in FRAME_COUNTS})
@@ -182,8 +183,33 @@ class Metrics:
             self.trace.interval(0, f"window-{i}", f"generation {gen}", start, end,
                                 dict(event, window=i, generation=gen), "window")
 
+    def dispatch(self, row, limit):
+        # Process the ready-to-wire prefix before testing for tx. A cutoff
+        # can leave a queued or partly served batch with no physical frame.
+        lane, ready, start, finish, _ = row["services"][0]
+        node = row["node"]
+        previous = self.accounted[node]
+        wire = row["tx"]["start_ns"] if row["tx"] else limit
+        end = min(finish, limit)
+        if not previous <= ready <= start <= end <= wire <= limit:
+            raise RuntimeError("invalid Host dispatch interval")
+        if lane == "host_dispatch":
+            self.count["host_dispatches"] += 1
+            self.count["host_dispatch_busy_ns"] += end - start
+            self.count["host_dispatch_wait_ns"] += start - ready
+        else:
+            self.count["host_dispatch_wait_ns"] += end - ready
+        parts = self.nodes[node]["primary_ns"]
+        gate = row["predecessors"] or row["position"]
+        parts["barrier" if gate else "idle"] += ready - previous
+        parts["barrier"] += end - ready
+        parts["port_busy"] += wire - end
+        self.accounted[node] = wire
+
     def record(self, row, limit):
         tx = row["tx"]
+        if row["services"] and row["services"][0][0] in ("host_dispatch", "host_dispatch_wait"):
+            self.dispatch(row, limit)
         if tx is None:
             return
         n = self.frame(tx)
@@ -208,6 +234,8 @@ class Metrics:
         n["primary_ns"]["barrier" if gate else "idle"] += when - previous
         n["primary_ns"]["port_busy"] += low - when
         for lane, ready, start, finish, i in row["services"]:
+            if lane == "host_dispatch":
+                continue
             end = min(limit, finish)
             duration = end - start
             if duration < 0 or start < ready:

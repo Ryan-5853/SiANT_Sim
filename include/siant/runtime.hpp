@@ -24,6 +24,9 @@ struct Hardware {
     Lane control{100'000'000, 1000, 0};
     Lane ddr{320'000'000, 200, 100};
     std::shared_ptr<const CpuCostProfile> cpu_cost;
+    // Optional shared Host cost per ready logical batch. Link bring-up,
+    // direct Runtime transactions and transport retries bypass the planner.
+    Time host_dispatch_ns = 0;
 };
 struct Policy {
     Time timeout_ns = 1'000'000'000;

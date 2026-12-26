@@ -47,8 +47,14 @@ def interval_cases(t, bindir):
 
 
 def resource_checks(t, run, model):
-    nodes = run["nodes"]
     elapsed = run["sim_time_ns"]
+    t.assertLessEqual(run["host_dispatch_busy_ns"], elapsed)
+    t.assertGreaterEqual(run["host_dispatch_wait_ns"], 0)
+    t.assertEqual(run["host_dispatch_utilization"],
+                  run["host_dispatch_busy_ns"] / elapsed if elapsed else None)
+    if not run["host_dispatches"]:
+        t.assertEqual(run["host_dispatch_busy_ns"], 0)
+    nodes = run["nodes"]
     for n in nodes:
         parts = n["primary_ns"]
         t.assertEqual(set(parts), set(KEYS))

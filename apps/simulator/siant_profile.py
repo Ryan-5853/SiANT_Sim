@@ -3,7 +3,9 @@
 import struct
 from collections import defaultdict
 
-STARTS = {"request_start", "response_start", "instruction_start", "transfer_start"}
+STARTS = {"request_start", "response_start", "instruction_start", "transfer_start",
+          "host_dispatch_start"}
+SHARED = ("control", "ddr", "host_dispatch")
 OPS = {4: "WAIT", 16: "LOAD", 17: "STORE", 20: "LOAD_ASYNC", 21: "STORE_ASYNC",
        33: "GEMV.I8", 35: "ADD", 36: "MUL", 38: "RMSNORM", 40: "SILU", 41: "ROPE",
        42: "QUANTIZE", 43: "DEQUANTIZE.I32", 44: "ATT_STEP", 45: "ATT_END", 46: "UNPACK4",
@@ -172,6 +174,7 @@ def metrics(result, objects, model=None):
     """Normalize resource summaries without retaining a decoder batch log."""
     nodes = result["nodes"]
     elapsed = result["sim_time_ns"]
+    result["host_dispatch_utilization"] = ratio(result["host_dispatch_busy_ns"], elapsed)
     for node in nodes:
         if sum(node["primary_ns"].values()) != elapsed or min(node["primary_ns"].values()) < 0:
             raise RuntimeError("primary time does not cover the observation exactly")
@@ -202,7 +205,7 @@ def metrics(result, objects, model=None):
     result["effective_macs_per_second"] = throughput(effective, elapsed) if effective is not None else None
 
 
-def plan_metrics(result, plan, parts):
+def plan_metrics(result, plan, parts, releases):
     """The P3 and Tiny plans fit in memory, including both endpoint chains."""
     phases, objects = plan["batches"], plan["allocations"]
     model = plan.get("model")
@@ -218,7 +221,10 @@ def plan_metrics(result, plan, parts):
         i = tx["node"]
         phase = phases[tx["batch"] - 1] if tx["batch"] else None
         gated = phase and (phase["predecessors"] or phase.get("position", 0))
-        parts[i].extend(dependency_gap(tx["start_ns"], tx["ready_ns"], previous[i], gated))
+        # Host dispatch precedes the command port. A batch only competes
+        # for the wire after its dispatch service has ended.
+        ready = releases.pop(tx["batch"], (i, tx["ready_ns"]))[1]
+        parts[i].extend(dependency_gap(tx["start_ns"], ready, previous[i], gated))
         parts[i].append((tx["start_ns"], tx["end_ns"], PENDING))
         previous[i] = max(previous[i], tx["end_ns"])
         if phase and "position" in phase:
@@ -233,6 +239,10 @@ def plan_metrics(result, plan, parts):
                                 for o in weights.values())
             if is_weight:
                 read += tx["ddr_read_bytes"]
+    for node, release in releases.values():
+        # Stop while a dispatched batch waits for the command port.
+        if release < result["sim_time_ns"]:
+            parts[node].append((release, result["sim_time_ns"], 5))
     for step in result.get("positions", []):
         if step["host_start_ns"] is not None:
             for i in range(len(nodes)):
@@ -269,7 +279,7 @@ def trace_writer(repetition, count, emit):
                                "args": {"name": f"run {repetition} / {name}"}})
             key = (pid, resource)
             if key not in thread_ids:
-                # The fixed plans use at most 16 windows plus 2 shared lanes
+                # The fixed plans use at most 16 windows plus 3 shared lanes
                 # or 5 lanes on a single MCU.
                 tid = 64 * pid + 1 + sum(other == pid for other, _ in thread_ids)
                 thread_ids[key] = tid
@@ -297,6 +307,7 @@ def summarize(result, events, plan, repetition, trace):
     interval = trace_writer(repetition, len(nodes), chrome.append if trace else None)
     lanes = defaultdict(list)
     waiting = defaultdict(int)
+    queued, releases = {}, {}
     windows = {}
     blocked = {}
     window_time = 0
@@ -330,6 +341,8 @@ def summarize(result, events, plan, repetition, trace):
                 if record["op"] == 43 and record["fmt"] == 2:
                     event["op"] = "DEQUANTIZE.I8"
         op = record["op"] if record else None
+        if kind == "host_dispatch_ready":
+            queued[event["batch"]] = (node, event["ready_ns"])
         if kind in STARTS:
             if event["end_ns"] > elapsed:
                 event["scheduled_end_ns"] = event["end_ns"]
@@ -337,12 +350,16 @@ def summarize(result, events, plan, repetition, trace):
                 event["incomplete"] = True
             begin, end = event["start_ns"], event["end_ns"]
             delay = begin - event["ready_ns"]
-            if event.get("origin") == "host":
+            if resource == "host_dispatch":
+                queued.pop(event["batch"])
+                parts[node].append((event["ready_ns"], end, BARRIER))
+                releases[event["batch"]] = (node, end)
+            elif event.get("origin") == "host":
                 for section in parts:
                     section.append((begin, end, BARRIER))
             else:
                 service(parts[node], resource, event["ready_ns"], begin, end)
-            global_lane = resource in ("control", "ddr")
+            global_lane = resource in SHARED
             lane = (None if global_lane else node, resource)
             if lanes[lane] and lanes[lane][-1][1] > begin:
                 raise RuntimeError(f"overlap on exclusive resource {lane}")
@@ -408,7 +425,11 @@ def summarize(result, events, plan, repetition, trace):
         row["dma_utilization"] = ratio(row["dma_busy_ns"], elapsed)
     for key in ("gemv_calls", "cpu_busy_ns", "dma_busy_ns", "overlap_ns", "wait_ns"):
         result[key] = sum(n[key] for n in nodes)
-    for name in ("ddr", "control"):
+    for node, ready in queued.values():
+        parts[node].append((ready, elapsed, BARRIER))
+        waiting[None, "host_dispatch"] += elapsed - ready
+    result["host_dispatches"] = len(lanes[None, "host_dispatch"])
+    for name in SHARED:
         key = (None, name)
         result[name + "_busy_ns"] = busy(key)
         result[name + "_wait_ns"] = waiting[key]
@@ -417,7 +438,7 @@ def summarize(result, events, plan, repetition, trace):
     result["overlap_fraction"] = ratio(result["overlap_ns"], result["dma_busy_ns"])
     result["macs_per_second"] = throughput(result["macs"], elapsed)
     result["ddr_Bps"] = throughput(result["ddr_read_bytes"] + result["ddr_write_bytes"], elapsed)
-    plan_metrics(result, plan, parts)
+    plan_metrics(result, plan, parts, releases)
     result["output_f32"] = None
     if result["numeric_checked"]:
         raw = bytes.fromhex(result["output_hex"])

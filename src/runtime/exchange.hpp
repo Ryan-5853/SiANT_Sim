@@ -28,10 +28,23 @@ public:
         tx_.request = encode_request(route, batch);
     }
 
-    void start(std::function<void(Status)> done = {}) {
+    void start(std::function<void(Status)> done = {}, Resource* host = nullptr) {
         done_ = std::move(done);
         tx_.ready_ns = clock_.now();
-        send();
+        if (!host || !hw_.host_dispatch_ns) {
+            send();
+            return;
+        }
+        // Host owns one non-preemptive dispatcher. Its queue precedes the
+        // command port, so neither wait consumes a first-bit timeout budget.
+        const auto t = tx_.ready_ns;
+        record("host_dispatch_ready", "host_dispatch", {t, t, t}, 0);
+        host->request(clock_, key_, hw_.host_dispatch_ns,
+            [this](Slot s) { record("host_dispatch_start", "host_dispatch", s, 0); },
+            [this](Slot s) {
+                record("host_dispatch_end", "host_dispatch", s, 0);
+                send();
+            });
     }
 
     Transaction take() { return std::move(tx_); }

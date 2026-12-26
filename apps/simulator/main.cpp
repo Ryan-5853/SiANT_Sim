@@ -187,12 +187,17 @@ int simulate(const Hardware& hw, Policy policy, bool numeric) {
 int main(int argc, char** argv) {
     using namespace simulation;
     try {
+        Hardware hardware;
+        if (argc == 30 || argc == 39) {
+            hardware.host_dispatch_ns = number<Time>(argv[--argc]);
+            if (hardware.host_dispatch_ns > 1'000'000'000)
+                throw std::invalid_argument("host dispatch outside supported range");
+        }
         if (argc != 13 && argc != 25 && argc != 29 && argc != 35 && argc != 37 && argc != 38)
             throw std::invalid_argument("invoke siant-sim --help for usage");
         const std::string_view mode = argv[1];
         if (mode != "full" && mode != "timing" && mode != "functional")
             throw std::invalid_argument("unsupported execution mode");
-        Hardware hardware;
         hardware.pools = {number<std::uint32_t>(argv[2]), number<std::uint32_t>(argv[3])};
         hardware.clock_hz = number<std::uint32_t>(argv[4]);
         hardware.baud = number<std::uint32_t>(argv[5]);

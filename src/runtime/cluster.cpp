@@ -83,6 +83,7 @@ Schedule run_cluster(std::span<Endpoint* const> endpoints,
     Schedule result;
     std::vector<std::unique_ptr<detail::Exchange>> active(plan.size());
     Clock clock;
+    Resource host;
     Links shared;
     std::array<Links, 32> local;
     if (history) {
@@ -117,7 +118,7 @@ Schedule run_cluster(std::span<Endpoint* const> endpoints,
                 const Key key{plan[next].endpoint, next + 1, 0};
                 clock.post(clock.now(), Phase::arrive, key, [&, next] { submit(next); });
             }
-        });
+        }, &host);
     };
     for (std::uint32_t i = 0; i < plan.size(); ++i) if (!graph.pending[i]) submit(i);
     while (result.status == Status::ok && clock.step()) {}
@@ -134,6 +135,7 @@ Schedule run_cluster(std::span<Endpoint* const> endpoints,
         tx = active[i]->take();
         if (result.status != Status::ok && !tx.end_ns) {
             tx.cancelled = true;
+            if (!tx.request_frames) tx.request.clear();
             tx.end_ns = result.elapsed;
             tx.elapsed = tx.end_ns - tx.ready_ns;
         }

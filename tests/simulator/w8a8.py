@@ -184,6 +184,10 @@ class Cluster(unittest.TestCase):
         self.assertEqual(functional["output_hex"], run["output_hex"])
 
     def variants(self):
+        for invalid in (-1, 1_000_000_001, 1.5, True, "40", None):
+            self.hw["host"]["dispatch_ns"] = invalid
+            self.assertIn("host.dispatch_ns", self.run_model(code=2)["error"])
+        self.hw["host"]["dispatch_ns"] = 0
         serial = self.run_model(schedule="serial", trace=False)
         self.numbers(serial)
         self.assertEqual(serial["overlap_ns"], 0)
@@ -218,6 +222,7 @@ class Cluster(unittest.TestCase):
         self.numbers(self.run_model(trace=False))
 
     def stress(self):
+        self.host_dispatch()
         # Every group of four weights nearly saturates the shared service.
         # A 1 s deadline applies to each batch, not the whole 16+ s run.
         self.hw["ddr"]["bandwidth_Bps"] = 1_000_000
@@ -243,6 +248,38 @@ class Cluster(unittest.TestCase):
             self.assertEqual(set(identities), {1, 2})
             self.assertEqual(len(identities[1]), len(identities[2]))
             self.assertTrue(identities[1].isdisjoint(identities[2]))
+
+    def host_dispatch(self):
+        fee = 400
+        self.hw["host"]["dispatch_ns"] = fee
+        full = self.run_model()
+        self.numbers(full)
+        events = [json.loads(line) for line in (self.output / "events.jsonl").read_text().splitlines()]
+        starts = [e for e in events if e["type"] == "host_dispatch_start"]
+        ports = {e["batch"]: e for e in events if e["type"] == "request_start"}
+        self.assertEqual(len(starts), len(full["batches"]))
+        self.assertEqual(full["host_dispatches"], 548)
+        self.assertEqual(full["host_dispatch_busy_ns"], len(starts) * fee)
+        self.assertEqual(full["host_dispatch_wait_ns"], sum(e["start_ns"] - e["ready_ns"] for e in starts))
+        batches = {b["batch"]: b for b in full["batches"]}
+        free = 0
+        for slot in starts:
+            b = batches[slot["batch"]]
+            self.assertEqual(slot["attempt"], 0)
+            self.assertEqual(b["ready_ns"], slot["ready_ns"])
+            self.assertEqual(slot["start_ns"], max(free, slot["ready_ns"]))
+            free = slot["end_ns"]
+            self.assertEqual(free, slot["start_ns"] + fee)
+            self.assertEqual(ports[b["batch"]]["ready_ns"], free)
+            self.assertGreaterEqual(b["start_ns"], free)
+        self.assertGreater(full["control_wait_ns"], 0)
+        self.assertGreater(full["host_dispatch_wait_ns"], 0)
+        for mode in ("timing", "functional"):
+            replay = self.run_model(mode=mode, trace=False)
+            for key in ("nodes", "batches", "sim_time_ns", "host_dispatch_busy_ns",
+                        "host_dispatch_wait_ns", "host_dispatches"):
+                self.assertEqual(replay[key], full[key])
+        self.hw["host"]["dispatch_ns"] = 0
 
     def interruption(self):
         failed = self.run_model(code=3, timeout_ns=500_000, max_retries=0)
@@ -270,6 +307,20 @@ class Cluster(unittest.TestCase):
         self.assertEqual(retried["ddr_read_bytes"], 16_810_000)
         self.assertEqual(retried["ddr_write_bytes"], 16_384)
         self.assertEqual(retried["sim_time_ns"], max(b["end_ns"] for b in retried["batches"]))
+        self.hw["host"]["dispatch_ns"] = 2_000_000
+        failed = self.run_model(code=3, timeout_ns=500_000, max_retries=0)
+        events = [json.loads(line) for line in (self.output / "events.jsonl").read_text().splitlines()]
+        ready = {e["batch"]: e["time_ns"] for e in events if e["type"] == "host_dispatch_ready"}
+        owned = [e for e in events if e["type"] == "host_dispatch_start"]
+        self.assertGreater(len(ready), len(owned))
+        self.assertEqual(len(owned), failed["host_dispatches"])
+        self.assertEqual(failed["request_frames"], len(owned) - 1)
+        self.assertTrue(owned[-1]["incomplete"])
+        self.assertEqual(owned[-1]["end_ns"] - owned[-1]["start_ns"], 500_000)
+        self.assertEqual(failed["host_dispatch_busy_ns"], failed["sim_time_ns"])
+        granted = sum(e["start_ns"] - ready.pop(e["batch"]) for e in owned)
+        pending = sum(failed["sim_time_ns"] - t for t in ready.values())
+        self.assertEqual(failed["host_dispatch_wait_ns"], granted + pending)
 
 
 if __name__ == "__main__":

@@ -111,6 +111,49 @@ class Decoder(unittest.TestCase):
             for key in ("sim_time_ns", "batches_sha256", "nodes", "submitted_batches",
                         "kv_read_bytes", "kv_write_bytes", "weight_read_bytes"):
                 self.assertEqual(timing[key], paired[key])
+        self.hw["host"]["dispatch_ns"] = 25_000
+        billed = self.invoke(0, schedule="paired")
+        self.assertEqual(read(self.folder / "validation.json")["steps"][0]["logits"], baseline["logits"])
+        self.assertEqual(billed["host_dispatches"], paired["submitted_batches"])
+        self.assertEqual(billed["host_dispatch_busy_ns"], billed["host_dispatches"] * 25_000)
+        self.assertGreater(billed["host_dispatch_wait_ns"], 0)
+        self.assertGreater(billed["sim_time_ns"], paired["sim_time_ns"])
+        replay = self.invoke(0, schedule="paired", mode="timing")
+        for key in ("sim_time_ns", "batches_sha256", "nodes", "host_dispatches",
+                    "host_dispatch_busy_ns", "host_dispatch_wait_ns"):
+            self.assertEqual(replay[key], billed[key])
+        self.hw["host"]["dispatch_ns"] = 2_000_000
+        stop = self.invoke(3, schedule="paired", mode="timing", timeout_ns=550_000,
+                           max_retries=0, ledger="full")
+        waiting = busy = starts = submitted = pending = 0
+        with (self.folder / "batches.jsonl").open() as lines:
+            for line in lines:
+                row = json.loads(line)
+                if not row["services"]:
+                    self.assertIsNone(row["tx"])
+                    continue
+                lane, ready, start, end, _ = row["services"][0]
+                if lane == "host_dispatch_wait":
+                    self.assertIsNone(row["tx"])
+                    waiting += end - ready
+                    pending += 1
+                    continue
+                self.assertEqual(lane, "host_dispatch")
+                starts += 1
+                waiting += start - ready
+                busy += min(end, stop["sim_time_ns"]) - start
+                if row["tx"]:
+                    self.assertGreaterEqual(row["tx"]["start_ns"], end)
+                    submitted += 1
+                else:
+                    self.assertGreater(end, stop["sim_time_ns"])
+        self.assertEqual((pending, starts, submitted), (2, 22, 21))
+        self.assertEqual(stop["request_frames"], submitted)
+        self.assertEqual(stop["submitted_batches"], submitted)
+        self.assertEqual(stop["host_dispatches"], starts)
+        self.assertEqual(stop["host_dispatch_wait_ns"], waiting)
+        self.assertEqual(stop["host_dispatch_busy_ns"], busy)
+        self.assertEqual(stop["past"], 0)
         self.hw["command"]["max_records"] = 7
         self.assertIn("max_records", self.invoke(2, schedule="paired")["error"])
 

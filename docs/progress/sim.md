@@ -62,7 +62,7 @@ ctest --test-dir build/p3-release -L p3 --output-on-failure --no-tests=error
 build/p3-release/bin/siant-sim --experiment configs/experiments/p3-w8a8.json --output runs/p3
 ```
 
-同一 `bin/` 目录保留 `siant-sim`、`siant-sim-engine` 和 `siant_profile.py`。默认档见 [p3-w8a8](../../configs/experiments/p3-w8a8.json) 和 [lab-4](../../configs/hardware/lab-4.json)。固定数据按[仿真手册 §3.2](../SIMULATION.md#32-四节点-4096--4096-w8a8-gemv) 生成。允许 `rows` 取 4096 或 4099，K 固定为 4096。硬件支持 1、2、4 或 8 节点，每个节点有独立 UART 和单个半双工数据口，整个集群共享一条控制链路和一个 DDR 服务。Host 调度成本为 0。
+同一 `bin/` 目录保留 `siant-sim`、`siant-sim-engine` 和 `siant_profile.py`。默认档见 [p3-w8a8](../../configs/experiments/p3-w8a8.json) 和 [lab-4](../../configs/hardware/lab-4.json)。固定数据按[仿真手册 §3.2](../SIMULATION.md#32-四节点-4096--4096-w8a8-gemv) 生成。允许 `rows` 取 4096 或 4099，K 固定为 4096。硬件支持 1、2、4 或 8 节点，每个节点有独立 UART 和单个半双工数据口，整个集群共享一条控制链路和一个 DDR 服务。默认硬件档的 Host 调度成本为 0。
 
 - `manifest.json` 记录实际配置、单位、来源与构建。打开 `plan.json` 可从对象的 `key` 定位各批次的 `reads`、`writes` 和精确 `ranges`。批次记录端点内顺序、前驱、指令、行区间。窗口表给出代次及交接前后状态，异步操作另列要由 WAIT 回收的本地事件。
 - `result.json` 的 `batches` 按全局批次 ID 列出请求与应答原帧、时钟、序号、指令和载荷。重试增加物理帧数，逻辑批次不变。超时根因保留 TIMEOUT，其他已启动且被中止的批次标为 CANCELLED，结束时刻取全局停止点。失败时传输字节表示已开始的事务尺寸，不保证数据可读。
@@ -110,7 +110,7 @@ P4 除沿用 P3 的三个程序文件外，同目录还需 `siant_language.py` �
 
 - 同步 MCU 原语经批次预检与派发，在完成点发布本地写入。动态量化按完整激活取尺度，权重按行取尺度，整数点积逐项检查 I32 范围。W4A8 保留共享 embedding 的 I8 版本，其余矩阵由显式 UNPACK4 展开至受预算限制的 DTCM。F32 和量化路径都将 KV 作为 F32 保存。
 - 归一化、残差与 SwiGLU 由设备执行。每节点独占一个窗口，投影按输出行切分，各分片汇合后推进。每组查询头复用同一段 K/V，当前层所有 K、V 分片的 FLUSH 成功后才读取历史。设备状态占用实际本地存储。跨批次检查查询地址、维度、缩放、FIRST 和状态区，禁止中途改写活动查询。
-- 每位置都保存独立的层检查点并读取一次完整 logits。Host 读取计入共享 DDR 载荷与换向，采样成本合成设为 0。计时从首个工作请求开始，不含模型准备、探测、RESET 或 tokenizer。名字为 `ttft_ns` 的指标仅覆盖该已加载设备路径。无采样时不计算首个输出时间，不足两次输出时不计算稳态速率。
+- 每位置都保存独立的层检查点并读取一次完整 logits。Host 读取计入共享 DDR 载荷与换向，采样成本合成设为 0。计时从首个工作批次就绪开始，不含模型准备、探测、RESET 或 tokenizer。名字为 `ttft_ns` 的指标仅覆盖该已加载设备路径。无采样时不计算首个输出时间，不足两次输出时不计算稳态速率。
 - `validation.json` 按位置和层保存展开的 Q、旋转后 Q 和 K、V、各头结果、两次残差及最终 logits。用独立的整段因果参考比较，浮点门槛取 atol=0.0001、rtol=0.001，首差记录层、头、元素和提交批次。`summary.json` 与 `validation-summary.json` 省去大向量和报文。Timing 的向量和数值判定留空。
 
 ### 验证记录
@@ -335,7 +335,7 @@ P3、Tiny 和 decoder 在每次运行的 `nodes[i].primary_ns` 中按同一优�
 | ddr_contention | 共享 DDR 已就绪至获准服务的排队区间 |
 | port_busy | 通信和数据口已就绪至实际启动的排队区间 |
 | window_not_ready | PREFETCH 或 FLUSH 正在使用 DDR，窗口尚未交给下一方 |
-| barrier | 本节点有前驱或前位置约束的批次在等待就绪，或本位置完成后等所有节点收尾和 Host 读取 |
+| barrier | 本节点等待前驱、前位置或 Host 派发，或本位置完成后等所有节点收尾和 Host 读取 |
 | idle | 没有上述依据的剩余区间 |
 
 长上下文的 decoder 在每条无重叠的节点事务链上流式结算，事务内部保留并发区间。P3 可在同一节点上并行发起控制和 MCU 批次，因此按所有实际区间作事件扫描。失败时只计截至本次观察终点的占用，未完成写回不增加提交数。`tests/simulator/resource_checks.py` 用独立逐纳秒计数与 100 组随机短区间检查分类、重叠和截断。
@@ -344,3 +344,13 @@ P3、Tiny 和 decoder 在每次运行的 `nodes[i].primary_ns` 中按同一优�
 - `executed_macs` 是已有的实际指令工作量。`effective_macs` 只计已产出结果所需的数学乘加。P3 为 M × K，中断无完整结果时为 null。decoder 对 n 个已提交位置计入所有线性投影和完整词表，另有 n × (n + 1) × 层数 × 隐藏宽度次因果 QK 和 PV 乘加。分母非零时输出 `effective_macs_per_second`。未参与提交的失败尝试仍计入实际负载。
 - `weight_read_factor` 按权重及其行尺度的实际 DDR 读取量除以不同权重字节量，P3 对应 W 和 S。仅访问部分权重且没有完整结果时不推断其分母。`cpu_busy_max_over_mean` 为最忙节点与节点均值之比。
 - Linux Release 第一次复核 P3、P4、P5、P6 和独立四节点测试共 31/31 通过。P3 的单次最长占窗为 2,997,348 ns。四节点 SmolLM2 W8A8 paired 八位置总时长 12,053,209,182 ns，跨节点合计 48,212,836,728 ns，含命令及控制帧 17,741,953,968 ns、显式等待 12,220,842,464 ns。共完成 1,077,083,136 次有效乘加，单次最长占窗 3,163,420 ns。数据基于合成成本，均未使用板级测量。
+
+## Host 派发与在途取消
+
+P3、Tiny 和 decoder 支持在硬件 JSON 中设置 `host.dispatch_ns`，取值为 0 到 1,000,000,000 的整数。默认档为 0，走原有事件队列，省略派发器及其事件。P1、P2 使用独立链路入口，对非零值报 CONFIG。此项为合成敏感性参数，硬件尚未校准。
+
+- 全局只有一个 Host 派发器。批次的 `ready_ns` 是前驱全部完成的时刻，随后按就绪时刻、端点和批次号排队。Host 服务结束后，命令才能申请控制口或对应 MCU 的 UART。批次 `start_ns` 仍为第一帧首位上链时刻，超时从该时刻起算。重发沿用准备好的帧。探测、RESET、重发及 logits 读取均不重复收派发费。
+- `host_dispatches` 为已开始的服务数。服务途中终止仍计一次，`host_dispatch_busy_ns` 只累计终止前的区间，除以观察时长得到 `host_dispatch_utilization`。`host_dispatch_wait_ns` 汇总每个已就绪批次实际等待派发器的时间，含运行终止时仍未获服务的批次。并发等待可使总等待大于观察时长。已派发、仍在排队等待线缆时归入 `port_busy`。同节点另有执行中的指令或 DMA 时，主因仍按上表优先级计算。
+- 原始轨迹增加 `host_dispatch_ready`、`host_dispatch_start`、`host_dispatch_end`。它们的 `attempt` 为 0。decoder 的 `services` 保留已开始的 `host_dispatch`，取消时尚在排队的记录标为 `host_dispatch_wait`。未开始发帧的批次其 `tx` 仍为空，不产生设备序号、命令字节或超时计数。
+- 四节点 P3 以每次 400 ns 复测，548 次服务共 219,200 ns，累计等待 104,800 ns，运行时间 104,271,705 ns。改为 2,000,000 ns，命令超时 500,000 ns、无重试时，第 30 次服务进行 500,000 ns 即停止。只发出 29 帧，已用服务 58,500,000 ns，累计等待 190,496,880 ns。
+- 令每次 25,000 ns，Tiny Dense 五位置为 309,057,455 ns，四节点 SmolLM2 W8A8 paired 单位置 [504] 为 1,617,542,774 ns。默认成本为 0 时 P3、Tiny Dense 和 SmolLM2 W8A8 paired 八位置分别保持 104,242,505、254,050,815 和 12,053,209,182 ns。相同输入重跑后，计划、已启用的事件轨迹、完整数值验证文件与批次摘要均和改动前一致。

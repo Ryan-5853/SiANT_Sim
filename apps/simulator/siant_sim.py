@@ -181,7 +181,8 @@ def shared_resources(hw, path, workload):
         string(hw["scheduler"]["policy"], f"{path}.scheduler.policy", ("ready-fifo",))
     if "host" in hw:
         fields(hw["host"], f"{path}.host", ("dispatch_ns",))
-        integer(hw["host"]["dispatch_ns"], f"{path}.host.dispatch_ns", 0, 0)
+        maximum = 1_000_000_000 if workload in ("gemv-4096-w8a8", *TINY, *REAL) else 0
+        integer(hw["host"]["dispatch_ns"], f"{path}.host.dispatch_ns", 0, maximum)
 
 
 def cpu_coefficients(path, hw, manifest):
@@ -307,6 +308,8 @@ def native_arguments(ex, hw, image="-", *, coefficients):
                  ids("prompt_ids"), ids("forced_ids"), ex["max_new_tokens"],
                  ids("replay_ids"), ex.get("eos_id", "-"), image, ex["schedule"],
                  ex["windows_per_node"], ex["norm_policy"])
+    if hw.get("host", {}).get("dispatch_ns"):
+        args += (hw["host"]["dispatch_ns"],)
     engine = Path(__file__).resolve().with_name("siant-sim-engine")
     return [engine, *map(str, args)]
 
