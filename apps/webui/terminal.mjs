@@ -22,6 +22,35 @@ export function missingFrames(frames, through) {
   return ranges;
 }
 
+const issues = {
+  CRC: 'CRC 校验失败', HEADER: '帧头或端点不符', LENGTH: '帧长不符', PAYLOAD: '应答内容无效',
+  FIELDS: '容量、运行代或序号不符', SEQUENCE: '并非本次探测的应答',
+};
+
+export function describeReport(frame) {
+  if (frame.report_issue) return 'REPORT 应答 · ' +
+    (issues[frame.report_issue] ?? '校验失败') + ' · 保留上次有效观测';
+  const bytes = bytesOf(frame.hex);
+  const view = new DataView(bytes.buffer);
+  const crc = view.getUint32(48, true).toString(16).toUpperCase().padStart(8, '0');
+  const endpoint = '0x' + bytes[5].toString(16).toUpperCase().padStart(2, '0');
+  const report = frame.report;
+  const detail = report ? `校验通过 · OK · ${report.state} · 当前代 ${report.current_epoch} · 下个序号 ${report.next_seq} · AXI ${report.axi_bytes / 1024} KiB · DTCM ${report.dtcm_bytes / 1024} KiB` : '请求';
+  return `ISA ${bytes[2]}.${bytes[3]} · REPORT 0x03 · 端点 ${endpoint} · ${bytes.length} B · ` +
+    `epoch ${view.getUint32(8, true)} · seq ${view.getUint32(12, true)} · CRC ${crc} · ${detail}`;
+}
+
+function sent(receipt) {
+  const tx = 'TX #' + receipt.tx_frame_seq;
+  const rx = receipt.rx_frame_seq ? ' · RX #' + receipt.rx_frame_seq : '';
+  if (receipt.probe_error) {
+    const cause = receipt.probe_error === 'NO_RESPONSE' ? '未应答' :
+      issues[receipt.report_issue] ?? '校验失败';
+    return tx + rx + ' · ' + cause + '，保留上次观测';
+  }
+  return tx + ' 已送达模拟串口 · ' + receipt.length + ' B' + rx;
+}
+
 export class Terminal {
   session = null;
   drafts = new Map();
@@ -49,6 +78,11 @@ export class Terminal {
       if (!this.paused) this.renderLog();
     };
     $('#export').onclick = () => this.download();
+    const log = $('#frames');
+    new ResizeObserver(() => {
+      // Rotating a phone may wrap a hex dump onto several new lines.
+      if (!this.paused) log.scrollTop = log.scrollHeight;
+    }).observe(log);
     setInterval(() => this.renew(), 6000);
   }
 
@@ -197,11 +231,16 @@ export class Terminal {
     this.busy = true;
     this.controls();
     set('#receipt', '正在提交…');
+    $('#receipt').classList.remove('invalid');
+    const current = this.session;
     try {
       const result = await this.request('/messages', { ...message, client_message_id: crypto.randomUUID() });
-      set('#receipt', `已送达模拟串口 · ${result.length} B`);
+      if (current !== this.session) return;
+      set('#receipt', sent(result));
+      $('#receipt').classList.toggle('invalid', !!result.probe_error);
       if (!this.command) $('#draft').value = '';
     } catch (error) {
+      if (current !== this.session) return;
       if (['STALE_SESSION', 'QUARANTINED'].includes(error.code)) this.expired(error.message);
       else set('#receipt', errorText(error));
     } finally {
@@ -291,6 +330,7 @@ export class Terminal {
     $('#pause').setAttribute('aria-pressed', 'false');
     set('#pause', '暂停滚动');
     set('#receipt', '');
+    $('#receipt').classList.remove('invalid');
     this.renderLog();
   }
 
@@ -312,14 +352,12 @@ export class Terminal {
       const bytes = hex ? frame.hex.match(/../g).join(' ').toUpperCase() : new TextDecoder().decode(bytesOf(frame.hex));
       row.innerHTML = '<time></time><b></b><span></span>';
       row.children[0].textContent = stamp;
-      row.children[1].textContent = frame.direction.toUpperCase();
+      row.children[1].textContent = frame.direction.toUpperCase() + ' #' + frame.frame_seq;
       row.children[2].textContent = this.command && !hex ? `${frame.length} B` : bytes;
       if (this.command) {
         const parsed = document.createElement('small');
-        const report = frame.report;
-        parsed.textContent = 'ISA 0.1 · REPORT 0x03 · epoch 0 · seq 0 · CRC ' +
-          frame.hex.slice(-8).match(/../g).reverse().join('').toUpperCase() +
-          (report ? ` · 校验通过 · OK · ${report.state} · 当前代 ${report.current_epoch} · 下个序号 ${report.next_seq} · AXI ${report.axi_bytes / 1024} KiB · DTCM ${report.dtcm_bytes / 1024} KiB` : ' · 请求');
+        parsed.textContent = describeReport(frame);
+        if (frame.report_issue) row.classList.add('invalid');
         row.append(parsed);
       }
       log.append(row);

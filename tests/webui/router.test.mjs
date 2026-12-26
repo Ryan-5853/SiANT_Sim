@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { crc32 } from 'node:zlib';
 import { Cluster } from '../../apps/manager/cluster.mjs';
+import { mockReport } from '../../apps/manager/isa.mjs';
 import { Arbiter } from '../../apps/manager/debug/arbiter.mjs';
 import { applyEvent, stateOf } from '../../apps/webui/state.mjs';
 
@@ -118,6 +120,69 @@ test('one deduplicated safe poll waits for the terminal, Host keeps progressing,
   assert.equal(cluster.get('sim-c').fields.axi.source, 'report');
   for (const event of cluster.history) assert.equal(applyEvent(snapshot, event), 'updated');
   assert.deepEqual(snapshot.routers, cluster.snapshot().routers);
+});
+
+test('terminal probe failure has a stable receipt and cannot refresh, relabel or replay observations', () => {
+  const { router, cluster, advance } = rig();
+  const lease = router.acquire('sim-c', 'siant');
+  const tx = id => router.exchange(lease, lease.token, { ...report, client_message_id: id });
+  const frames = () => router.subscribe(lease, lease.token, 0).frames;
+  const initial = structuredClone(cluster.get('sim-c').fields);
+  advance(2000);
+  router.reports.faults.set('sim-c', 'timeout');
+  const missed = tx('timeout');
+  assert.equal(missed.probe_error, 'NO_RESPONSE');
+  assert.equal(missed.tx_frame_seq, 1);
+  assert.equal(missed.rx_frame_seq, null);
+  assert.equal(router.receive(lease, mockReport(2, 'FAULT', 1, 3), 'timeout'), false);
+  router.reports.faults.set('sim-c', 'bad_crc');
+  const invalid = tx('crc');
+  assert.equal(invalid.probe_error, 'INVALID_REPORT');
+  assert.equal(invalid.report_issue, 'CRC');
+  assert.equal(invalid.tx_frame_seq, 2);
+  assert.equal(invalid.rx_frame_seq, 3);
+  assert.equal(frames()[2].report, undefined);
+  assert.equal(frames()[2].report_issue, 'CRC');
+  assert.equal(frames()[2].length, 52);
+  router.reports.faults.clear();
+  assert.deepEqual(tx('timeout'), { ...missed, duplicate: true });
+  assert.deepEqual(tx('crc'), { ...invalid, duplicate: true });
+  assert.equal(frames().length, 3);
+  assert.deepEqual(cluster.get('sim-c').fields, initial);
+  assert.equal(router.status().poll.targets[0].attempts, 0);
+  const success = tx('next');
+  assert.equal(success.probe_error, null);
+  assert.equal(success.tx_frame_seq, 4);
+  assert.equal(success.rx_frame_seq, 5);
+  assert.equal(frames()[4].report.current_epoch, 1);
+  const current = structuredClone(cluster.get('sim-c').fields);
+  assert.notEqual(current.state.received_at_ms, initial.state.received_at_ms);
+  advance(2000);
+  assert.equal(router.receive(lease, mockReport(2, 'FAULT', 1, 3), 'next'), false);
+  assert.deepEqual(cluster.get('sim-c').fields, current);
+  assert.equal(frames().length, 5);
+  router.release(lease, lease.token);
+});
+
+test('cross-endpoint and non-probe replies never enter the terminal transcript or device state', () => {
+  const { router, cluster } = rig();
+  const lease = router.acquire('sim-c', 'siant');
+  const before = structuredClone(cluster.get('sim-c').fields);
+  const ordinary = mockReport(2, 'READY', 1, 2);
+  ordinary.writeUInt32LE(1, 8);
+  ordinary.writeUInt32LE(1, 12);
+  ordinary.writeUInt32LE(crc32(ordinary.subarray(0,48)), 48);
+  for (const [issue, input] of [['HEADER', mockReport(1, 'READY', 1, 2)], ['SEQUENCE', ordinary],
+    ['LENGTH', Buffer.alloc(513)]]) {
+    router.reports.answer = () => input;
+    const result = router.exchange(lease, lease.token, { ...report, client_message_id: issue });
+    assert.equal(result.probe_error, 'INVALID_REPORT');
+    assert.equal(result.report_issue, issue);
+    assert.equal(result.rx_frame_seq, null);
+  }
+  assert.deepEqual(router.subscribe(lease, lease.token, 0).frames.map(f => f.direction), ['tx','tx','tx']);
+  assert.deepEqual(cluster.get('sim-c').fields, before);
+  router.release(lease, lease.token);
 });
 
 test('interactive lease renews, expires cleanly and never grants arbitrary bytes on a command UART', () => {

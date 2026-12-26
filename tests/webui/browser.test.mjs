@@ -710,6 +710,43 @@ test('two pages share one writer, isolate logs and drafts, and render raw consol
   assert.equal(service.router.status().owner, null);
 });
 
+test('terminal REPORT distinguishes transmitted, timed out, rejected and verified probes', async t => {
+  const { page, service: { router, cluster } } = await open(t, 1440, 960, undefined, '', { tickMs: 0 });
+  const before = structuredClone(cluster.get('sim-c').fields);
+  await page.locator('#open-terminal').click();
+  await page.locator('#terminal-target').selectOption('sim-c');
+  await page.locator('#acquire').click();
+  await page.getByText(/本页独占/).waitFor();
+  router.reports.faults.set('sim-c', 'timeout');
+  await page.locator('#send').click();
+  await page.locator('#receipt').filter({ hasText: '未应答' }).waitFor();
+  assert.equal(await page.locator('.frame.rx').count(), 0);
+  router.reports.faults.set('sim-c', 'bad_crc');
+  await page.locator('#send').click();
+  await page.locator('#receipt').filter({ hasText: 'CRC 校验失败' }).waitFor();
+  await page.locator('.frame.rx.invalid').waitFor();
+  assert.match(await page.locator('.frame.rx').innerText(), /RX #3/);
+  assert.match(await page.locator('.frame.rx').innerText(), /CRC 校验失败/);
+  assert.match(await page.locator('.frame.tx').first().innerText(), /端点 0x02/);
+  assert.doesNotMatch(await page.locator('#frames').innerText(), /校验通过|READY/);
+  assert.deepEqual(cluster.get('sim-c').fields, before);
+  await capture(page, 'terminal-invalid');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('#terminal').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.waitForFunction(() => {
+    const log = document.querySelector('#frames');
+    return log.scrollHeight - log.clientHeight - log.scrollTop <= 1;
+  });
+  await capture(page, 'terminal-invalid-mobile');
+  router.reports.faults.clear();
+  await page.locator('#send').click();
+  await page.locator('#receipt').filter({ hasText: 'RX #5' }).waitFor();
+  await page.locator('.frame.rx').last().filter({ hasText: '校验通过' }).waitFor();
+  assert.equal(await page.locator('.frame').count(), 5);
+  assert.equal(await page.locator('.frame.invalid').count(), 1);
+  assert.notEqual(cluster.get('sim-c').fields.state.revision, before.state.revision);
+});
+
 test('mobile command terminal exposes only REPORT and rejects unsafe roles', async t => {
   const { page } = await open(t, 390, 844);
   await page.locator('#open-terminal').click();

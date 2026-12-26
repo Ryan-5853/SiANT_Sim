@@ -407,6 +407,14 @@ Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对�
 
 `node --test tests/webui/terminal.test.mjs` 和 `node --test --test-name-pattern='terminal overflow|same terminal' tests/webui/browser.test.mjs` 覆盖断线时收到第 3–114 帧、重连仅保留第 51–114 帧，及再接收一帧后缺口更新。浏览器未自动重发，截图见 `tests/webui/test-results/terminal-gap.png` 与 `terminal-gap-mobile.png`。
 
+## UI2 · REPORT 回执与异常
+
+交互终端仅允许独立控制台或只读 REPORT。消息回执包含 `tx_frame_seq`、`rx_frame_seq`，超时不产生 RX 帧。命令口用 `probe_error` 区分未应答与校验失败，用 `report_issue` 记录固定错误类型。相同消息 ID 和相同内容重复提交时返回原回执，不再次发送。每次只允许当前会话、目标、代次、本次消息 ID 的一次应答更新状态。
+
+帧长、端点或探测序号不符时不显示无关字节。通过目标与探测帧头检查的错误 CRC 帧留在当前私有日志中，明确标出失败，保留上次有效观测的值与时间。终端和轮询使用同一个模拟应答器，失败注入仅限进程内测试。终端的独占查询不计入后台轮询次数。模拟控制台的 RX 是字节回显，不能证明设备执行了命令。
+
+可运行 `node --test tests/webui/{router,report-polls}.test.mjs` 和 `node --test --test-name-pattern='terminal REPORT|mobile command' tests/webui/browser.test.mjs`。截图在 `tests/webui/test-results/terminal-invalid.png` 与 `terminal-invalid-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

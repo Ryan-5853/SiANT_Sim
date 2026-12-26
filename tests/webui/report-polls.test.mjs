@@ -118,6 +118,7 @@ test('REPORT round keeps one confirmed target per tick and coalesces per-target 
   assert.equal(router.tick().target_id, 'sim-c');
   assert.equal(status('sim-c').attempts, 2);
   assert.equal(router.status().poll.pending, null);
+  router.reports.faults.clear();
   const terminal = router.acquire('sim-d', 'siant');
   router.exchange(terminal, terminal.token, { client_message_id: 'probe', format: 'report', length: 52 });
   assert.equal(status('sim-d').consecutive_failures, 0);

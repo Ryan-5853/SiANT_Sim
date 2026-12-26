@@ -30,7 +30,7 @@
 .console-menu .icon { width: 15px; height: 15px; }
 #terminal-gap { max-height: 5em; overflow: auto; padding: 8px 14px; font-size: 12px; line-height: 1.6; background: #493a26; color: #ffe1a8; overflow-wrap: anywhere; }
 #frames { font: 13px/1.65 var(--mono); padding: 15px 16px; min-height: 140px; height: clamp(160px, 27vh, 280px); overflow: auto; color: #adc1d9; }
-.frame { display: grid; grid-template-columns: 65px 24px 1fr; gap: 6px 9px; color: #e1ebfc; }
+.frame { display: grid; grid-template-columns: 65px minmax(60px, max-content) minmax(0, 1fr); gap: 6px 9px; color: #e1ebfc; }
 .frame + .frame { margin-top: 10px; }
 .frame time { color: #96acc7; }
 .frame b { color: #76b4ff; }
@@ -38,12 +38,15 @@
 .frame span { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .frame small { grid-column: 3; color: #83c9f9; }
 .frame.rx small { color: #79d9cc; }
+.frame.rx.invalid small, .frame.rx.invalid b { color: #ffbf7c; }
+#receipt { text-wrap: balance; }
+#receipt.invalid { color: #ac4214; }
 .send-options { margin-bottom: 9px; gap: 8px; }
 .send-options select { font-size: 12px; height: 30px; padding-inline: 7px; }
 #length { margin-left: auto; color: var(--muted); }
 #draft { display: block; border: 1px solid #cfdaea; border-radius: 7px; width: 100%; resize: vertical; font-size: 14px; padding: 10px 12px; }
 .terminal-foot { margin-top: 13px; justify-content: space-between; }
-#send { min-width: 98px; }
+#send { min-width: 98px; flex-shrink: 0; }
 @media (max-width: 800px) {
   #router { flex-wrap: wrap; padding: 12px 14px; gap: 6px 10px; font-size: 12px; }
   #poll-status { margin: 0; }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { EventEmitter } from 'node:events';
 import { Problem } from '../cluster.mjs';
-import { reportProbe, mockReport, decodeReport } from '../isa.mjs';
+import { reportProbe, decodeReport } from '../isa.mjs';
 import { MockRouter, routes } from './mock-router.mjs';
 import { MockReports, ReportPolls } from './report-polls.mjs';
 
@@ -354,16 +354,18 @@ export class Arbiter extends EventEmitter {
     return { released: true };
   }
 
-  #frame(direction, bytes, messageId, report) {
+  #frame(direction, bytes, messageId, report, issue) {
     const session = this.#session;
     const event = {
       event_type: 'terminal.frame', service_id: this.cluster.serviceId, ...session.binding,
       frame_seq: ++session.sequence, observed_at_ms: this.cluster.clock(),
       direction, client_message_id: messageId, length: bytes.length, hex: bytes.toString('hex'), report,
     };
+    if (issue) event.report_issue = issue;
     session.frames.push(event);
     if (session.frames.length > MAX_LOG) session.frames.shift();
     this.emit('frame', event);
+    return event.frame_seq;
   }
 
   // The full binding travels with a callback, never just the reopened serial reference.
@@ -371,14 +373,29 @@ export class Arbiter extends EventEmitter {
     this.#expire();
     if (this.#session?.purpose === 'deployment' || !sameBinding(this.#session?.binding, binding)) return false;
     const target = this.#verify();
+    const receipt = this.#session.probe;
     let report;
     if (target.uart_role === 'siant') {
+      // A probe has no normal ISA sequence. The adapter callback must belong
+      // to this single, still open request as well as the active lease.
+      if (!receipt || receipt.client_message_id !== messageId) return false;
+      this.#session.probe = null;
       try {
         report = decodeReport(bytes, target.endpoint);
-        if (report.epoch !== 0 || report.seq !== 0) throw bad('探测应答不匹配');
+        if (report.epoch !== 0 || report.seq !== 0) {
+          throw Object.assign(new Error('探测应答不匹配'), { report_issue: 'SEQUENCE' });
+        }
       } catch (error) {
-        if (this.#session.purpose === 'poll') return false;
-        throw error;
+        if (!error.report_issue) throw error;
+        receipt.report_issue = error.report_issue;
+        // Never echo an unsolicited, oversized, wrong-endpoint or ordinary
+        // command reply into this probe's private transcript.
+        if (Buffer.isBuffer(bytes) && bytes.length === 52 && bytes[5] === target.endpoint &&
+            bytes.readUInt32LE(0) === 0x01004153 && bytes[4] === 0x81 &&
+            bytes.readUInt32LE(8) === 0 && bytes.readUInt32LE(12) === 0) {
+          receipt.rx_frame_seq = this.#frame('rx', bytes, messageId, undefined, error.report_issue);
+        }
+        return false;
       }
       this.cluster.observe(target.target_id, 'report', {
         state: report.state, epoch: report.current_epoch, next_seq: report.next_seq,
@@ -389,7 +406,8 @@ export class Arbiter extends EventEmitter {
         this.#changed(target.target_id);
       }
     }
-    this.#frame('rx', bytes, messageId, report);
+    const seq = this.#frame('rx', bytes, messageId, report);
+    if (receipt) receipt.rx_frame_seq = seq;
     return true;
   }
 
@@ -401,25 +419,27 @@ export class Arbiter extends EventEmitter {
     if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) throw bad('缺少有效的客户端消息 ID');
     const bytes = content(input, target);
     const key = input.format + ':' + bytes.toString('hex');
-    const accepted = { client_message_id: id, length: bytes.length, status: 'sent' };
-    if (session.messages.has(id)) {
-      if (session.messages.get(id) !== key) throw conflict('ID_REUSED', '同一消息 ID 对应了不同字节');
-      return { ...accepted, duplicate: true };
+    const prior = session.messages.get(id);
+    if (prior) {
+      if (prior.key !== key) throw conflict('ID_REUSED', '同一消息 ID 对应了不同字节');
+      return { ...prior.receipt, duplicate: true };
     }
     if (session.messages.size >= 1024) throw conflict('LIMIT', '本次会话已满，请释放后重新申请');
-    session.messages.set(id, key);
-    this.#frame('tx', bytes, id);
-    // The mock console echoes the exact bytes. REPORT gets a separate encoded
-    // reply. Neither operation opens a serial port or invokes external tools.
-    if (session.purpose === 'poll') {
+    const receipt = { client_message_id: id, length: bytes.length, status: 'sent', rx_frame_seq: null };
+    session.messages.set(id, { key, receipt });
+    receipt.tx_frame_seq = this.#frame('tx', bytes, id);
+    // This synchronous mock owns one reply slot. A timeout retires that slot,
+    // so neither a late packet nor a repeated message can refresh the MCU.
+    if (session.role === 'siant') {
       const reply = this.reports.answer(target);
-      const error = reply === null ? 'NO_RESPONSE' : this.receive(binding, reply, id) ? null : 'INVALID_REPORT';
+      session.probe = receipt;
+      try {
+        receipt.probe_error = reply === null ? 'NO_RESPONSE' :
+          this.receive(binding, reply, id) ? null : 'INVALID_REPORT';
+      } finally { session.probe = null; }
       this.#authorized(binding, token);
-      return { ...accepted, duplicate: false, probe_error: error };
-    }
-    const reply = session.role === 'console' ? bytes : mockReport(target.endpoint, 'READY', 1, 2);
-    this.receive(binding, reply, id);
-    return { ...accepted, duplicate: false };
+    } else if (this.receive(binding, bytes, id)) receipt.rx_frame_seq = session.sequence;
+    return { ...receipt, duplicate: false };
   }
 
   subscribe(binding, token, after) {
