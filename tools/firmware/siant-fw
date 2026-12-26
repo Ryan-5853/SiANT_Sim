@@ -11,11 +11,19 @@ from project import build, generate, identity, protect_project, toolchain
 
 def main():
     parser = argparse.ArgumentParser(description="SiANT H723 合成命令板离线工具，不连接设备")
-    parser.add_argument("action", choices=["check", "generate", "build"])
-    parser.add_argument("--target", type=Path, required=True, help="目标 JSON")
+    parser.add_argument("action", choices=["check", "generate", "build", "mock-stage"])
+    parser.add_argument("--target", type=Path, help="目标 JSON")
     parser.add_argument("--output", type=Path, help="输出到新目录或空目录")
     args = parser.parse_args()
     try:
+        if args.action == "mock-stage":
+            from mock_stage import read_stage
+            if args.target is not None or args.output is not None:
+                raise Invalid("ARGUMENT", "mock-stage", "模拟阶段只接收 stdin JSON")
+            sys.stdout.write(encode(read_stage(sys.stdin.buffer)))
+            return 0
+        if not args.target:
+            parser.error("--target is required")
         report = check(args.target)
         if args.action == "check":
             if args.output:

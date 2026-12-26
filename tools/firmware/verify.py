@@ -20,6 +20,32 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def affected_sectors(flash, loads, protected=()):
+    """Every byte, then the full erase footprint, must belong to writable Flash."""
+    origin, sector = flash["origin"], flash["sector_bytes"]
+    size, capacity = flash["bytes"], flash["device_bytes"]
+    require((origin, sector, capacity) == (0x08000000, 131072, 524288), "unsupported Flash geometry")
+    require(0 < size <= capacity, "invalid application partition")
+    seen = set()
+    for load in loads:
+        start = load["base"] - origin
+        count = load["bytes"]
+        require(type(start) is int and type(count) is int and 0 <= start < size and 0 < count <= size - start,
+                "load outside application")
+        first, last = start // sector, (start + count - 1) // sector
+        require((last + 1) * sector <= size, "erase outside application")
+        seen.update(range(first, last + 1))
+    require(seen and not seen.intersection(flash["reserved_sectors"]), "empty or reserved erase range")
+    # Installer metadata may protect a few bytes inside an otherwise valid sector.
+    # Even when the data intervals are disjoint, an erase must not touch those bytes.
+    for region in protected:
+        offset, length = region["base"] - origin, region["bytes"]
+        require(0 <= offset < capacity and 0 < length <= capacity - offset, "invalid protected range")
+        first, last = offset // sector, (offset + length - 1) // sector
+        require(not seen.intersection(range(first, last + 1)), "erase would touch a protected range")
+    return sorted(seen)
+
+
 def read_hex(path, base, limit, entry):
     """Parse and checksum Intel HEX. A second byte at the same address is ambiguous."""
     data = {}
@@ -200,8 +226,7 @@ def _inspect(project, folder):
     for i in range(1, len(vectors)):
         expected = 0 if i in (7, 8, 9, 10, 13) else sym[handlers.get(i, "Default_Handler")] | 1
         require(vectors[i] == expected, f"vector {i} differs from resources")
-    sectors = list(range((high - base + flash["sector_bytes"] - 1) // flash["sector_bytes"]))
-    require(not set(sectors).intersection(flash["reserved_sectors"]), "reserved sector overlap")
+    sectors = affected_sectors(flash, intervals)
     return dict(schema_version=1, build_id=manifest["build_id"], verified=True, deployable=False,
                 hardware_verified=False, bin_base=base, entry=entry, initial_stack=vectors[0],
                 flash_used=high - base, flash_free=limit - high, affected_sectors=sectors,
