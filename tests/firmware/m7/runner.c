@@ -49,8 +49,8 @@ static int test(unsigned kind, uint32_t address, uint32_t size, const uint8_t *r
     if (kind == 'W') {
         if (address >= DDR_BYTES || sent > DDR_BYTES - address)
             return 0;
-        memcpy(bus.ddr + address, request, sent);
-        memset(bus.valid + address, 1, sent);
+        memcpy(lab_ddr + address, request, sent);
+        memset(lab_valid + address, 1, sent);
         return 1;
     }
     if (kind == 'L' || kind == 'R') {

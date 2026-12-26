@@ -102,7 +102,7 @@ static int ready(uint32_t n, int cached)
     if (!send_frame(OK, UINT16_MAX, 0, 1))
         return 0;
     /* Only the synthetic controller assigns tickets, in a private fixture. */
-    bus.control.epoch = 1;
+    bus.epoch = 1;
     bus.w[0].state = INPUT;
     bus.w[0].generation = 1;
     bus.w[0].bytes = n;
@@ -170,7 +170,7 @@ static int errors(void)
         REQUIRE(bus.maintenance == 4 && bus.ops[2] == FW_INVALIDATE && bus.ops[3] == FW_BARRIER);
     }
     REQUIRE(ready(33, 1));
-    bus.control.epoch = 2;
+    bus.epoch = 2;
     REQUIRE(send_frame(WINDOW, 0, 0, 0));
     REQUIRE(!bus.sent && !bus.maintenance && board.node.ep.state == FW_READY);
     REQUIRE(ready(33, 1));

@@ -1,5 +1,6 @@
 #include "mock_fabric.h"
 #include <stdio.h>
+#include <inttypes.h>
 
 static int nibble(char c)
 {
@@ -60,8 +61,8 @@ static int auxiliary(char *line)
         size_t len = parse(q, scratch, sizeof scratch);
         if (!len || addr >= DDR_BYTES || len > DDR_BYTES - addr)
             return 0;
-        memcpy(bus.ddr + addr, scratch, len);
-        memset(bus.valid + addr, 1, len);
+        memcpy(lab_ddr + addr, scratch, len);
+        memset(lab_valid + addr, 1, len);
         puts("ok");
         return 1;
     }
@@ -94,7 +95,8 @@ int main(void)
                 bus.fail_next = 1;
                 puts("ok");
             } else if (!strcmp(line, "STATS")) {
-                printf("%u %u %u %u\n", bus.read_bytes, bus.write_bytes, bus.loads, bus.stores);
+                printf("%" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+                       bus.read_bytes, bus.write_bytes, bus.loads, bus.stores);
             } else {
                 size_t n = parse(line, request, sizeof request);
                 n = lab_frame(request, n, reply);

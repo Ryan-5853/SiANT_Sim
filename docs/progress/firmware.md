@@ -429,3 +429,42 @@ ctest --test-dir build/fw-boot -L fw-boot -V
 | 节点 31，分区 11，PCLK1，PB10/PC11，RX Stream7、TX Stream5，544 B 环，-O2 自检版 | 29 | 2 | 3 |
 
 故障场景覆盖供电未就绪时禁止写入 RAM、分区或 Boost 位与配置不符、缓存或 MPU 初态不符、DMA 通道繁忙、自检输入损坏、接收环溢出、UART 过载、收发 DMA 错误及毫秒回绕后的发送超时。自检输入损坏在计算入口注入，要求错误号 8、fault 为 0x20008，已用缓存行清零且 UART 仍关闭。该模型不提供真实板卡启动、时序或部署证据。
+
+### 多节点 C 固件回放
+
+`tests/firmware/replay.py` 读取模拟器 `siant-export-replay` 导出的 `layout.json`、`metadata.json` 和 `replay.jsonl`。Linux 本地构建 `siant-fw-replay` 测试库。库路径由测试人员或 CMake 指定，不能从回放文件或浏览器指定。主线含模拟器提交 `b02444c` 以后可联合重建。单独运行 `firmware.replay` 只需 C11、Python 3.10+ 和标准库。
+
+```sh
+set -eu
+work=$(mktemp -d)
+cmake -S tests/firmware -B "$work/firmware" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "$work/firmware" --target siant-fw-replay -j4
+ctest --test-dir "$work/firmware" -R '^firmware.replay$' --output-on-failure
+cmake -S . -B "$work/sim" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build "$work/sim" --target siant-export-replay -j4
+"$work/sim/bin/siant-export-replay" --model tiny-dense --precision w8a8 --schedule pipeline \
+  --ids 2,5,7,1,9 --output "$work/capture"
+python3 tests/firmware/replay.py "$work/firmware/libsiant-fw-replay.so" "$work/capture"
+```
+
+驱动只处理单代数值记录，启动顺序为全部端点 REPORT，然后全部 RESET 到代 1。每个节点持有独立 AXI、DTCM、有效位图、流解析器、命令序号及控制队列。MCU 逐字节进入 `fw_hal_take`，控制队列通过 `fw_dispatch` 处理单条指令。共用的测试窗口与单节点 M7 夹具复用所有权、代号、就绪状态、分段和缓存交接检查。每批额外按 `metadata.locals` 核对局部张量的有效范围。所有批次按导出的依赖顺序串行执行，未复现实物并发、仲裁、链路或执行时间。
+
+DDR 按声明的有效对象分配，虚拟位置为 64 位，可有空洞。数据和可写对象逐字节有效表共限 1 GiB，最多 65536 个对象、32 个节点、64 个 64 KiB 窗口。每个只读对象的初始镜像按偏移依次装入，单条 W 或 R 至多 65536 B。只有窗口 STORE 后的 FLUSH 能提交可写结果。拒绝跨对象访问、读未初始化区、重复或晚到的 W、未收回窗口的 R。所有权重装入后才接收工作批次。逐行比较应答和检查点的原始字节，保留正负零差异。读到文件末尾还会检查计数、代、窗口、活动查询及输入哈希。摘要用于完整性核对，无签名认证。
+
+标准输出为单个 JSON。失败时返回非零并给出 `first`，按情况含记录行号、标签、端点、序号、首差字节及 DDR 绝对地址。成功时给出 `workload_by_endpoint`、DMA 字节和分段数、三份输入文件的摘要、按顺序拼接的应答摘要与检查点摘要。默认每秒向标准错误发送计数进度，`--progress 0` 可关闭。负例覆盖错代、过期窗口、异主读取和释放、4 GiB 以上的地址、写回只读对象、边界内的分配填充、重叠、越界、错 CRC、重复键、截断和单字节篡改。
+
+四节点 lab-4、每节点两个窗口的 pipeline 实测如下。Tiny 输入为 [2,5,7,1,9]，SmolLM2-135M 输入为 [504]，均由导出器生成。每组总帧数包含 16 个启动帧。检查点在每个位置末尾比较逐层 Q、旋转后的 Q、各头新增 K/V、heads、h、x 和完整 logits，未逐次读取临时区。前三列来自模型和记录，末两列仅用于安排 Linux 离线测试容量。耗时包含单次 Python 启动、流式解析、校验和执行，未包含导出。
+
+| 模型与精度 | 总帧 | 检查点字节 | 三份文件总字节 | 回放秒 |
+| --- | ---: | ---: | ---: | ---: |
+| Tiny Dense F32 | 2941 | 8960 | 1145388 | 0.108 |
+| Tiny Dense W8A8 | 3556 | 8960 | 1292272 | 0.134 |
+| Tiny Dense W4A8 | 3556 | 8960 | 1291844 | 0.153 |
+| Tiny Zero F32 | 2941 | 8960 | 1145387 | 0.118 |
+| Tiny Zero W8A8 | 3556 | 8960 | 1292271 | 0.129 |
+| Tiny Zero W4A8 | 3556 | 8960 | 1291843 | 0.133 |
+| SmolLM2-135M F32 | 24979 | 588288 | 1087643170 | 7.401 |
+| SmolLM2-135M W8A8 | 14234 | 588288 | 277785700 | 3.139 |
+| SmolLM2-135M W4A8 | 14234 | 588288 | 171666021 | 3.130 |
+
+共 73553 帧、73409 工作批次、1569 个检查点、1818624 B 结果，逐字节一致。初值 756490752 B，LOAD 767786584 B，STORE 4551168 B，208809 段。Linux 单进程最大驻留内存 570388 KiB。SmolLM2-135M W8A8 的检查点 SHA-256 为 `8f89582ce139de75533af48f4266e92c67c89bad9b9cd8f61fbab573135dc062`。另以 AddressSanitizer 和 UndefinedBehaviorSanitizer 跑过六组独立测试及 Tiny Dense W8A8。所有数值均来自宿主 C 固件回放，没有实板或部署资格。
