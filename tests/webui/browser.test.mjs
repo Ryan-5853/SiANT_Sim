@@ -10,7 +10,7 @@ import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
-import { decoderFixture, ledgerFixture } from './reference-fixture.mjs';
+import { decoderFixture, ledgerFixture, longFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
@@ -128,6 +128,48 @@ test('design explorer switches verified runs, metrics and position details witho
     if (real) await capture(page, 'simulation-design-precision-mobile');
   }
   await page.setViewportSize({ width: 320, height: 850 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test('long context pages keep a fixed row count and reject stale runs during navigation', async t => {
+  const source = process.env.SIANT_WEBUI_CONTEXT;
+  const { page } = await open(t, 1440, 940, source || longFixture(t).directory, '/#/simulation');
+  const select = page.locator('.context-controls select');
+  const chart = page.locator('.position-chart button[data-position]');
+  const title = page.locator('.position-title h3');
+  await page.locator('.reference-errors').waitFor();
+  assert.equal(await chart.count(), 16);
+  assert.equal(await select.locator('option').count(), 32);
+  await page.locator('.context-controls .text').click();
+  await title.filter({ hasText: '位置 511 ' }).waitFor();
+  await page.locator('.reference-errors').waitFor();
+  assert.equal(await select.inputValue(), '31');
+  assert.equal(await chart.count(), 16);
+  assert.match(await page.locator('.model-steps').innerText(), /512 \/ 512 个位置/);
+  const frame = () => page.locator('#sim-steps').evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top - 67));
+  await frame();
+  if (source) await capture(page, 'simulation-context');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await frame();
+  await page.waitForFunction(() => {
+    const plot = document.querySelector('.position-chart').getBoundingClientRect();
+    const current = document.querySelector('.position-chart [aria-pressed=true]').getBoundingClientRect();
+    return current.top >= plot.top && current.bottom <= plot.bottom;
+  });
+  if (source) await capture(page, 'simulation-context-mobile');
+  await page.locator('.context-controls button').first().click();
+  await title.filter({ hasText: '位置 480 ' }).waitFor();
+  await page.route('**/positions/7', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({ response, json: { ...data, read_id: 'different' } });
+  }, { times: 1 });
+  await select.selectOption('7');
+  await page.locator('.context-retry').click();
+  await title.filter({ hasText: '位置 112 ' }).waitFor();
+  await select.selectOption('0');
+  await title.filter({ hasText: '位置 0 ' }).waitFor();
+  assert.equal(await chart.count(), 16);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 

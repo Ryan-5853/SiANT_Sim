@@ -29,7 +29,9 @@ function tokens(label, values) {
   const row = el('div', 'model-tokens');
   row.append(el('span', '', label));
   const list = el('div');
-  for (const id of values) list.append(el('b', '', id));
+  const visible = values.length > 16 ? [...values.slice(0,8), '…', ...values.slice(-4)] : values;
+  for (const id of visible) list.append(el('b', '', id));
+  if (values.length > 16) list.append(el('span', '', '共 ' + values.length + ' 项'));
   if (!values.length) list.append(el('span', '', '无'));
   row.append(list);
   return row;
@@ -177,18 +179,70 @@ function mismatchText(m) {
   ].filter(([, value]) => value != null).map(([key, value]) => key + ' ' + value).join(' · ');
 }
 
+function contextNavigation(index, go) {
+  const section = el('div', 'context-nav');
+  const { page_size: size, page_mean_ns: means, count, peak_position: peak } = index;
+  const low = Math.min(...means), high = Math.max(...means);
+  const strip = el('div', 'context-trend');
+  const legend = el('div');
+  legend.append(el('strong', '', '各页平均耗时'), el('span', 'mono', ms(low) + ' – ' + ms(high)));
+  const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  const graph = svg('svg');
+  graph.setAttribute('viewBox', '0 0 640 52');
+  graph.setAttribute('preserveAspectRatio', 'none');
+  graph.setAttribute('aria-hidden', 'true');
+  const x = i => (i + .5) * 640 / means.length;
+  const y = i => high === low ? 26 : 46 - (means[i] - low) * 40 / (high - low);
+  const line = svg('polyline');
+  line.setAttribute('points', means.map((_, i) => [x(i),y(i)].join(',')).join(' '));
+  const highlight = svg('rect');
+  highlight.setAttribute('width', 640 / means.length);
+  highlight.setAttribute('height', 52);
+  graph.append(highlight, line);
+  strip.append(legend, graph);
+  const controls = el('div', 'context-controls');
+  const previous = el('button', 'button', '上一页');
+  const next = el('button', 'button', '下一页');
+  const choices = el('select');
+  choices.setAttribute('aria-label', '位置范围');
+  means.forEach((avg, i) => {
+    const start = i * size;
+    const option = new Option('位置 ' + start + '–' + (Math.min(count, start + size) - 1), String(i));
+    option.title = '平均耗时 ' + ms(avg);
+    choices.append(option);
+  });
+  const jump = el('button', 'text', '最慢位置 ' + peak + ' · ' + ms(index.peak_ns));
+  previous.onclick = () => go(Number(choices.value) - 1);
+  next.onclick = () => go(Number(choices.value) + 1);
+  choices.onchange = () => go(Number(choices.value));
+  jump.onclick = () => go(Math.floor(peak / size), peak);
+  controls.append(previous, choices, next, jump);
+  section.append(strip, controls);
+  return {
+    section, update(page, busy = false) {
+      choices.value = String(page);
+      choices.disabled = jump.disabled = busy;
+      previous.disabled = busy || page === 0;
+      next.disabled = busy || page === means.length - 1;
+      highlight.setAttribute('x', x(page) - 320 / means.length);
+    },
+  };
+}
+
 function positions(api, run, path) {
   const root = el('section', 'panel model-steps');
-  const review = run.validation;
-  const positions = run.positions;
+  const review = run.validation, index = run.position_index;
+  const count = index?.count ?? run.positions.length;
   const first = review.first_mismatch;
   root.id = 'sim-steps';
-  root.append(heading('位置耗时', positions.length + ' 个输入位置 · 按虚拟时钟比较'));
-  if (!positions.length) {
+  root.append(heading('位置耗时', count + ' 个输入位置 · 按虚拟时钟比较'));
+  if (!count) {
     root.append(el('p', 'run-note', '没有可用的位置记录。'));
     return root;
   }
   if (first) root.append(el('p', 'run-failure', '首个差异 · ' + mismatchText(first)));
+  const nav = index ? contextNavigation(index, go) : null;
+  if (nav) root.append(nav.section);
   const body = el('div', 'model-split');
   const plot = el('div', 'position-chart');
   const detail = el('div', 'position-detail');
@@ -196,13 +250,12 @@ function positions(api, run, path) {
   body.append(plot, detail);
   root.append(body);
   const length = p => p.end_ns - p.start_ns;
-  const max = Math.max(1, ...positions.map(length));
-  const buttons = [];
+  const max = Math.max(1, index?.peak_ns ?? Math.max(...run.positions.map(length)));
   let revision = 0;
 
   async function select(p) {
     const id = ++revision;
-    for (const [i, button] of buttons.entries()) button.setAttribute('aria-pressed', String(i === p.position));
+    for (const button of plot.children) button.setAttribute('aria-pressed', String(button.dataset.position === String(p.position)));
     const title = el('div', 'position-title');
     title.append(el('h3', '', `位置 ${p.position} · ID ${p.input_id}`),
       el('span', '', p.past_after <= p.position ? '未提交' : '提交后长度 ' + p.past_after));
@@ -218,7 +271,7 @@ function positions(api, run, path) {
     try {
       const step = await api(path + '/validation/' + p.position);
       if (id !== revision || !detail.isConnected) return;
-      if (step.id !== run.id || step.repetition !== run.repetition ||
+      if (step.read_id !== run.read_id || step.id !== run.id || step.repetition !== run.repetition ||
           !Object.entries(p).every(([key, value]) => value === step[key])) throw new Error();
       if (run.executed_numeric || run.ledger) {
         layers.replaceChildren(referenceDetails(step));
@@ -233,21 +286,59 @@ function positions(api, run, path) {
     }
   }
 
-  positions.forEach(p => {
-    const button = el('button', p.phase);
-    const bar = el('progress');
-    bar.max = max;
-    bar.value = length(p);
-    bar.setAttribute('aria-hidden', 'true');
-    button.append(el('b', '', p.position), el('span', '', phases[p.phase]), bar, el('b', '', ms(length(p))));
-    button.title = `输入 ID ${p.input_id} · ${num(length(p))} ns`;
-    button.onclick = () => select(p);
-    buttons.push(button);
-    plot.append(button);
-  });
-  select(positions[first?.position ?? 0]);
+  function reveal() {
+    const active = plot.querySelector('[aria-pressed=true]');
+    if (active) plot.scrollTop = active.offsetTop - 47;
+  }
+  if (index) new ResizeObserver(reveal).observe(plot);
+
+  function show(page, positions, selected) {
+    nav?.update(page);
+    plot.replaceChildren();
+    for (const p of positions) {
+      const button = el('button', p.phase);
+      button.dataset.position = String(p.position);
+      const bar = el('progress');
+      bar.max = max;
+      bar.value = length(p);
+      bar.setAttribute('aria-hidden', 'true');
+      button.append(el('b', '', p.position), el('span', '', phases[p.phase]), bar, el('b', '', ms(length(p))));
+      button.title = `输入 ID ${p.input_id} · ${num(length(p))} ns`;
+      button.onclick = () => select(p);
+      plot.append(button);
+    }
+    select(positions.find(p => p.position === selected) ?? positions[0]);
+    requestAnimationFrame(reveal);
+  }
+
+  async function go(page, selected) {
+    if (page === index.initial) return show(page, run.positions, selected);
+    const id = ++revision;
+    nav.update(page, true);
+    plot.replaceChildren(el('p', 'position-skip', '正在读取位置耗时…'));
+    detail.replaceChildren();
+    try {
+      const data = await api(path + '/positions/' + page);
+      if (id !== revision || !detail.isConnected) return;
+      const start = page * index.page_size;
+      if (data.read_id !== run.read_id || data.id !== run.id || data.repetition !== run.repetition ||
+          data.page !== page || data.positions.length !== Math.min(index.page_size, count - start) ||
+          data.positions.some((p, i) => p.position !== start + i || p.input_id !== run.input_ids[p.position])) {
+        throw new Error();
+      }
+      show(page, data.positions, selected);
+    } catch {
+      if (id !== revision || !detail.isConnected) return;
+      nav.update(page);
+      const retry = el('button', 'text context-retry', '重试');
+      retry.onclick = () => go(page, selected);
+      plot.replaceChildren(el('p', 'run-failure', '无法核对本页数据，请重试或重读摘要。'), retry);
+    }
+  }
+
+  show(index?.initial ?? 0, run.positions, first?.position);
   if (review.independent) root.append(el('p', 'run-note',
-    `独立参考已核对三份摘要 · 已比较 ${review.positions_checked} / ${positions.length} 个位置 · ${num(review.elements)} 项 · binary32 不同 ${num(review.differing_binary32)} 项。误差按位置和字段汇总。`));
+    `独立参考已核对三份摘要 · 已比较 ${review.positions_checked} / ${count} 个位置 · ${num(review.elements)} 项 · binary32 不同 ${num(review.differing_binary32)} 项。误差按位置和字段汇总。`));
   if (review.numeric_checked) root.append(el('p', 'run-note',
     `参考 ${review.reference} · 全局最大绝对误差 ${sci(review.max_abs_error)} · atol ${sci(review.atol)} · rtol ${sci(review.rtol)}`));
   return root;

@@ -49,6 +49,37 @@ export function decoderFixture(t, mode = 'full') {
   return { ...base, reference, attach };
 }
 
+export function longFixture(t, count = 512) {
+  const f = ledgerFixture(t);
+  const { manifest, summary, validation, reference, directory } = f;
+  const ids = Array.from({ length: count }, (_, i) => 500 + i);
+  const times = i => i * 1800000000 + i * i * 300000;
+  const positions = ids.map((input_id, position) => ({
+    input_id, position, phase: 'prefill', start_ns: times(position), end_ns: times(position + 1),
+    host_start_ns: times(position + 1) - 1100, past_after: position + 1,
+    first_batch: position * 30000 + 1, last_batch: (position + 1) * 30000, batch_count: 30000,
+    batches_bytes: 1000000, batches_sha256: 'a'.repeat(64),
+  }));
+  Object.assign(manifest.experiment, { prompt_ids: ids, max_new_tokens: 0, replay_ids: [] });
+  Object.assign(summary, { positions, input_ids: ids, generated_ids: [], token_times_ns: [],
+    ttft_ns: null, tokens_per_second: null, sim_time_ns: times(count), stop_reason: 'prefix_complete',
+    past: count, batch_count: 30000 * count, batches_bytes: 1000000 * count });
+  validation.steps = positions.map(p => ({
+    ...p, layers: validation.steps[0].layers.map(l => ({ ...l, producer_batch: l.producer_batch + p.position * 30000 })),
+  }));
+  Object.assign(reference, { input_ids: ids, generated_ids: [], max_new_tokens: 0, prompt_ids: ids,
+    elements: 147072 * count, positions: ids.map((input_id, position) => ({ ...reference.positions[0],
+      input_id, position, greedy: null, reference_greedy: null })) });
+  f.write();
+  writeFileSync(directory + '/validation-summary.json', JSON.stringify(validation, null, 2));
+  for (const name of ['manifest', 'summary', 'validation-summary']) {
+    const bytes = readFileSync(directory + '/' + name + '.json');
+    reference[name.replace('-', '_') + '_sha256'] = createHash('sha256').update(bytes).digest('hex');
+  }
+  f.attach();
+  return f;
+}
+
 export function ledgerFixture(t, ledger = 'digest') {
   const f = decoderFixture(t);
   Object.assign(f.manifest.experiment, { ledger, norm_policy: 'resident' });

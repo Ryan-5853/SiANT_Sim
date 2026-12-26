@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { check, fields, nonnegative, object, readJSON } from './report-files.mjs';
 import { timelines } from './timeline.mjs';
 import { decoder, verifyReference } from './reference.mjs';
@@ -156,7 +157,30 @@ function batchAccounting(experiment, result, report, extras) {
     batches_bytes: size, batches_sha256: result.batches_sha256 });
 }
 
-export function readModel(dir, manifest, extras, summary, digests, limit = 2 * 1024 * 1024) {
+// Keep the REST response and DOM bounded for long prefixes. Pages contain
+// only scalar timing summaries. Layer producers still require validation/N.
+function paginate(report, extras) {
+  const { id, repetition, positions } = report;
+  const page_size = 16;
+  const count = positions.length;
+  if (count <= page_size) return;
+  const elapsed = row => row.end_ns - row.start_ns;
+  const peak = positions.reduce((a, b) => elapsed(a) >= elapsed(b) ? a : b);
+  const initial = Math.floor((report.validation.first_mismatch?.position ?? 0) / page_size);
+  const page_mean_ns = [];
+  for (let start = 0; start < count; start += page_size) {
+    const page = page_mean_ns.length;
+    const rows = positions.slice(start, start + page_size);
+    const total = rows.reduce((sum, row) => sum + elapsed(row), 0);
+    page_mean_ns.push(Math.round(total / rows.length));
+    extras.set(`positions/${page}`, { id, repetition, page, positions: rows });
+    if (page === initial) report.positions = rows;
+  }
+  report.position_index = { count, page_size, initial, page_mean_ns,
+    peak_position: peak.position, peak_ns: elapsed(peak) };
+}
+
+export function readModel(dir, manifest, extras, summary, digests, limit = 4 * 1024 * 1024) {
   const r = readJSON(dir, 'summary.json', Math.min(limit, 512 * 1024), digests);
   const v = readJSON(dir, 'validation-summary.json', limit, digests);
   const report = summary(manifest, r);
@@ -179,6 +203,11 @@ export function readModel(dir, manifest, extras, summary, digests, limit = 2 * 1
     verifyReference(dir, manifest, digests, report, extras, limit);
     batchAccounting(manifest.experiment, r, report, extras);
   }
+  paginate(report, extras);
+  // A new service may host a different run under the same experiment ID.
+  // Reject attempts to combine pages from two distinct sets of compact files.
+  report.read_id = createHash('sha256').update(JSON.stringify([...digests])).digest('hex');
+  for (const page of extras.values()) page.read_id = report.read_id;
   // Tiny can provide a bounded trace. Never open a model plan, result or raw
   // validation file. No fallback to endpoint batches from unknown summaries.
   if (internal && manifest.experiment.trace && manifest.experiment.repetitions === 1) {

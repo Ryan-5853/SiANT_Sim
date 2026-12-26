@@ -187,7 +187,7 @@ Linux 已验证 CLI 与浏览器下载的原生 ZIP 字节一致，真实 Linux 
 `node apps/manager/server.mjs --simulation "$MODEL_RUN"` 载入 `tiny-zero` 或 `tiny-dense` 的目录。`GET /api/v1/simulation` 返回 `kind=model`、推理计时、KV 流量与容量、ID、输入位置和验证摘要。`GET /api/v1/simulation/validation/{position}` 按登记位置提供层号、最大绝对误差、生产批次和校验状态。
 
 - 服务只读取 `manifest.json`、`summary.json` 和 `validation-summary.json` 三份摘要。若有单轮 Tiny 轨迹，沿用时间线大小与事件限制，保留阶段、位置、层号和 KV 头索引。不会打开模型映像、执行计划、原始向量、`validation.json` 或 `result.json`。
-- 摘要和验证摘要分别限制 512 KiB 和 2 MiB，最多 512 个输入位置、64 层、16,384 条位置与层的组合。跨文件检查身份、精度、位置、时刻和校验状态，另核对首个 token 的时刻及首尾 token 间的平均速率。
+- 摘要和验证摘要分别限制 512 KiB 和 4 MiB，最多 512 个输入位置、64 层、16,384 条位置与层的组合。跨文件检查身份、精度、位置、时刻和校验状态，另核对首个 token 的时刻及首尾 token 间的平均速率。
 - 前缀验证没有生成输出，隐藏生成速率。Timing 仅显示回放 ID 和回放速率，隐藏数值结论。每位置可查看已提交长度与 Host 读取时长，失败位置保留尚未提交的状态。时钟从模型已加载时开始，包含共享 DDR 和模拟 Host 读取，采样成本设为零，不含分词。
 
 在已构建支持 Tiny 的模拟器后可复现桌面和手机检查。
@@ -202,7 +202,7 @@ SIANT_WEBUI_MODEL="$MODEL_RUN" npm test --prefix apps/manager
 
 ## P5 · 解码器与独立参考
 
-`--simulation` 接受 SmolLM2-135M 的 `decoder` 目录。只载入三份摘要，以及可选的 `reference-check.json`（上限 2 MiB）。报告保留模型修订、映像摘要、映像大小、批次数、权重流量、CPU 忙时比和各层的生产批次。不读取映像、分词文件、批次明细、轨迹、计划或向量，不返回生成文本和输入路径。
+`--simulation` 接受 SmolLM2-135M 的 `decoder` 目录。只载入三份摘要，以及可选的 `reference-check.json`（上限 4 MiB）。报告保留模型修订、映像摘要、映像大小、批次数、权重流量、CPU 忙时比和各层的生产批次。不读取映像、分词文件、批次明细、轨迹、计划或向量，不返回生成文本和输入路径。
 
 1. 无独立检查记录时，完整执行标为“已执行数值运算、未独立验证”。探测超时和 Timing 模式均不显示独立校验结论。
 2. 附独立检查记录时，核对 `manifest.json`、`summary.json`、`validation-summary.json` 三份原始字节的 SHA-256，以及实验、精度、模型修订、映像、输入和生成 ID。检查逐位置计数、最大误差和首差。内容不匹配时拒绝加载。管理服务不会重新运行参考计算，也不会读取完整 `validation.json` 验证向量。运行目录来自操作者信任的本地来源。
@@ -264,6 +264,19 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 - 无法补发时 `gap.reason` 标明 `service_changed`、`invalid_cursor`、`cursor_ahead` 或 `history_lost`。只有当前服务的历史被淘汰时，`missing` 才包含闭区间的两端。游标保留十进制字符串，浏览器按整数比较。公开事件与终端的帧缺口独立处理。
 
 `node --test tests/webui/events.test.mjs tests/webui/api.test.mjs tests/webui/state.test.mjs` 验证缺失和过期 pong、有界发送、游标跨越 2⁵³、会话独占和断线重播。`node --test --test-name-pattern='idle browser|browser keeps old|terminal' tests/webui/browser.test.mjs` 用 Chromium 检查空闲超时、过期观测、日志缺失、服务实例变化和终端重订阅。
+
+## P7 · 512 步长上下文
+
+单次报告的 `manifest.json` 上限 256 KiB，`summary.json` 上限 512 KiB，`validation-summary.json` 与可选 `reference-check.json` 各限 4 MiB。保持最多 512 个输入位置和 16,384 条逐层记录的限制。服务在启动时校验摘要，浏览器按页选取标量，无需载入完整向量或执行计划。
+
+超过 16 个位置时，`GET /api/v1/simulation` 的 `position_index` 给出总数、每页 16 条、初始页、每页均值、最慢位置及其虚拟耗时。`positions` 只含初始页，若有首差则直接定位该页。`GET /api/v1/simulation/positions/{page}` 读取从 0 开始的页，`GET /api/v1/simulation/validation/{n}` 读取对应的全局位置。`read_id` 绑定当前运行的摘要文件集合。若翻页期间同名实验的内容改变，页面要求重读。
+
+已在 64 MiB 的 Node 老生代上限下核对 512 个位置、每位置 30 层的 W8A8 示例。独立参考检查覆盖 75,300,864 项，逐位差异为 0。首页 API 响应约 11 KiB。Linux 99 项网页测试与 7 项相关 CTest 通过。
+
+- `SIANT_WEBUI_CONTEXT="$FULL" node --max-old-space-size=64 --test tests/webui/context.test.mjs`
+- `SIANT_WEBUI_CONTEXT="$FULL" node --test --test-name-pattern='long context' tests/webui/browser.test.mjs`
+
+实际浏览器截图为 `tests/webui/test-results/simulation-context.png` 和 `simulation-context-mobile.png`。
 
 ## 待验证
 
