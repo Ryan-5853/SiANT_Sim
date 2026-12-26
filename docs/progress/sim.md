@@ -28,7 +28,7 @@ cmp runs/p1-debug/events.jsonl runs/p1-release/events.jsonl
 - 两套构建从不同工作目录运行，事件文件逐字节相同，结果仅 `wall_time_ns` 不同。10 组覆盖 memory、isolation、wire、sequence、batch、control、clock、retry、fill、replay。用例核对错误应答、重复请求、同刻完成优先、重放、含空格路径、重复键及配置边界。
 - 超时预算 400,000 ns 时，丢首应答后 746,668 ns 成功，只执行一次。持续丢失时发满三次，在 1,200,000 ns 以 TIMEOUT 结束。预算缩至 346,829 ns 时原应答在 346,830 ns 到达，已发重传排空于 693,497 ns。首次有效应答时刻见 `reply_ns`，含排空的总时长见 `sim_time_ns`。
 
-P1 仅运行合成单节点实验，未测量板级性能。下一项是 [ISA §7.2](../ISA.md#72-从-ddr-到-ddr-的最小-gemv) 的六批微型 GEMV，独立验证票据、行锁、WAIT、DDR 提交和各批时间。
+P1 仅运行合成单节点实验，未测量板级性能。当时的下一项是 [ISA §7.2](../ISA.md#72-从-ddr-到-ddr-的最小-gemv) 的六批微型 GEMV，独立验证票据、行锁、WAIT、DDR 提交和各批时间。
 
 ## P2 数据闭环
 
@@ -46,4 +46,50 @@ build/p2-release/bin/siant-sim --experiment configs/experiments/p2-gemv.json --o
 - 计划单列 DDR 和 AXI 的有效长度、占用、输入来源及前驱。结果逐批保留收发字节、序号及起止时间。Full 和 Functional 校验真实 DDR 字节，Timing 只保留地址、标签、有效性与时间。复核过改变主频、派发费、各通路带宽、换向开销及 DMA 比派发更快的情况。
 - 反例覆盖错代、错节点、重复完成、错地址、整行冲突、漏 WAIT、空槽、重复生产、过早 FLUSH、丢应答、通路故障与超时停止。同步和异步搬运均绑定原请求，只有匹配的完成才能发布结果。F32 DOT/GEMV 使用标量寄存器，输入可只读重叠，输出与输入分离，ACC 需已初始化，禁用融合，对非有限数报 NUMERIC。
 
-P2 使用单节点合成资源，不包含板测或真实模型。下一项为 [四节点 W8A8](../SIMULATION.md#32-四节点-4096--4096-w8a8-gemv) 的共享仲裁、尾块与对照实验。
+P2 使用单节点合成资源，不包含板测或真实模型。当时的下一项为 [四节点 W8A8](../SIMULATION.md#32-四节点-4096--4096-w8a8-gemv) 的共享仲裁、尾块与对照实验。
+
+## P3 四节点量化 GEMV
+
+在主线 `1324478` 基础上，`ca7b314` 增加 I8 乘加及 I32 反量化，`1ce74c8` 接入公共时钟、依赖图及共享仲裁，`08219ec` 生成行分片和串行或流水计划，`9c93165` 提供实验与时间线，`ab373b1` 修正共享口重试与并发批次中止，`a38eae0` 分离各次运行的轨道，`5b40e8a` 补齐访问区间和窗口所有权。
+
+### 复现与归档
+
+```sh
+cmake -S . -B build/p3-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/p3-release --parallel 4
+ctest --test-dir build/p3-release -N
+ctest --test-dir build/p3-release -L p3 --output-on-failure --no-tests=error
+build/p3-release/bin/siant-sim --experiment configs/experiments/p3-w8a8.json --output runs/p3
+```
+
+同一 `bin/` 目录保留 `siant-sim`、`siant-sim-engine` 和 `siant_profile.py`。默认档见 [p3-w8a8](../../configs/experiments/p3-w8a8.json) 和 [lab-4](../../configs/hardware/lab-4.json)。固定数据按[仿真手册 §3.2](../SIMULATION.md#32-四节点-4096--4096-w8a8-gemv) 生成。允许 `rows` 取 4096 或 4099，K 固定为 4096。硬件支持 1、2、4 或 8 节点，每个节点有独立 UART 和单个半双工数据口，整个集群共享一条控制链路和一个 DDR 服务。Host 调度成本为 0。
+
+- `manifest.json` 记录实际配置、单位、来源与构建。打开 `plan.json` 可从对象的 `key` 定位各批次的 `reads`、`writes` 和精确 `ranges`。批次记录端点内顺序、前驱、指令、行区间。窗口表给出代次及交接前后状态，异步操作另列要由 WAIT 回收的本地事件。
+- `result.json` 的 `batches` 按全局批次 ID 列出请求与应答原帧、时钟、序号、指令和载荷。重试增加物理帧数，逻辑批次不变。超时根因保留 TIMEOUT，其他已启动且被中止的批次标为 CANCELLED，结束时刻取全局停止点。失败时传输字节表示已开始的事务尺寸，不保证数据可读。
+- `trace=true` 时导出按事件顺序排列的 `events.jsonl` 和 Chrome Trace Event 格式的 `trace.json`。持续区间以微秒写入，参数保留整数 ns。每次重复从虚拟零时刻开始，使用互相独立的整数进程和线程号，轨道名由元数据标识。失败时未完成区间截至停止点，原定服务终点保留在 `scheduled_end_ns`。
+- Full 和 Functional 计算所有 I32 部分和与 F32 结果。只有全部 FLUSH 成功且窗口和事件槽释放后才校验 DDR 输出。Timing 不建立张量数值，不输出校验结论。切换跟踪不改变调度。
+
+### 基准与对照
+
+`5b40e8a` 在上述 Linux 环境从三个新目录构建。Debug、Release 和 ASan/UBSan（选项同 P1）均为 28/28 通过，无失败或跳过，含 3 组跨线集成和 P3 的 quantized、arbitration、plan、w8a8、timeline、variants、scaling、stress、interruption 九组。Debug 和 Release 从不同工作目录运行，`result.json` 仅 `wall_time_ns` 不同。两套常规构建及 Release 的三个模式之间，`plan.json`、`events.jsonl`、`trace.json` 均逐字节一致。逐轨检查了 30 条轨道上的 2,948 个区间。
+
+- 四节点流水计划从第一批开始到最后一个 FLUSH 应答共 **104,242,505 ns**。排除初始化、探测、RESET 与 Host 后处理。比较全部 4,096 行的 I32 和 F32，F32 前五项为 [−512, −256, 768, 2560, 5120]，末项为 −512。共 256 次 GEMV、16,777,216 MAC，DDR 和数据口各自读取 16,810,000 B 并写入 16,384 B。
+- 每节点保留 AXI 143,392 B，保留区结束偏移 167,936 B（不含），空隙 24,544 B，另用 DTCM 4,096 B。共享 DDR 忙 52,636,952 ns、累计排队 3,905,488 ns。控制口忙 839,040 ns、累计排队 9,120 ns。全局时间由同一个事件队列推进。下表的重叠及 WAIT 等待均按节点累加，不能计作全局时间。串行计划的同步 LOAD 在 DMA 完成后继续执行，没有显式 WAIT。
+
+| 四节点策略 | 窗口/节点 | MCU 请求/应答 | 控制请求/应答 | UART / 控制双向 B | 计算与 DMA 重叠 ns | WAIT 等待 ns | 总时间 ns |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| pipeline | 2 | 272 / 272 | 276 / 276 | 44,672 / 28,704 | 63,544,824 | 194,981,976 | 104,242,505 |
+| serial | 1 | 272 / 272 | 276 / 276 | 36,608 / 28,704 | 0 | 0 | 126,518,249 |
+
+固定全局 8 个窗口和共享带宽，将实验 `schedule` 设为 `serial`，逐次修改硬件 `node_count`。每个节点只分 1 个窗口，节点数增加时同步增加本地 UART 和数据通道。输入与结果字节不变，X 和 U 按节点各读一份。加速比以第一行为基准。
+
+| 节点 | 总时间 ns | DDR 忙 ns | DDR 利用率 | DDR 累计排队 ns | 加速比 | 并行效率 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 498,827,430 | 52,596,113 | 10.54% | 0 | 1.000 | 100.00% |
+| 2 | 250,416,276 | 52,609,726 | 21.01% | 203,480 | 1.992 | 99.60% |
+| 4 | 126,518,249 | 52,636,952 | 41.60% | 1,220,880 | 3.943 | 98.57% |
+| 8 | 65,184,236 | 52,691,404 | 80.83% | 5,697,440 | 7.653 | 95.66% |
+
+- 改为 4,099 行后按 1024、1025、1025、1025 分片，259 次 GEMV，DDR 输出 16,396 B。窗口缩至 32 KiB 或分区改为 11 且 AXI 池缩至 64 KiB 时，原布局被拒。单独改变这两项并分别开启 `replan=true`，每块改为 8 行或 6 行，所有对象重新排布。8 节点流水需要 16 个窗口，固定 8 窗口时显式拒绝。
+- 单改 DDR 为 1 MB/s，Full 与 Timing 均为 16,829,270,946 ns，DDR 忙 16,826,438,700 ns。各批次耗时均在 1 s 预算内。共享控制链路上已有应答排队时，尚未发出的重试能在收回应答后取消。双请求回归中原来的误报超时已消失，两批在 6,080 ns 内结束。
+- 使用合成成本，未进行板测或真实模型推理。时间线检查覆盖进程与线程标识、重复隔离、元数据及时间单位。该环境没有 Perfetto 解析器，未做可视化导入。下一项是 P4 的 tiny-zero 与 tiny-dense 合成模型验证。
