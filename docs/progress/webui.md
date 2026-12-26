@@ -327,6 +327,16 @@ REST 仅接受固定接口路径和允许的字段。含查询字符串、重复
 
 Linux 120 项网页测试和 7 项相关 CTest 通过。可用 `node --test --test-name-pattern='exact version|old reservation|queued plans|REPORT states' tests/webui/{browser,jobs,state}.test.mjs` 复核。
 
+## P7 · 只读成本校准
+
+`node apps/manager/server.mjs --simulation "$FIT"` 接受 `tools/calibration/fit.py` 导出的目录或其中的 `calibration.json`。浏览器访问 `/#/simulation` 查看成本校准。点击 CPU 或链路分组可比较训练集与留出集，指标可选平均绝对误差、P95 绝对误差、最大绝对误差和平均绝对百分比误差。平均偏差用预测减观测的有符号值，MAPE 由比率转为百分比。周期与纳秒分开绘制。
+
+- 启动时只读 `calibration.json`（256 KiB）、`profile.json`（64 KiB）与 `samples.csv`（4 MiB，最多 12000 条）。核对配置与样本表的 SHA-256、来源与分组。按输入特征、系数和整数向上取整规则复算预测，拒绝错误统计及训练和留出共用同一设计点。
+- `GET /api/v1/simulation` 返回 `kind=calibration`、各组统计和最大绝对误差对应的留出点，不提供样本表原文。`sample_source` 与 `observations_measured` 仅说明报告对输入的声明，`measured_hardware=false`。原始观测摘要仅展示，未重读原始观测、证明测量过程或独立重新拟合。
+- 校准结果与设备清单、仿真参数及任务队列隔离。页面不触发命令或写配置。报告来源应为可信本机目录。
+
+Linux 正式合成样例共 9 组、47 条训练及 27 条留出记录。复核命令为 `SIANT_WEBUI_CALIBRATION="$FIT" node --test --test-name-pattern=calibration tests/webui/{browser,calibration}.test.mjs`。截图为 `tests/webui/test-results/simulation-calibration.png`、`simulation-calibration-mobile.png` 与 `simulation-calibration-detail-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

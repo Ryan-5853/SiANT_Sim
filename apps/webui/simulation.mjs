@@ -2,6 +2,7 @@ import { comparison } from './comparison.mjs';
 import { timeline } from './timeline.mjs';
 import { modelPanels } from './model.mjs';
 import { designChart } from './design.mjs';
+import { calibration } from './calibration.mjs';
 
 const $ = selector => document.querySelector(selector);
 const num = value => value == null ? '未知' : value.toLocaleString('en-US');
@@ -178,7 +179,7 @@ const operators = {
   38: 'RMSNORM', 39: 'SOFTMAX', 40: 'SILU', 41: 'ROPE', 42: 'QUANTIZE', 43: 'DEQUANTIZE',
   44: 'ATT_STEP', 45: 'ATT_END', 46: 'UNPACK4',
 };
-function costPanel(profile, defaults) {
+function costPanel(profile, defaults, fit = false) {
   const rate = ppm => (ppm / 1000000).toLocaleString('en-US', { maximumFractionDigits: 6 });
   const label = row => operators[row.op] + ' · ' + row.fmt;
   const box = el('section', 'panel cost-panel');
@@ -214,12 +215,26 @@ function costPanel(profile, defaults) {
     details.append(el('p', '', '算术倍率 ' + rate(defaults.scale_ppm) + ' ×，额外周期 ' + defaults.extra_cycles), pairs);
     box.append(details);
   }
-  box.append(el('p', 'run-note',
-    '按算子与格式统计配置覆盖范围，不表示调用次数。命令、数据、控制链路与 DDR 仍采用合成参数。所有时间均为仿真结果。'));
+  box.append(el('p', 'run-note', fit
+    ? '按可配置的算子与格式统计覆盖范围。参数仅供检查，未写入仿真或设备配置。'
+    : '按算子与格式统计配置覆盖范围，不表示调用次数。命令、数据、控制链路与 DDR 仍采用合成参数。所有时间均为仿真结果。'));
   return box;
 }
 
 function sourceLabel(data) {
+  const fit = data.kind === 'calibration';
+  const owner = fit ? 'siant-fit' : 'siant-sim';
+  $('#report-owner').textContent = owner;
+  $('#report-foot').textContent = owner + ' · 只读报告';
+  $('#source').textContent = fit ? '校准 · 只读' : '仿真 · 只读';
+  $('#simulation-view h1').textContent = fit ? '成本校准' : '仿真结果';
+  $('[data-scroll="simulation-view"]').textContent = fit ? '样本摘要' : '运行摘要';
+  if (fit) {
+    const sample = data.observations_measured ? '实测输入样本' : '合成样本';
+    $('#side-source').textContent = 'siant-fit · ' + sample;
+    $('#simulation-view .page-heading p').textContent = sample + ' · 非整机实测';
+    return;
+  }
   const fitted = data.cost_profile?.source === 'fitted';
   $('#simulation-view .page-heading p').textContent = fitted
     ? 'CPU 拟合 · 链路合成 · 非硬件实测' : '合成参数 · 虚拟时钟 · 非硬件实测';
@@ -345,8 +360,13 @@ export async function showSimulation(api, current) {
       for (const target of ['sim-model', 'sim-steps']) {
         $(`[data-scroll="${target}"]`).hidden = !['model', 'design'].includes(data.kind);
       }
-      for (const target of ['sim-nodes', 'sim-traffic']) $(`[data-scroll="${target}"]`).hidden = false;
-      if (data.kind === 'design') showDesign(report, data, api, current);
+      const fit = data.kind === 'calibration';
+      for (const target of ['sim-nodes', 'sim-traffic']) $(`[data-scroll="${target}"]`).hidden = fit;
+      for (const target of ['sim-errors', 'sim-fit-source']) $(`[data-scroll="${target}"]`).hidden = !fit;
+      $('[data-scroll="sim-cost"]').hidden = !data.cost_profile;
+      $('[data-scroll="sim-links"]').hidden = !fit || !Object.keys(data.links).length;
+      if (fit) report.append(...calibration(data, { el, field, operators, costPanel }));
+      else if (data.kind === 'design') showDesign(report, data, api, current);
       else if (data.kind === 'comparison') showComparison(report, data, api, current);
       else if (data.rounds) showRounds(report, data, api, current);
       else report.append(...panels(api, data, '/simulation'));
@@ -356,7 +376,7 @@ export async function showSimulation(api, current) {
       empty.append(el('h2', '', '尚未载入仿真结果'),
         el('p', '', '请在启动管理服务时指定已有的 siant-sim 结果目录。'),
         el('code', '', 'node apps/manager/server.mjs --simulation <结果目录>'),
-        el('p', '', '可载入单次运行、模型摘要或实验对照目录。切换目录需重启服务。'));
+        el('p', '', '可载入单次运行、模型摘要、实验对照或成本校准目录。切换目录需重启服务。'));
       report.append(empty);
     }
     connection.classList.add('connected');

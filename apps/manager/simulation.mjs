@@ -5,6 +5,7 @@ import { check, object, nonnegative, fraction, fields, readJSON, hasEntry, inDir
 import { compare } from './comparison.mjs';
 import { isModel, readModel } from './model.mjs';
 import { design } from './design.mjs';
+import { readCalibration } from './calibration.mjs';
 import { costModel } from './cost-profile.mjs';
 
 const common = ['rows', 'macs', 'instructions', 'gemv_calls', 'request_frames', 'response_frames',
@@ -112,8 +113,9 @@ export function openSimulation(path) {
   let index = { available: false };
   if (path !== undefined) {
     check(typeof path === 'string' && path.trim(), 'directory');
-    const file = ['comparison.json', 'design.json'].includes(basename(path)) ? basename(path) : null;
+    const file = ['comparison.json', 'design.json', 'calibration.json'].includes(basename(path)) ? basename(path) : null;
     index = inDirectory(file ? dirname(path) : path, dir => {
+      if (file === 'calibration.json' || (!file && hasEntry(dir, 'calibration.json'))) return readCalibration(dir);
       if (file === 'design.json' || (!file && hasEntry(dir, 'design.json'))) return design(dir, summary, runs, extras);
       if (file || hasEntry(dir, 'comparison.json')) return compare(dir, child => readRun(child, extras, true), runs);
       return readRun(dir, extras).report;

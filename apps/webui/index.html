@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/configuration.css">
   <link rel="stylesheet" href="/cubemx.css">
   <link rel="stylesheet" href="/simulation.css">
+  <link rel="stylesheet" href="/calibration.css">
   <link rel="stylesheet" href="/comparison.css">
   <link rel="stylesheet" href="/timeline.css">
   <link rel="stylesheet" href="/model.css">
@@ -34,6 +35,10 @@
     <nav id="simulation-nav" aria-label="报告目录" hidden>
       <div class="tree-heading">本次报告</div>
       <button data-scroll="simulation-view">运行摘要</button>
+      <button data-scroll="sim-errors" hidden>分组误差</button>
+      <button data-scroll="sim-cost" hidden>CPU 周期模型</button>
+      <button data-scroll="sim-links" hidden>链路参数</button>
+      <button data-scroll="sim-fit-source" hidden>输入与校验</button>
       <button data-scroll="sim-model" hidden>推理与 KV</button>
       <button data-scroll="sim-steps" hidden>位置耗时与校验</button>
       <button data-scroll="run-detail" hidden>选中实验</button>
@@ -48,7 +53,7 @@
   <header>
     <button id="open-side" class="mobile" aria-label="展开设备树"><svg class="icon"><use href="/icons.svg#menu"/></svg></button>
     <div class="crumb" id="cluster-crumb"><svg class="icon"><use href="/icons.svg#tree"/></svg> LAB-01 <span>/</span> 计算集群</div>
-    <div class="crumb" id="simulation-crumb" hidden><svg class="icon"><use href="/icons.svg#chart"/></svg> siant-sim <span>/</span> 离线报告</div>
+    <div class="crumb" id="simulation-crumb" hidden><svg class="icon"><use href="/icons.svg#chart"/></svg> <b id="report-owner">siant-sim</b> <span>/</span> 离线报告</div>
     <div class="mobile mobile-logo">SiANT</div>
     <div class="sim"><svg class="icon"><use href="/icons.svg#box"/></svg><span id="source">模拟数据</span></div>
     <div id="connection" role="status">连接中</div>
@@ -125,7 +130,7 @@
       <button id="read-report" class="button"><svg class="icon"><use href="/icons.svg#reload"/></svg>重读摘要</button>
     </div>
     <div id="simulation-report"></div>
-    <footer>siant-sim · 只读报告<span>与演示设备和更新任务隔离</span></footer>
+    <footer><span id="report-foot">siant-sim · 只读报告</span><span>与演示设备和更新任务隔离</span></footer>
   </main>
   <dialog id="device-history" aria-labelledby="device-history-heading">
     <div class="toolbar">

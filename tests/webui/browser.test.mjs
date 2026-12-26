@@ -13,6 +13,7 @@ import { modelFixture } from './model-fixture.mjs';
 import { decoderFixture, ledgerFixture, longFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
 import { costFixture } from './cost-fixture.mjs';
+import { calibrationFixture } from './calibration-fixture.mjs';
 import { cubeBundle } from './cubemx-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
@@ -48,6 +49,44 @@ async function capture(page, name) {
   await page.screenshot({ path: evidence + name + '.png', fullPage: ['desktop', 'mobile'].includes(name) });
   if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
 }
+
+test('calibration compares train and holdout in separate units and cannot select a device', async t => {
+  const path = process.env.SIANT_WEBUI_CALIBRATION || calibrationFixture(t).directory;
+  const { page, service } = await open(t, 1440, 960, path, '/#/simulation', { tickMs: 0 });
+  assert.equal(await page.locator('#source').innerText(), '校准 · 只读');
+  assert.match(await page.locator('#simulation-view h1').innerText(), /成本校准/);
+  assert.match(await page.locator('#simulation-view .page-heading p').innerText(), /合成样本/);
+  assert.equal(await page.locator('[data-scroll="sim-traffic"]').isVisible(), false);
+  assert.equal(await page.locator('#tree').isVisible(), false);
+  assert.equal(await page.locator('.fit-plot').count(), 2);
+  await page.locator('[data-group="op-33-2"]').click();
+  await page.locator('.fit-detail h3').filter({ hasText: 'GEMV' }).waitFor();
+  await capture(page, 'simulation-calibration');
+  await page.locator('#sim-errors select').selectOption('mape');
+  assert.equal(await page.locator('[data-group="op-33-2"]').getAttribute('aria-pressed'), 'true');
+  assert.match(await page.locator('.fit-detail .chosen').innerText(), /%/);
+  await page.locator('[data-group="data"]').click();
+  assert.match(await page.locator('.fit-detail').innerText(), /指标 · ns/);
+  assert.match(await page.locator('#sim-fit-source').innerText(), /仅报告声明/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => scrollTo(0, 0));
+  await capture(page, 'simulation-calibration-mobile');
+  await page.locator('[data-group="data"]').click();
+  assert.ok((await page.locator('.fit-detail h3').boundingBox()).y > 52);
+  await capture(page, 'simulation-calibration-detail-mobile');
+  await page.locator('.fit-back').click();
+  assert.equal(await page.locator('.fit-choice:focus').getAttribute('data-group'), 'data');
+  await page.locator('#open-side').click();
+  await page.locator('[data-scroll="sim-fit-source"]').click();
+  assert.equal(await page.locator('#sim-fit-source').isVisible(), true);
+  await page.locator('#open-side').click();
+  await page.locator('#overview').click();
+  await page.locator('#cluster-view').waitFor();
+  await page.locator('#connection.connected').filter({ hasText: '服务已连接' }).waitFor();
+  assert.equal(await page.locator('#source').innerText(), '模拟数据');
+  assert.equal(service.cluster.jobs.length, 0);
+  assert.equal(service.router.adapter.history.length, 0);
+});
 
 test('age, REPORT-only state, exact version and update filters use distinct evidence', async t => {
   const { page, service: { cluster, queue } } = await open(t, 1440, 960, undefined, '', { tickMs: 0 });
