@@ -1,9 +1,9 @@
 add_executable(siant-endpoint-test endpoint_driver.cpp)
 target_link_libraries(siant-endpoint-test PRIVATE siant_core)
 add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp data.cpp dma.cpp
-    quantized.cpp cluster.cpp plan.cpp gemm.cpp vector.cpp)
+    quantized.cpp cluster.cpp plan.cpp gemm.cpp vector.cpp attention.cpp)
 target_link_libraries(siant-tests PRIVATE siant_core)
-foreach(group IN ITEMS gemm vector norm quantize)
+foreach(group IN ITEMS gemm vector norm quantize attention)
     add_test(NAME p4.${group} COMMAND siant-tests ${group})
     set_tests_properties(p4.${group} PROPERTIES LABELS p4)
 endforeach()

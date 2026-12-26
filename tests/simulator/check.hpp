@@ -45,4 +45,5 @@ void gemm();
 void vector_ops();
 void norm();
 void quantize();
+void attention();
 } // namespace test

@@ -179,6 +179,58 @@ public:
         return {};
     }
 
+    Check attention() {
+        if (k_.inst.op == Op::att_end) {
+            const auto state = input(1);
+            const float denominator = read_f32(state, 1);
+            if (!std::isfinite(read_f32(state, 0))) return bad(0);
+            if (!(denominator > 0) || !std::isfinite(denominator)) return bad(1);
+            for (U j = 0; j < a_[2]; ++j) {
+                const auto result = read_f32(state, 2 + j) / denominator;
+                if (!std::isfinite(result)) return bad(2 + j);
+                put(j, result);
+            }
+            return {};
+        }
+        const auto query = input(1), keys = input(2), values = input(3);
+        const auto length = a_[4], dim = a_[5];
+        const float alpha = std::bit_cast<float>(a_[6]);
+        for (U row = 0; row < length; ++row) {
+            const auto base = row * dim;
+            float sum = 0;
+            for (U j = 0; j < dim; ++j) {
+                const float q = read_f32(query, j);
+                if (!std::isfinite(q)) return bad(j);
+                sum += q * read_f32(keys, base + j);
+                if (!std::isfinite(sum)) return bad(base + j);
+            }
+            const float score = alpha * sum;
+            if (!std::isfinite(score)) return bad(row);
+            const bool first = row == 0 && k_.inst.flags;
+            const auto prior = first ? View{} : input(0);
+            const float m = first ? score : read_f32(prior, 0);
+            const float s = first ? 0 : read_f32(prior, 1);
+            if (!std::isfinite(m)) return bad(0);
+            if (!first && (!(s > 0) || !std::isfinite(s))) return bad(1);
+            const float maximum = std::max(m, score);
+            const float u = first ? 0 : std::exp(m - maximum);
+            const float v = first ? 1 : std::exp(score - maximum);
+            const float denominator = first ? 1 : u * s + v;
+            if (!std::isfinite(denominator)) return bad(1);
+            // A is updated in place. Each old component is read exactly
+            // once before it is overwritten. No score matrix is allocated.
+            put(0, maximum);
+            put(1, denominator);
+            for (U j = 0; j < dim; ++j) {
+                const auto value = read_f32(values, base + j);
+                const float z = first ? value : u * read_f32(prior, 2 + j) + v * value;
+                if (!std::isfinite(z)) return bad(base + j);
+                put(2 + j, z);
+            }
+        }
+        return {};
+    }
+
 private:
     static Check bad(U index) { return {Status::numeric, index}; }
     View input(unsigned i) const { return mem_.observe(k_.operands[i]); }
@@ -213,6 +265,7 @@ Check execute_kernel(const Kernel& k, Memory& memory) {
     case Op::rope: result = eval.rope(); break;
     case Op::quantize: result = eval.quantize(); break;
     case Op::unpack4: result = eval.unpack4(); break;
+    case Op::att_step: case Op::att_end: result = eval.attention(); break;
     default: throw std::logic_error("unregistered operator");
     }
     if (!result) invalidate_outputs(k, memory);

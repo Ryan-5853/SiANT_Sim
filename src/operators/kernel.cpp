@@ -22,6 +22,8 @@ Check encoding(const Instruction& inst) {
     case Op::softmax: words = 5; break;
     case Op::rope: words = 6; flags = 4; break;
     case Op::quantize: words = 5; flags = 2; valid = inst.fmt == 2; break;
+    case Op::att_step: words = 7; flags = 8; break;
+    case Op::att_end: words = 3; break;
     case Op::unpack4: words = 4; valid = inst.fmt == 4; break;
     default: return {Status::opcode, static_cast<U>(inst.op)};
     }
@@ -35,6 +37,28 @@ Check encoding(const Instruction& inst) {
 
 Check shape(const Instruction& inst, Kernel& out) {
     const auto& a = inst.a;
+    if (inst.op == Op::att_step || inst.op == Op::att_end) {
+        const bool step = inst.op == Op::att_step;
+        const U length = step ? a[4] : 1, d = step ? a[5] : a[2];
+        if (!length) return {Status::shape, 4};
+        if (!d) return {Status::shape, step ? 5u : 2u};
+        if (step && !std::isfinite(std::bit_cast<float>(a[6]))) return {Status::shape, 6};
+        if (d > UINT32_MAX / 4 - 2) return {Status::range, (d + 2) * 4};
+        if (Wide{length} * d > UINT32_MAX / 4) return {Status::range, length * d * 4};
+        const U state = (d + 2) * 4;
+        out.operands[0] = {a[0], step ? state : d * 4};
+        out.operands[1] = {a[1], step ? d * 4 : state};
+        if (step) {
+            out.operands[2] = {a[2], length * d * 4};
+            out.operands[3] = {a[3], length * d * 4};
+            out.reads = inst.flags ? 14 : 15;
+            out.arithmetic = length * (8ull * d + 80);
+        } else {
+            out.reads = 2;
+            out.arithmetic = 2ull * d;
+        }
+        return {};
+    }
     // At most two u32 dimensions. Check every byte product before deriving
     // traffic, row offsets and arithmetic costs, which may exceed 32 bits.
     const bool two_args = inst.op == Op::scale || inst.op == Op::silu ||

@@ -192,6 +192,7 @@ Bytes Endpoint::complete(Check execution) {
             epoch_ = route_.epoch;
             next_seq_ = 1;
             memory_.reset();
+            queries_.clear();
             slots_.fill({});
             completed_ = link_errors_ = 0;
             state_ = State::ready;
@@ -205,6 +206,9 @@ Bytes Endpoint::complete(Check execution) {
             Kernel kernel;
             execution = kernel_layout(inst, kernel);
             if (execution) execution = execute_kernel(kernel, memory_);
+            if (execution && inst.op == Op::att_step && inst.flags)
+                queries_.emplace(inst.a[0], Query{kernel.operands[0], kernel.operands[1], inst.a[6]});
+            if (execution && inst.op == Op::att_end) queries_.erase(inst.a[1]);
             break;
         }
     }

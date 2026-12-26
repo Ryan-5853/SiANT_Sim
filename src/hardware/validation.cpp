@@ -58,8 +58,15 @@ Result Endpoint::preflight(const FrameView& frame) const {
     std::vector<Region> writes;
     std::array<EventSlot, 8> events{};
     std::set<std::uint32_t> used_windows;
-    const auto accessible = [&](Region r) -> Check {
+    auto queries = queries_;
+    const auto accessible = [&](Region r, bool write = false, bool state_access = false) -> Check {
         if (auto c = memory_.writable(r); !c) return c;
+        for (const auto& [_, active] : queries) {
+            if (overlaps(active.state, r) && !(state_access && active.state == r))
+                return {Status::hazard, std::max(r.address, active.state.address)};
+            if (write && overlaps(active.query, r))
+                return {Status::hazard, std::max(r.address, active.query.address)};
+        }
         for (auto& event : events) {
             if (event.occupied && event.line.size && overlaps(event.line, r))
                 return {Status::hazard, std::max(event.line.address, r.address)};
@@ -92,7 +99,7 @@ Result Endpoint::preflight(const FrameView& frame) const {
         }
         if (op == Op::fill || op == Op::copy) {
             const Region dest{a[0], op == Op::fill ? a[1] : a[2]};
-            if (auto c = accessible(dest); !c) return c;
+            if (auto c = accessible(dest, true); !c) return c;
             if (op == Op::copy) {
                 const Region src{a[1], a[2]};
                 if (auto c = accessible(src); !c) return c;
@@ -102,18 +109,32 @@ Result Endpoint::preflight(const FrameView& frame) const {
         } else if (is_kernel(op)) {
             Kernel k;
             if (auto c = kernel_layout(inst, k); !c) return c;
-            for (auto r : k.operands) {
+            const bool step = op == Op::att_step, end = op == Op::att_end;
+            const auto state = k.operands[end ? 1 : 0];
+            const auto active = queries.find(state.address);
+            if (step || end) {
+                const bool first = step && inst.flags;
+                if (first != (active == queries.end())) return {Status::hazard, state.address};
+                if (!first && (active->second.state != state ||
+                    (step && (active->second.query != k.operands[1] || a[6] != active->second.alpha))))
+                    return {Status::hazard, state.address};
+            }
+            for (unsigned arg = 0; arg < k.operands.size(); ++arg) {
+                auto r = k.operands[arg];
                 if (!r.size) continue;
-                if (auto c = accessible(r); !c) return c;
+                const bool owns = (step && arg == 0) || (end && arg == 1);
+                if (auto c = accessible(r, k.writes_arg(arg), owns); !c) return c;
             }
             if (auto c = check_kernel(k, memory_, writes); !c) return c;
+            if (end) queries.erase(active);
+            if (step && inst.flags) queries.emplace(a[0], Query{state, k.operands[1], a[6]});
             for (unsigned arg = 0; arg < k.operands.size(); ++arg)
                 if (k.writes_arg(arg)) writes.push_back(k.operands[arg]);
         } else if (is_dot(op)) {
             DotLayout layout;
             if (auto c = dot_layout(inst, layout); !c) return c;
             for (auto r : {layout.dest, layout.matrix, layout.vector})
-                if (auto c = accessible(r); !c) return c;
+                if (auto c = accessible(r, r == layout.dest); !c) return c;
             if (auto c = check_dot(layout, memory_, writes); !c) return c;
             writes.push_back(layout.dest);
         } else if (op == Op::dequantize) {
@@ -121,14 +142,14 @@ Result Endpoint::preflight(const FrameView& frame) const {
             if (auto c = dequant_layout(inst, layout); !c) return c;
             for (auto r : {layout.dest, layout.input, layout.scale, layout.activation}) {
                 if (!r.size) continue;
-                if (auto c = accessible(r); !c) return c;
+                if (auto c = accessible(r, r == layout.dest); !c) return c;
             }
             if (auto c = check_dequant(layout, memory_, writes); !c) return c;
             writes.push_back(layout.dest);
         } else if (is_dma(op)) {
             const Region local{a[0], a[3]};
             if (auto c = memory_.dma_range(local); !c) return c;
-            if (auto c = accessible(local); !c) return c;
+            if (auto c = accessible(local, is_load(op)); !c) return c;
             if (!is_load(op))
                 if (auto c = memory_.readable(local, writes); !c) return c;
             if (auto c = windows_->check_dma(frame.route, inst); !c) return c;

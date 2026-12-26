@@ -28,6 +28,7 @@ public:
     bool is_fabric() const { return fabric_ != nullptr; }
     bool waiting() const;
     bool events_empty() const;
+    bool attention_empty() const { return queries_.empty(); }
     Check begin_transfer();
     Bytes end_transfer(Check execution = {});
 
@@ -62,6 +63,12 @@ private:
         Instruction instruction;
         std::uint16_t origin;
     };
+    struct Query {
+        Region state, query;
+        std::uint32_t alpha;
+    };
+    // Only metadata lives here. State [m,s,z...] occupies real local SRAM.
+    std::map<std::uint32_t, Query> queries_;
     Windows* windows_ = nullptr;
     Fabric* fabric_ = nullptr;
     std::array<EventSlot, 8> slots_{};

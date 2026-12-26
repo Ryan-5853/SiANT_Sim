@@ -219,6 +219,9 @@ private:
                         DotLayout layout;
                         dot_layout(inst, layout);
                         tx_.macs += layout.macs();
+                    } else if (inst.op == Op::att_step) {
+                        // Equivalent dense QK and weighted-value products.
+                        tx_.macs += 2ull * inst.a[4] * inst.a[5];
                     }
                     auto reply = endpoint_.complete();
                     record("instruction_end", "cpu", s, attempt, key.instruction, cost);
