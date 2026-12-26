@@ -16,7 +16,7 @@ int main(int argc, char** argv) {
         {"transformer_plan", test::transformer_plan}, {"tiny_zero", test::tiny_zero},
         {"tiny_dense", test::tiny_dense}, {"session", test::session},
         {"decoder_schedule", test::decoder_schedule}, {"norm_placement", test::norm_placement},
-        {"cpu_cost", test::cpu_cost}
+        {"paired_schedule", test::paired_schedule}, {"cpu_cost", test::cpu_cost}
     };
     if (argc != 2 || !tests.contains(argv[1])) {
         std::cerr << "Expected a registered test name\n";

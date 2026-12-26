@@ -239,6 +239,7 @@ std::string_view name(Strategy strategy) {
     case Strategy::row_sharded: return "row-sharded";
     case Strategy::batched: return "batched";
     case Strategy::pipeline: return "pipeline";
+    case Strategy::paired: return "paired";
     }
     throw std::invalid_argument("unsupported decoder strategy");
 }
@@ -316,10 +317,16 @@ Layout make_layout(Model model, Options options, const Hardware& hw) {
         options.windows_per_node > (options.grouped() ? 2u : 1u) ||
         options.windows() > hw.storage.windows || !hw.records || hw.records > max_records)
         throw std::invalid_argument("invalid node, block, tile or window configuration");
+    if (options.paired() && ((options.nodes != 2 && options.nodes != 4) || options.windows_per_node != 2))
+        throw std::invalid_argument("paired requires 2 or 4 nodes and two windows per node");
     if (options.grouped()) {
         const Size gemv_records = model.precision == Precision::f32 ? 1 :
                                   model.precision == Precision::w8a8 ? 2 : 3;
-        const Size required = gemv_records + (options.strategy == Strategy::pipeline ? 2 : 1);
+        // Paired frames can carry two complete async-load / compute / wait
+        // groups, or both KV loads and an entire final attention group.
+        const Size required = options.paired()
+            ? std::max(2 * (gemv_records + 2), 2 + 2 * model.group())
+            : gemv_records + (options.strategy == Strategy::pipeline ? 2 : 1);
         if (hw.records < required)
             throw std::invalid_argument("grouped projection requires max_records >= " +
                                         std::to_string(required));

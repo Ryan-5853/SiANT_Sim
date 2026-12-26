@@ -29,16 +29,22 @@ public:
             const auto prefix = layer_name(layer, "");
             const auto qkv = normalized(previous, prefix + "input_layernorm.weight", "input_norm");
             const auto att = prefix + "self_attn.";
-            linear(qkv, att + "q_proj.weight", prefix + "q", "q_proj");
-            linear(qkv, att + "k_proj.weight", prefix + "k_raw", "k_proj");
-            linear(qkv, att + "v_proj.weight", prefix + "v", "v_proj");
+            if (layout_.options.paired()) paired_projections(qkv, prefix, true);
+            else {
+                linear(qkv, att + "q_proj.weight", prefix + "q", "q_proj");
+                linear(qkv, att + "k_proj.weight", prefix + "k_raw", "k_proj");
+                linear(qkv, att + "v_proj.weight", prefix + "v", "v_proj");
+            }
             attention(layer, prefix);
             linear(prefix + "heads", att + "o_proj.weight", "o", "o_proj");
             residual(previous, "o", prefix + "h", "attention_residual");
             const auto ffn = normalized(prefix + "h", prefix + "post_attention_layernorm.weight", "post_norm");
             const auto mlp = prefix + "mlp.";
-            linear(ffn, mlp + "gate_proj.weight", "gate", "gate_proj");
-            linear(ffn, mlp + "up_proj.weight", "up", "up_proj");
+            if (layout_.options.paired()) paired_projections(ffn, prefix, false);
+            else {
+                linear(ffn, mlp + "gate_proj.weight", "gate", "gate_proj");
+                linear(ffn, mlp + "up_proj.weight", "up", "up_proj");
+            }
             product();
             linear("product", mlp + "down_proj.weight", "down", "down_proj");
             previous = prefix + "x";
@@ -130,11 +136,49 @@ private:
         transfer(object, slice(object, row, n), "S", false);
     }
 
+    // A unary operation uses one input and one reserved output window.
+    // With two inputs, release both source windows before RESERVE. This
+    // never aliases a ticket within the frame, even for in-place kernels.
+    void paired_vector(std::string_view x, const Tensor* second, std::string_view source,
+                       std::vector<Instruction> ops, std::string_view dest, std::string_view out) {
+        const auto& input = tensor(x);
+        const auto& output = tensor(out);
+        const auto first = prepare(input, input.region, "X", false);
+        if (second) {
+            const auto other = prepare(*second, second->region, source, false, 1);
+            submit(false, {first, other});
+        } else {
+            ops.insert(ops.begin(), first);
+        }
+        const auto store = prepare(output, output.region, dest, true, second ? 0 : 1);
+        ops.push_back(store);
+        submit(false, std::move(ops), out);
+        flush(output, output.region, store);
+    }
+
     void embedding() {
         phase("embedding", 1, [&] {
             const auto& t = tensor("model.embed_tokens.weight");
             mark_.first_row = p_.input_id;
             mark_.rows = 1;
+            if (layout_.options.paired()) {
+                const auto& out = tensor("input");
+                const auto row = prepare(t, t.slice(p_.input_id, 1), "W", false);
+                const bool quant = t.type == Type::i8;
+                Records ops;
+                if (quant) {
+                    const auto& s = tensor(t.name + ".scale");
+                    const auto scale = prepare(s, slice(s, p_.input_id, 1), "S", false, 1);
+                    submit(false, {row, scale}, t.name);
+                    ops.push_back({Op::dequantize, {address("X"), address("W"), address("S"),
+                                                   1, model_.hidden}, 2});
+                } else ops.push_back(row);
+                auto store = prepare(out, out.region, quant ? "X" : "W", true, quant ? 0 : 1);
+                ops.push_back(store);
+                submit(false, std::move(ops), out.name);
+                flush(out, out.region, store);
+                return;
+            }
             transfer(t, t.slice(p_.input_id, 1), "W", false);
             if (t.type == Type::i8) {
                 scales(t, p_.input_id, 1);
@@ -155,31 +199,39 @@ private:
         const auto& weight = tensor(gain);
         const auto slot = layout_.norm_slot(weight);
         phase(stage, 1, [&] {
-            read(x, "X");
             // Only an already committed first position permits reuse. A
             // failed session cannot resume, and RESET clears local validity.
-            if (!p_.position || layout_.options.norms != NormPolicy::resident)
-                read(gain, slot);
-            compute({{Op::rmsnorm, {address("Y"), address("X"), address(slot),
-                                    1, model_.hidden, bits(model_.epsilon)}, 1}});
+            const bool load = !p_.position || layout_.options.norms != NormPolicy::resident;
+            const Instruction rms{Op::rmsnorm, {address("Y"), address("X"), address(slot),
+                                               1, model_.hidden, bits(model_.epsilon)}, 1};
+            if (layout_.options.paired())
+                return paired_vector(x, load ? &weight : nullptr, slot, {rms}, "Y", out);
+            read(x, "X");
+            if (load) read(gain, slot);
+            compute({rms});
             write(out, "Y");
         }, layout_.norm_owner(weight));
     }
     void residual(std::string_view x, std::string_view y, std::string_view out,
                   std::string_view stage) {
         phase(stage, 1, [&] {
+            const Instruction add{Op::add, {address("Y"), address("X"), address("G"), model_.hidden}, 1};
+            if (layout_.options.paired()) return paired_vector(x, &tensor(y), "G", {add}, "Y", out);
             read(x, "X");
             read(y, "G");
-            compute({{Op::add, {address("Y"), address("X"), address("G"), model_.hidden}, 1}});
+            compute({add});
             write(out, "Y");
         });
     }
     void product() {
         phase("swiglu", 1, [&] {
+            const auto n = model_.intermediate, x = address("X");
+            Records ops{{Op::silu, {x, x, n}, 1}, {Op::mul, {x, x, address("G"), n}, 1}};
+            if (layout_.options.paired())
+                return paired_vector("gate", &tensor("up"), "G", std::move(ops), "X", "product");
             read("gate", "X");
             read("up", "G");
-            const auto n = model_.intermediate, x = address("X");
-            compute({{Op::silu, {x, x, n}, 1}, {Op::mul, {x, x, address("G"), n}, 1}});
+            compute(std::move(ops));
             write("product", "X");
         });
     }
@@ -214,7 +266,8 @@ private:
     // An asynchronous event belongs to one MCU request. The matching WAIT
     // is always in that request, even if the DMA finished during the GEMV.
     void group(Records before, Instruction load, const Records& independent, const Tensor& w) {
-        const bool overlap = layout_.options.strategy == Strategy::pipeline && !independent.empty();
+        const bool overlap = (layout_.options.strategy == Strategy::pipeline ||
+                              layout_.options.paired()) && !independent.empty();
         if (overlap) {
             load.op = Op::load_async;
             load.a[4] = 1;
@@ -283,6 +336,116 @@ private:
         }
     }
 
+    Size tile_rows(const Tensor& w) const {
+        auto tile = std::min({layout_.options.tile_rows, layout_.local("W").size / w.stride(),
+                             hw_.storage.window_bytes / 4, layout_.local("Y").size / 4});
+        if (model_.quantized()) tile = std::min(tile, layout_.local("S").size / 4);
+        if (w.type == Type::i4) tile = std::min(tile, layout_.local("decoded").size / w.columns);
+        if (!tile) throw std::invalid_argument("no fitting row tile");
+        return tile;
+    }
+
+    // One node can process two consecutive tiles in a single MCU frame.
+    // Each async LOAD has its own prepared window and a WAIT before either
+    // the slot or the previous local tile buffer can be reused.
+    void paired_slice(const Tensor& input, const Tensor& w, const Tensor& out,
+                      std::string_view stage, Size rank, Size ranks, bool input_ready) {
+        const auto k = w.columns, m = w.rows;
+        const Size begin = rank * m / ranks, end = (rank + 1) * m / ranks;
+        if (input.region.size != k * 4 || out.region.size != m * 4 || begin >= end)
+            throw std::invalid_argument("invalid paired linear dimensions");
+        mark_ = {mark_.layer, std::string(stage), {}, {}, {}, 0};
+        const auto tile = tile_rows(w);
+        const auto capacity = std::min(hw_.storage.window_bytes, layout_.local("Y").size) / 4;
+        const bool quant = model_.quantized();
+        Size block = 0;
+        for (Size base = begin; base < end; base += capacity) {
+            const auto limit = std::min(end, base + capacity), count = limit - base;
+            const auto first = std::min(tile, count);
+            const bool load_input = !input_ready && base == begin;
+            auto load_scale = [&](Size bank) {
+                const auto& scale = tensor(w.name + ".scale");
+                mark_rows(base, count, block);
+                return prepare(scale, slice(scale, base, count), "S", false, bank);
+            };
+            Records initial;
+            if (load_input) {
+                mark_rows(base, count, block);
+                initial.push_back(prepare(input, input.region, "X", false));
+            } else if (quant) initial.push_back(load_scale(0));
+
+            mark_rows(base, first, block);
+            std::string_view active = "W", spare = "W_next";
+            auto weight = prepare(w, w.slice(base, first), active, false, initial.empty() ? 0 : 1);
+            Records independent;
+            if (load_input && quant) independent.push_back(quantize(k));
+            group(std::move(initial), weight, independent, w);
+
+            const auto dest = slice(out, base, count);
+            for (Size row = base; row < limit; ) {
+                const auto start = row, first_block = block;
+                Records ops;
+                Size bank = 0;
+                // X and W consumed both initial windows. Load this chunk's
+                // scales once into their full AXI allocation before use.
+                if (row == base && load_input && quant) ops.push_back(load_scale(bank++));
+                std::optional<Instruction> store;
+                for (; bank < 2 && row < limit; ++bank, ++block) {
+                    const auto n = std::min(tile, limit - row), next = row + n;
+                    const auto work = multiply(w, active, n, row - base);
+                    if (next < limit) {
+                        const auto rows = std::min(tile, limit - next);
+                        mark_rows(next, rows, block + 1);
+                        auto load = prepare(w, w.slice(next, rows), spare, false, bank);
+                        load.op = Op::load_async;
+                        load.a[4] = 1;
+                        ops.push_back(load);
+                        ops.insert(ops.end(), work.begin(), work.end());
+                        ops.push_back({Op::wait, {1}});
+                        std::swap(active, spare);
+                    } else {
+                        mark_rows(base, count, block);
+                        store = prepare(out, dest, "Y", true, bank);
+                        ops.insert(ops.end(), work.begin(), work.end());
+                        ops.push_back(*store);
+                    }
+                    row = next;
+                }
+                mark_rows(start, row - start, first_block);
+                submit(false, std::move(ops), store ? out.name : w.name);
+                if (store) {
+                    mark_rows(base, count, block - 1);
+                    flush(out, dest, *store);
+                }
+            }
+        }
+    }
+
+    // A paired phase has disjoint output owners. The Q projection and its
+    // immediately following K or V projection consume exactly the same input
+    // object. Only W, W_next, S, Y and optional decoded are written between
+    // them. No other phase may assume X, codes or U are still valid.
+    void paired_projections(std::string_view source, const std::string& prefix, bool qkv) {
+        const auto& input = tensor(source);
+        const auto nodes = layout_.options.nodes, half = nodes / 2;
+        phase(qkv ? "q_proj" : "gate_proj", nodes, [&] {
+            const bool second = node_ >= half;
+            if (qkv) {
+                const auto att = prefix + "self_attn.";
+                paired_slice(input, tensor(att + "q_proj.weight"), tensor(prefix + "q"),
+                             "q_proj", node_, nodes, false);
+                const std::string stage = second ? "v_proj" : "k_proj";
+                paired_slice(input, tensor(att + stage + ".weight"),
+                             tensor(prefix + (second ? "v" : "k_raw")), stage,
+                             node_ % half, half, true);
+            } else {
+                const std::string stage = second ? "up_proj" : "gate_proj";
+                paired_slice(input, tensor(prefix + "mlp." + stage + ".weight"),
+                             tensor(second ? "up" : "gate"), stage, node_ % half, half, false);
+            }
+        });
+    }
+
     void linear(std::string_view input, std::string_view weights, std::string_view output,
                 std::string_view stage) {
         const auto& w = tensor(weights);
@@ -290,11 +453,13 @@ private:
         const auto k = w.columns, m = w.rows, nodes = layout_.options.nodes;
         if (tensor(input).region.size != k * 4 || out.region.size != m * 4)
             throw std::invalid_argument("wrong linear dimensions for " + w.name);
-        auto tile = std::min({layout_.options.tile_rows, layout_.local("W").size / w.stride(),
-                             hw_.storage.window_bytes / 4, layout_.local("Y").size / 4});
-        if (model_.quantized()) tile = std::min(tile, layout_.local("S").size / 4);
-        if (w.type == Type::i4) tile = std::min(tile, layout_.local("decoded").size / k);
-        if (!tile) throw std::invalid_argument("no fitting row tile");
+        const auto tile = tile_rows(w);
+        if (layout_.options.paired()) {
+            phase(stage, nodes, [&] {
+                paired_slice(tensor(input), w, out, stage, node_, nodes, false);
+            });
+            return;
+        }
         phase(stage, nodes, [&] {
             const Size begin = node_ * m / nodes, end = (node_ + 1) * m / nodes;
             if (begin == end) return;
@@ -317,17 +482,52 @@ private:
         });
     }
 
+    void paired_rotate(const std::string& prefix, Size layer, Size head, Size n) {
+        const auto d = model_.dim, group = model_.group();
+        const auto q = address("Q"), k = address("K"), p = address("P");
+        const auto& raw_q = tensor(prefix + "q");
+        const auto& raw_k = tensor(prefix + "k_raw");
+        const auto& raw_v = tensor(prefix + "v");
+        const auto& adjusted = tensor(prefix + "q_rope");
+        const auto query = prepare(raw_q, slice(raw_q, head * n, n), "Q", false);
+        const auto key = prepare(raw_k, slice(raw_k, head * d, d), "K", false, 1);
+        submit(false, {query, key, {Op::rope, {q, q, p, group, d, d}, 1},
+                                  {Op::rope, {k, k, p, 1, d, d}, 1}});
+        const auto range = slice(adjusted, head * n, n);
+        const auto value = prepare(raw_v, slice(raw_v, head * d, d), "V", false);
+        const auto publish_q = prepare(adjusted, range, "Q", true, 1);
+        submit(false, {value, publish_q}, adjusted.name);
+        flush(adjusted, range, publish_q);
+
+        const auto key_row = layout_.cache(true, layer, head, p_.position, 1);
+        const auto val_row = layout_.cache(false, layer, head, p_.position, 1);
+        const auto& keys = tensor("Kcache");
+        const auto& values = tensor("Vcache");
+        const auto publish_k = prepare(keys, key_row, "K", true);
+        const auto publish_v = prepare(values, val_row, "V", true, 1);
+        submit(false, {publish_k, publish_v});
+        flush(keys, key_row, publish_k);
+        flush(values, val_row, publish_v);
+    }
+
     void attention(Size layer, const std::string& prefix) {
         const auto& m = model_;
         const Size d = m.dim, group = m.group(), n = group * d;
         const auto q = address("Q"), k = address("K"), v = address("V"), p = address("P");
         const auto alpha = bits(1.0f / std::sqrt(static_cast<float>(d)));
         const Size participants = std::min(m.kv_heads, layout_.options.nodes);
+        const bool paired = layout_.options.paired();
         phase("rotate_kv", participants, [&] {
-            read_position_table();
+            // The dedicated P allocation is never overwritten by a projection.
+            // Every participant reloads it when a new position starts.
+            if (!paired || !layer) read_position_table();
             for (Size head = node_; head < m.kv_heads; head += participants) {
                 mark_.head = head;
                 block_.reset();
+                if (paired) {
+                    paired_rotate(prefix, layer, head, n);
+                    continue;
+                }
                 auto part = [&](std::string suffix, Size count, std::string_view slot, bool put) {
                     const auto& t = tensor(prefix + suffix);
                     transfer(t, slice(t, head * count, count), slot, put);
@@ -348,7 +548,10 @@ private:
             for (Size head = node_; head < m.kv_heads; head += participants) {
                 mark_.head = head;
                 const auto& rotated = tensor(prefix + "q_rope");
-                transfer(rotated, slice(rotated, head * n, n), "Q", false);
+                // If this node has one KV head, Q still owns exactly the
+                // slice rotated above. Multi-head nodes have overwritten Q.
+                if (!paired || node_ + participants < m.kv_heads)
+                    transfer(rotated, slice(rotated, head * n, n), "Q", false);
                 auto state = [&](Size i) { return address("state") + i * (d + 2) * 4; };
                 const Size length = p_.position + 1, block = layout_.options.block;
                 for (Size first = 0; first < length; first += block) {
@@ -356,21 +559,33 @@ private:
                     block_ = first / block;
                     mark_.first_row = first;
                     mark_.rows = count;
-                    transfer(tensor("Kcache"), layout_.cache(true, layer, head, first, count), "K", false);
-                    transfer(tensor("Vcache"), layout_.cache(false, layer, head, first, count), "V", false);
-                    std::vector<Instruction> queries;
+                    Records queries;
+                    const auto keys = layout_.cache(true, layer, head, first, count);
+                    const auto vals = layout_.cache(false, layer, head, first, count);
+                    if (paired) {
+                        queries.push_back(prepare(tensor("Kcache"), keys, "K", false));
+                        queries.push_back(prepare(tensor("Vcache"), vals, "V", false, 1));
+                    } else {
+                        transfer(tensor("Kcache"), keys, "K", false);
+                        transfer(tensor("Vcache"), vals, "V", false);
+                    }
                     for (Size i = 0; i < group; ++i)
                         queries.push_back({Op::att_step, {state(i), q + i * d * 4, k, v, count, d, alpha},
                                            1, static_cast<std::uint8_t>(first ? 0 : 8)});
+                    if (paired && first + count == length)
+                        for (Size i = 0; i < group; ++i)
+                            queries.push_back({Op::att_end, {address("heads") + i * d * 4, state(i), d}, 1});
                     compute(std::move(queries));
                 }
                 block_.reset();
                 mark_.first_row.reset();
                 mark_.rows = 0;
-                std::vector<Instruction> queries;
-                for (Size i = 0; i < group; ++i)
-                    queries.push_back({Op::att_end, {address("heads") + i * d * 4, state(i), d}, 1});
-                compute(std::move(queries));
+                if (!paired) {
+                    Records queries;
+                    for (Size i = 0; i < group; ++i)
+                        queries.push_back({Op::att_end, {address("heads") + i * d * 4, state(i), d}, 1});
+                    compute(std::move(queries));
+                }
                 const auto& out = tensor(prefix + "heads");
                 transfer(out, slice(out, head * n, n), "heads", true);
             }

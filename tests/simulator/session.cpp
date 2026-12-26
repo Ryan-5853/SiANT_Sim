@@ -278,6 +278,132 @@ void decoder_schedule() {
     CHECK(rejects({4, 128, 128, Strategy::pipeline, 2}, hw));
 }
 
+void paired_schedule() {
+    const Prompt prefix{{2, 5, 7}, {1, 9}, {}, 0, {}};
+    for (auto precision : {Precision::f32, Precision::w8a8, Precision::w4a8}) {
+        const auto model = tiny("tiny-dense", precision);
+        Trial baseline(make_layout(model, {4, 2, 3, Strategy::pipeline, 2}, {}), prefix, true);
+        for (auto nodes : {2u, 4u}) {
+            Hardware hw;
+            hw.records = precision == Precision::f32 ? 6 : precision == Precision::w8a8 ? 8 : 10;
+            const Options opts{nodes, 2, 3, Strategy::paired, 2, NormPolicy::resident};
+            const auto layout = make_layout(model, opts, hw);
+            Trial trial(layout, prefix, true, hw);
+            same_trace(trial, Trial(layout, prefix, false, hw));
+            Size double_load = 0, max_seen = 0;
+            for (Size p = 0; p < trial.steps.size(); ++p) {
+                const auto& ref = baseline.steps.at(p);
+                const auto& step = trial.steps[p];
+                CHECK(ref.logits == step.logits);
+                for (Size l = 0; l < model.layers; ++l) {
+                    const auto& x = ref.checkpoints[l];
+                    const auto& y = step.checkpoints[l];
+                    CHECK(x.q == y.q && x.k == y.k && x.v == y.v && x.q_rope == y.q_rope);
+                    CHECK(x.heads == y.heads && x.h == y.h && x.x == y.x);
+                }
+                const auto& plan = step.program;
+                Size p_loads = 0;
+                for (Size j = 0; j < plan.batches.size(); ++j) {
+                    const auto& b = plan.batches[j];
+                    const auto& mark = plan.marks[j];
+                    if (b.endpoint >= 128) continue;
+                    const bool kv = mark.stage == "k_proj" || mark.stage == "v_proj";
+                    if (kv || mark.stage == "gate_proj" || mark.stage == "up_proj")
+                        EQ(b.endpoint < nodes / 2, mark.stage == "k_proj" || mark.stage == "gate_proj");
+                    CHECK(b.records.size() <= hw.records);
+                    max_seen = std::max(max_seen, static_cast<Size>(b.records.size()));
+                    Size used = 0, starts = 0;
+                    bool live = false;
+                    for (const auto& inst : b.records) {
+                        if (is_dma(inst.op)) {
+                            const auto window = inst.a[1];
+                            CHECK(window < 2 * nodes && window % nodes == b.endpoint);
+                            CHECK(!(used & (1u << window)));
+                            used |= 1u << window;
+                            if (is_load(inst.op) && inst.a[0] == layout.local("P").address) ++p_loads;
+                        }
+                        if (kv) {
+                            CHECK(inst.op != Op::quantize);
+                            CHECK(!is_load(inst.op) || inst.a[0] != layout.local("X").address);
+                        }
+                        if (inst.op == Op::load_async) {
+                            CHECK(!live);
+                            live = true;
+                            ++starts;
+                            EQ(inst.a[4], 1u);
+                        } else if (inst.op == Op::wait) {
+                            CHECK(live);
+                            live = false;
+                            EQ(inst.a[0], 1u);
+                        }
+                    }
+                    CHECK(!live);
+                    if (starts == 2) ++double_load;
+                }
+                EQ(p_loads, 2u);
+            }
+            EQ(max_seen, hw.records);
+            CHECK(double_load > 0);
+            --hw.records;
+            bool refused = false;
+            try { (void)make_layout(model, opts, hw); }
+            catch (const std::invalid_argument&) { refused = true; }
+            CHECK(refused);
+        }
+    }
+    const auto shape = tiny("tiny-dense", Precision::w8a8);
+    for (auto options : {Options{1, 2, 3, Strategy::paired, 2},
+                         Options{3, 2, 3, Strategy::paired, 2},
+                         Options{4, 2, 3, Strategy::paired, 1},
+                         Options{8, 2, 3, Strategy::paired, 2}}) {
+        Hardware hw;
+        hw.storage.windows = 16;
+        bool refused = false;
+        try { (void)make_layout(shape, options, hw); }
+        catch (const std::invalid_argument&) { refused = true; }
+        CHECK(refused);
+    }
+    const auto layout = make_layout(shape, {4, 2, 3, Strategy::paired, 2}, {});
+    Session session(layout, {}, {}, true);
+    CHECK(session.committed(layout.tensor("rope").region).empty());
+    EQ(session.start().status, Status::ok);
+    CHECK(!session.committed(layout.tensor("rope").region).empty());
+    const auto is_double = [](const LogicalBatch& b) {
+        return std::count_if(b.records.begin(), b.records.end(), [](const auto& i) {
+            return i.op == Op::load_async;
+        }) == 2;
+    };
+    auto recovered = session.submit(2, "prefill", [&](Size, const LogicalBatch& b) -> ReplyFilter {
+        if (is_double(b)) return [](std::uint64_t attempt, Bytes&) { return attempt > 1; };
+        return {};
+    });
+    EQ(recovered.schedule.status, Status::ok);
+    EQ(greedy(recovered.logits), 27u);
+    Size retries = 0;
+    for (Size i = 0; i < recovered.program.batches.size(); ++i) {
+        const auto& batch = recovered.program.batches[i];
+        if (!is_double(batch)) continue;
+        const auto& tx = recovered.schedule.transactions.at(i);
+        EQ(tx.request_frames, 2u);
+        EQ(tx.instructions, batch.records.size());
+        Size expected = 0;
+        for (const auto& op : batch.records) if (is_load(op.op)) expected += op.a[3];
+        EQ(tx.data_read_bytes, expected);
+        ++retries;
+    }
+    CHECK(retries > 0);
+    auto failed = session.submit(5, "prefill", [&](Size, const LogicalBatch& b) -> ReplyFilter {
+        if (is_double(b)) return [](std::uint64_t, Bytes&) { return false; };
+        return {};
+    });
+    EQ(failed.schedule.status, Status::timeout);
+    EQ(session.past(), 1u);
+    CHECK(!session.ready());
+    CHECK(session.committed(layout.tensor("logits").region).empty());
+    CHECK(session.valid_cache(true, 0, 0, 0));
+    CHECK(!session.valid_cache(true, 0, 0, 1));
+}
+
 void norm_placement() {
     const Prompt prefix{{2, 5, 7}, {1, 9}, {}, 0, {}};
     for (auto precision : {Precision::f32, Precision::w8a8, Precision::w4a8}) {

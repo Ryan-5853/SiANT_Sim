@@ -127,8 +127,8 @@ def language_options(ex, path, context, vocabulary):
     string(ex.setdefault("norm_policy", "stream"), f"{path}.norm_policy",
            ("stream", "distributed", "resident"))
     string(ex.setdefault("schedule", "row-sharded"), f"{path}.schedule",
-           ("serial", "row-sharded", "batched", "pipeline"))
-    windows = 2 if ex["schedule"] in ("batched", "pipeline") else 1
+           ("serial", "row-sharded", "batched", "pipeline", "paired"))
+    windows = 2 if ex["schedule"] in ("batched", "pipeline", "paired") else 1
     integer(ex.setdefault("windows_per_node", windows), f"{path}.windows_per_node", 1, windows)
     string(ex.setdefault("precision", "f32"), f"{path}.precision", ("f32", "w8a8", "w4a8"))
     integer(ex.setdefault("kv_block", 2), f"{path}.kv_block", 1, context)

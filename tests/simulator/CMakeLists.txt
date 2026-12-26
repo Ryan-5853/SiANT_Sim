@@ -77,6 +77,8 @@ add_test(NAME p7.cost_cli
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim" "${PROJECT_SOURCE_DIR}/configs")
 set_tests_properties(p7.cost_cli PROPERTIES LABELS "p7;offline" TIMEOUT 180)
 add_test(NAME p6.decoder_schedule COMMAND siant-tests decoder_schedule)
+add_test(NAME p6.paired_schedule COMMAND siant-tests paired_schedule)
+set_tests_properties(p6.paired_schedule PROPERTIES LABELS "p6" TIMEOUT 240)
 set_tests_properties(p6.decoder_schedule PROPERTIES LABELS "p6" TIMEOUT 240)
 add_test(NAME p6.schedule_cli
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/language.py"

@@ -10,7 +10,7 @@
 namespace siant::llama {
 using Size = std::uint32_t;
 enum class Precision { f32, w8a8, w4a8 };
-enum class Strategy { serial, row_sharded, batched, pipeline };
+enum class Strategy { serial, row_sharded, batched, pipeline, paired };
 enum class NormPolicy { stream, distributed, resident };
 enum class Type { f32, i8, i4 };
 enum class Role { matrix, scale, norm, rotation, cache, scratch };
@@ -39,7 +39,8 @@ struct Options {
     Strategy strategy = Strategy::row_sharded;
     Size windows_per_node = 1;
     NormPolicy norms = NormPolicy::stream;
-    bool grouped() const { return strategy == Strategy::batched || strategy == Strategy::pipeline; }
+    bool paired() const { return strategy == Strategy::paired; }
+    bool grouped() const { return strategy == Strategy::batched || strategy == Strategy::pipeline || paired(); }
     Size windows() const { return nodes * windows_per_node; }
 };
 struct Tensor {

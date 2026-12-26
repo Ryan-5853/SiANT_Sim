@@ -64,7 +64,7 @@ def main():
     p.add_argument("--model", choices=("tiny-zero", "tiny-dense", "smollm2"), required=True)
     p.add_argument("--manifest", type=Path, help="locked SmolLM2 manifest.json")
     p.add_argument("--precision", choices=("f32", "w8a8", "w4a8"), required=True)
-    p.add_argument("--schedule", choices=("serial", "row-sharded", "batched", "pipeline"),
+    p.add_argument("--schedule", choices=("serial", "row-sharded", "batched", "pipeline", "paired"),
                    default="pipeline")
     p.add_argument("--norm-policy", choices=("stream", "distributed", "resident"), default="stream")
     p.add_argument("--ids", required=True, help="comma-separated input token IDs")

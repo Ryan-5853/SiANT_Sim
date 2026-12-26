@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
                                                              : tiny(argv[1], precision);
         Options opts;
         opts.strategy = option(argv[3], {Strategy::serial, Strategy::row_sharded,
-                                         Strategy::batched, Strategy::pipeline});
+                                         Strategy::batched, Strategy::pipeline, Strategy::paired});
         opts.norms = option(argv[4], {NormPolicy::stream, NormPolicy::distributed, NormPolicy::resident});
         opts.windows_per_node = opts.grouped() ? 2 : 1;
         if (model.external) opts.tile_rows = opts.block = 128;

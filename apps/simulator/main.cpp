@@ -227,6 +227,7 @@ int main(int argc, char** argv) {
                     schedule == "serial" ? Strategy::serial :
                     schedule == "batched" ? Strategy::batched :
                     schedule == "pipeline" ? Strategy::pipeline :
+                    schedule == "paired" ? Strategy::paired :
                     throw std::invalid_argument("invalid decoder strategy");
                 options.windows_per_node = number<Size>(argv[36]);
             }
