@@ -92,6 +92,33 @@ class OfflineBuild(unittest.TestCase):
             name = "siant-command." + suffix
             self.assertEqual(log["sha256"][name], verified["sha256"][name])
 
+    def test_preview_export_rebuild(self):
+        request = dict(schema_version=1, sample="h723-lab",
+                       settings=dict(rx_stream=7, tx_stream=4, tx_pin="PB10", rx_pin="PC11",
+                                     uart_source="PCLK1", baud=115200, timeout_ms=50))
+        process = subprocess.run([CLI, "preview"], input=json.dumps(request), cwd=self.work,
+                                 capture_output=True, text=True, timeout=10, check=True)
+        preview = json.loads(process.stdout)
+        # Only the test owns these paths. The panel command does not write to them.
+        for key, path in (("board", self.board), ("target", self.target),
+                          ("firmware", self.work / "firmware/command.json")):
+            path.write_text(json.dumps(preview["resolved"][key]), encoding="utf-8")
+        result = self.run_cli("build", "from-panel")
+        self.assertEqual(result["resources"], preview["resources"])
+        self.assertEqual(result["hardware"], preview["hardware"])
+        self.assertEqual(result["build"]["build_id"], preview["input_sha256"])
+        self.assertFalse(result["build"]["deployable"])
+        detached = self.work / "detached project"
+        shutil.copytree(self.work / "from-panel/project", detached)
+        build = self.work / "detached-build"
+        for cmd in (["cmake", "-S", detached, "-B", build, "-G", "Ninja"],
+                    ["cmake", "--build", build]):
+            subprocess.run(cmd, cwd=self.work, capture_output=True, check=True, timeout=90)
+        inspected = inspect_image(detached, build)
+        for ext in ("bin", "hex"):
+            name = "siant-command." + ext
+            self.assertEqual(inspected["sha256"][name], result["build"]["sha256"][name])
+
     def test_stream_reroute(self):
         first = self.run_cli("build", "base")
         board = read(self.board)
