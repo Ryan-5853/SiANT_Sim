@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate or audit two H723ZE CubeMX resource experiments. No real external memory protocol."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -200,9 +201,40 @@ def generate(root, home, rx):
     return result
 
 
+def match_report(raw, evidence, build):
+    # The original report is emitted by generate() in this exact format.
+    expected = dict(evidence, build=build, clean_rebuild_match=["bin", "hex"], command_runtime_linked=False)
+    require(raw == (json.dumps(expected, indent=2)+"\n").encode("utf-8"), "resource report differs from project")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def verified_archive(root, run, rx):
+    """Read original artifacts only. objcopy and the extra build operate in scratch space."""
+    evidence = inspect(root, run, rx)
+    raw = read_file(run/"ospi-resources.json", 2 << 20)
+    with tempfile.TemporaryDirectory(prefix="siant-octal-verify-") as folder:
+        tmp = Path(folder)
+        archive = run/"arm-build"
+        elf = NAME+".elf"
+        (tmp/elf).write_bytes(read_file(archive/elf, 16 << 20))
+        audited = lab.audit_binary(tmp, rx)
+        check_vectors(tmp/(NAME+".bin"))
+        for suffix in (".bin", ".hex"):
+            name = NAME+suffix
+            require((tmp/name).read_bytes() == read_file(archive/name, 2 << 20), "artifact mismatch "+name)
+        sha = match_report(raw, evidence, audited)
+        vendor = shutil.copytree(run/NAME, tmp/NAME)
+        require(bridge.signature(vendor, vendor=True) == VENDOR[rx], "unverified vendor copy")
+        rebuilt = lab.build(vendor, tmp/"build", rx)
+        for suffix in (".bin", ".hex"):
+            name = NAME+suffix
+            require(audited["sha256"][name] == rebuilt["sha256"][name], "reproduction failed "+name)
+    return evidence, sha
+
+
 def stage_probe(root, run, rx, dest, fixtures):
     """Build a temporary, non-deployable image with the same CubeMX controller and a deny-only peer."""
-    evidence = inspect(root, run, rx)
+    evidence, archive_sha = verified_archive(root, run, rx)
     vendor = shutil.copytree(run/NAME, dest/NAME)
     require(bridge.signature(vendor, vendor=True) == VENDOR[rx], "copy differs from verified tree")
     settings = config.inputs(ROOT/"configs/targets/node0.json")
@@ -229,7 +261,7 @@ def stage_probe(root, run, rx, dest, fixtures):
                 sections=build["runtime"]["fixed_segments"])
     (fixtures/f"rx{rx}.json").write_text(json.dumps(info), encoding="utf-8")
     shutil.copyfile(image.with_suffix(".bin"), fixtures/f"rx{rx}.bin")
-    return dict(profile=identity["profile"], rx_stream=rx, build_id=build_id,
+    return dict(profile=identity["profile"], rx_stream=rx, build_id=build_id, resource_report_sha256=archive_sha,
                 vendor_tree_sha256=VENDOR[rx], board_ioc_sha256=evidence["ioc_sha256"], build=build)
 
 
@@ -244,12 +276,15 @@ def probe(root, runs, wheel, out):
         images = [stage_probe(root, runs[i], i, tmp/str(i), f) for i in (0, 2)]
         entry = TESTS/"hal_ospi_model.py"
         raw = run_isolated(wheel, f, entry, capture=True)
+        require(run_isolated(wheel, f, entry, capture=True) == raw, "two resource probes disagree")
         records = [json.loads(line) for line in raw.splitlines()]
         require(len(records) == 4, "incomplete resource checks")
         for item, results, detail in zip(images, records[::2], records[1::2], strict=True):
             require(results["name"] == detail["name"] == "rx"+str(item["rx_stream"]) and
                     results["sha256"] == item["build"]["sha256"][NAME+".bin"] and
                     results["cpu_model"] == 10 and results["self_test"] == 3 and results["frames"] == 87 and
+                    results["hardware_verified"] is detail["hardware_verified"] is False and
+                    detail["double_probe"] == "vcvt.f64.f32" and
                     detail["external_access"] is False and detail["bind_passed"] and
                     detail["rejected"] == dict(kernel_source=3, ospi_irq=4, mdma_irq=5, prescaler=4,
                                                request=5, fifo=4),
@@ -258,6 +293,7 @@ def probe(root, runs, wheel, out):
         evidence = dict(schema_version=1, kind="cubemx-ospi-bind", scope="synthetic_mmio",
                         hardware_verified=False, deployable=False, external_access=False, physical_protocol=None,
                         cpu_model="Cortex-M7", cpu_model_verified=True, wheel_sha256=digest(wheel),
+                        double_probe="vcvt.f64.f32", repeat_matched=True,
                         fixtures={p.name: digest(p) for p in (entry, f/"hal_model.py",
                                                             ROOT/"tests/firmware/m7/boot_model.py")}, images=images)
         if out:
@@ -282,7 +318,8 @@ def main():
         projects.mkdir(parents=True)
         result = [generate(root, projects, i) for i in (0, 2)]
     elif args.action == "inspect":
-        result = [inspect(root, projects/f"ospi-rx{i}", i) for i in (0, 2)]
+        result = [dict(evidence, resource_report_sha256=sha) for i in (0, 2)
+                  for evidence, sha in [verified_archive(root, projects/f"ospi-rx{i}", i)]]
     else:
         require(args.wheel, "specify a verified Unicorn wheel")
         result = probe(root, {i: projects/f"ospi-rx{i}" for i in (0, 2)}, args.wheel.resolve(), args.output)

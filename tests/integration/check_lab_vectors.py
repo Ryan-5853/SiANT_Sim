@@ -1,4 +1,6 @@
 """Exercise the isolated CubeMX lab contracts without launching a vendor tool."""
+import hashlib
+import json
 import struct
 import sys
 import tempfile
@@ -13,6 +15,21 @@ import cubemx_ospi as octal
 
 
 class Laboratory(unittest.TestCase):
+    def test_ospi_report_records_exact_sources_and_artifacts(self):
+        evidence = dict(controller="OCTOSPI1", hardware_verified=False, uart_rx_stream=0)
+        build = dict(sha256={"abc.bin": "a"*64}, flash_bytes=19384)
+        record = dict(evidence, build=build, clean_rebuild_match=["bin", "hex"], command_runtime_linked=False)
+        raw = (json.dumps(record, indent=2)+"\n").encode()
+        self.assertEqual(octal.match_report(raw, evidence, build), hashlib.sha256(raw).hexdigest())
+        for damaged in (raw+b" ", raw.replace(b"19384", b"19385"), raw.replace(b"false", b"true"),
+                        raw[:-1], raw.replace(b'"uart_rx_stream": 0',
+                                                                       b'"uart_rx_stream": 2'),
+                        raw.replace(b'"controller":', b'"controller":"OCTOSPI1","controller":')):
+            with self.assertRaisesRegex(ValueError, "resource report"):
+                octal.match_report(damaged, evidence, build)
+        with self.assertRaisesRegex(ValueError, "resource report"):
+            octal.match_report(raw, evidence, dict(build, sha256={"abc.bin": "b"*64}))
+
     def test_only_receive_stream_moves(self):
         base = lab.input_config(0)
         moved = lab.input_config(2)

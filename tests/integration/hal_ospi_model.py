@@ -80,4 +80,5 @@ for name in ("rx0", "rx2"):
         assert faulty.before == (None if label == "kernel_source" else board.before)
         assert not faulty.get(UART) and not faulty.accesses
     print(json.dumps(dict(name=name, checked=board.before, boot_ram=board.io_check, rejected=FAULTS,
+                          double_probe="vcvt.f64.f32",
                           bind_passed=True, external_access=False, hardware_verified=False)))

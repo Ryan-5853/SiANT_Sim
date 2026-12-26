@@ -98,6 +98,10 @@ if(SIANT_DESIGN_DIR)
     set_tests_properties(p6.design_report PROPERTIES LABELS "p6;integration" TIMEOUT 60)
 endif()
 
+add_test(NAME integration.arm_evidence
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_arm_evidence.py")
+set_tests_properties(integration.arm_evidence PROPERTIES LABELS "fw-replay;integration" TIMEOUT 30)
+
 if(SIANT_TEST_FIRMWARE)
     list(APPEND endpoint_drivers "$<TARGET_FILE:siant-fw-endpoint>")
     list(APPEND compute_drivers --driver "$<TARGET_FILE:siant-fw-compute>")
@@ -108,6 +112,16 @@ if(SIANT_TEST_FIRMWARE)
         set(cluster_replay "${Python3_EXECUTABLE}" -B "${suite}/check_cluster_replay.py"
             --driver "$<TARGET_FILE:siant-fw-replay>"
             --exporter "${CMAKE_BINARY_DIR}/bin/siant-export-replay")
+        if(SIANT_FW_BUILD_TESTS AND SIANT_FW_ST_ROOT AND SIANT_FW_UNICORN_WHEEL)
+            add_test(NAME integration.arm_replay
+                COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_arm_replay.py"
+                    --driver "$<TARGET_FILE:siant-fw-replay>"
+                    --exporter "${CMAKE_BINARY_DIR}/bin/siant-export-replay"
+                    --st-root "${SIANT_FW_ST_ROOT}" --wheel "${SIANT_FW_UNICORN_WHEEL}"
+                    --precisions w8a8 --jobs 2 --transport all)
+            set_tests_properties(integration.arm_replay PROPERTIES
+                LABELS "p6;p7;fw-replay;fw-boot;integration" TIMEOUT 600 RUN_SERIAL TRUE)
+        endif()
         add_test(NAME integration.cluster_replay COMMAND ${cluster_replay})
         set_tests_properties(integration.cluster_replay PROPERTIES
             LABELS "p6;p7;fw-replay;integration" TIMEOUT 240)
