@@ -37,7 +37,7 @@ export function parseObject(text, name) {
 // The CLI selects a trusted local directory once. Pin its descriptor while
 // opening fixed names on Linux. Never follow report links, named
 // pipes, manifest references or a filename received from the HTTP client.
-export function readText(dir, name, limit, digests) {
+function readBytes(dir, name, limit, digests) {
   let fd;
   try {
     fd = openSync(`/proc/self/fd/${dir}/${name}`, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
@@ -55,12 +55,24 @@ export function readText(dir, name, limit, digests) {
     // Hash exactly the bytes parsed from this descriptor. Do not reopen a
     // path to validate a reference report after the contents may have changed.
     digests?.set(name, createHash('sha256').update(bytes).digest('hex'));
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return bytes;
   } catch {
-    throw new Error(`仿真结果无效，检查 ${name} 的文件类型、大小与 UTF-8 编码`);
+    throw new Error(`仿真结果无效，检查 ${name} 的文件类型与大小`);
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+export function fileDigest(dir, name, limit) {
+  const digests = new Map();
+  readBytes(dir, name, limit, digests);
+  return digests.get(name);
+}
+
+export function readText(dir, name, limit, digests) {
+  const bytes = readBytes(dir, name, limit, digests);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new Error(`仿真结果无效，检查 ${name} 的 UTF-8 编码`); }
 }
 
 export function readJSON(dir, name, limit, digests) {

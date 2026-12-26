@@ -127,7 +127,14 @@ function command(report, evidence, owner) {
     bounded(branches, 128) && branches.some(([from,to]) => from === 'SysTick_Handler' && to === 'HAL_IncTick') &&
     streams.every((handler, i) => irq['IRQ_' + (11 + [s.rx_stream, s.tx_stream][i])] === handler),
   'command.vectors');
-  return { status: 'linked_only', build_id: report.build_id, ops, flashed: false,
+  const fingerprints = {
+    hex_sha256: build.sha256['SiANT_H723ZE.hex'], vendor_tree_sha256: report.vendor_tree_sha256,
+    source_tree_sha256: report.source_tree_sha256, identity_sha256: report.identity_sha256,
+    vectors_sha256: report.vectors_sha256,
+  };
+  requireReport(Object.values(fingerprints).every(v => v === undefined || sha(v)), 'command.hash');
+  return { status: 'linked_only', build_id: report.build_id, ops, flashed: false, ...fingerprints,
+    clean_rebuild_match: isDeepStrictEqual(report.clean_rebuild_match, ['bin','hex']),
     elf_sha256: build.sha256['SiANT_H723ZE.elf'], bin_sha256: build.sha256['SiANT_H723ZE.bin'],
     flash_bytes: build.flash_bytes,
     ram_data_bss_bytes: build.ram_data_bss_bytes, command_entry: runtime.command_entry,

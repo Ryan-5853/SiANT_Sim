@@ -299,7 +299,7 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 - 指定单一目录时只读 `cubemx-evidence.json`（最多 256 KiB）与可选 `command-report.json`（最多 64 KiB）。也可指定前者的文件名。核对 H723ZET6、封装、复用引脚、目标时钟、DMA 资源、HAL 时基源码检查与警告。只有 `.ioc` 字节数、SHA-256 和七项配置均匹配时，才把当前候选与归档关联。原生设置相同不能证明 `.ioc` 相同。此操作保持候选报告原本的 `generator_verified=false`。
 - 链接报告须绑定资源报告原始字节的 SHA-256。核对命令功能集、软件包、时基、DMA 和 UART 向量、构建标识和地址。旧文件缺少绑定时标为未绑定。若只有生成结果，不推断 ELF 或启动状态。
 - 指定包含 `runtime_boot.json`（最多 32 KiB）的总目录或该文件时，服务只读同级的 `hal-command-rx0` 和 `hal-command-rx2` 两组报告。查验各自的命令报告摘要和 BIN 标识。分别展示资源生成、ELF 链接、模拟外设启动和实板验证。模拟启动报告以 `synthetic_mmio` 为限，含收发回绕、时基及故障检查。仅有六条命令，真实数据口、推理与实物启动均未验证。OCTOSPIM 复用选项仅为芯片候选，标明受限项和未分配状态。
-- `GET /api/v1/firmware/cubemx-report` 返回启动时投影的固定字段，拒绝路径参数。管理台不调用 CubeMX、编译器、探针、烧录工具或模拟启动器。服务重算各报告的 SHA-256，镜像和 ELF 摘要来自档案，不另读二进制文件。报告需来自操作者信任的本机目录。
+- `GET /api/v1/firmware/cubemx-report` 返回启动时投影的固定字段，拒绝路径参数。只读归档接口不调用 CubeMX、编译器、探针、烧录工具或模拟启动器。服务重算各报告的 SHA-256，镜像和 ELF 摘要来自档案，不另读二进制文件。报告需来自操作者信任的本机目录。
 
 实际 RX0 和 RX2 各完成 87 帧、2 次 RX 环形 DMA 回绕与 20 次模拟时基更新。Linux 110 项网页测试和 7 项相关 CTest 通过。可用 `SIANT_WEBUI_CUBES="$BUNDLE" SIANT_WEBUI_CUBE="$BUNDLE/hal-command-rx0" SIANT_WEBUI_CUBE_IOC="$IOC" node --test --test-name-pattern=CubeMX tests/webui/cubemx.test.mjs tests/webui/browser.test.mjs` 重跑。`IOC` 指向与 RX0 归档匹配的输入文件。截图为 `tests/webui/test-results/cubemx-evidence.png` 和 `cubemx-evidence-mobile.png`。
 
@@ -339,6 +339,27 @@ Linux 120 项网页测试和 7 项相关 CTest 通过。可用 `node --test --te
 
 Linux 正式合成样例共 9 组、47 条训练及 27 条留出记录。复核命令为 `SIANT_WEBUI_CALIBRATION="$FIT" node --test --test-name-pattern=calibration tests/webui/{browser,calibration}.test.mjs`。截图为 `tests/webui/test-results/simulation-calibration.png`、`simulation-calibration-mobile.png` 与 `simulation-calibration-detail-mobile.png`。
 
+## FW4 · 受限 Linux CubeMX 命令工程重建
+
+默认关闭。仅在使用已安装的 Linux x86_64 离线工具和可信目录时启用。`ST_ROOT` 包含 CubeMX 6.18.1、内置 JRE、H7 1.13.1 包及核验资料。服务器还需已有的 ARM GCC、CMake、Ninja、bwrap、Xvfb 和 Python 3。`BUNDLE` 为双流 HAL 命令工程基线，或含完整资源与链接报告的单一目录。
+
+```sh
+node apps/manager/server.mjs --cubemx-report "$BUNDLE" --cubemx-root "$ST_ROOT"
+```
+
+- `GET /api/v1/firmware/cubemx-rebuild` 返回启用状态、可重建的 DMA1 RX 流、确认票据及当前或最近的任务。`POST` 仅接受 `mode=mock`、`inventory_revision`、`service_id`、`ticket`、`rx_stream`、`expected_input_sha256`、`confirmed=true`。仅允许 RX0 或 RX2、TX1、PD9 与 PD8、PLL2_Q、3 Mbaud、20 ms 的登记配置。服务重算原生预览摘要后才接受任务。最近一次相同确认可重试，不会重复生成。
+- 服务器固定调用 `tools/boards/cubemx_lab.py generate` 和 `tools/boards/cubemx_command.py`。任务只使用登记模板，不接受任意路径、命令或上传文件。CubeMX 仍在原工具的 bwrap 隔离环境中运行。同一工作树仅允许一个任务。生成与链接阶段各限 450 秒，退出管理服务时终止当前阶段。关闭网页不会终止服务端重建。
+- 服务器的 `build/webui-cube-<job_id>/` 私有目录保留 `generated/` 原始工程、`command/` 命令工程、报告和阶段日志。重启服务后可通过 `--cubemx-report` 单独查看完成的 `command/`。HTTP 不提供日志、源码或二进制文件。默认保留既有输出，不自动覆盖。
+- 服务复算新工程的输入模板、引脚表、命令身份、测试向量及 BIN、HEX、ELF 摘要。用七项设置、时钟、引脚、厂商源码、身份、向量、构建标识与 BIN、HEX 和已归档基线比较。另列可能受路径影响的源码树、资源报告和 ELF 摘要。重建不运行模拟启动器，不参与设备或更新队列。
+
+常规测试只用替身文件验证绑定和拒绝路径。以下两项显式集成检查才会调用真实 Linux 离线工具，分别检查 RX2 工程重建和服务退出时的进程清理。设置 `SIANT_WEBUI_M7` 为含两组 M7 记录的正式命令归档目录。请逐项运行以免互斥。
+
+```sh
+export SIANT_WEBUI_REBUILD="$ST_ROOT" SIANT_WEBUI_M7="$BUNDLE"
+node --test tests/webui/rebuild-linux.mjs
+node --test tests/webui/rebuild-interrupt.mjs
+```
+
 ## 待验证
 
-网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
+网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

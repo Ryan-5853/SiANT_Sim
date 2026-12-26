@@ -10,6 +10,7 @@ import { Journal, defaultJournal } from './jobs/journal.mjs';
 import { PreviewService } from './preview.mjs';
 import { openSimulation } from './simulation.mjs';
 import { loadCubeReport } from './cubemx-report.mjs';
+import { CubeBuilds } from './cubemx-builds.mjs';
 import { parseObject } from './report-files.mjs';
 
 const routes = new Map([
@@ -63,10 +64,12 @@ async function body(req, limit = 8192) {
 
 export function createManager({
   cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation, cubeReport,
+  cubeRoot, cubeRunner,
 } = {}) {
   const reports = openSimulation(simulation);
   const cube = loadCubeReport(cubeReport);
   const previews = new PreviewService();
+  const builds = new CubeBuilds(cube, previews, cluster.serviceId, cubeRoot, cubeRunner);
   const db = journal ?? new Journal();
   const router = new Arbiter(cluster, undefined, db);
   const queue = new Queue(cluster, router, { journal: db, firmware });
@@ -91,7 +94,9 @@ export function createManager({
     }
     const target = /^\/api\/v1\/targets\/([\w-]+)$/.exec(path);
     const job = /^\/api\/v1\/jobs\/([\w-]+)(?:\/(cancel|retry|review))?$/.exec(path);
+    const rebuild = path === '/api/v1/firmware/cubemx-rebuild';
     if (req.method === 'GET') {
+      if (rebuild) return json(res, builds.status());
       if (path === '/api/v1/simulation' || path.startsWith('/api/v1/simulation/')) {
         if (path === '/api/v1/simulation') return json(res, reports.index);
         const run = /^\/api\/v1\/simulation\/runs\/([a-z0-9-]{1,48})$/.exec(path);
@@ -120,12 +125,13 @@ export function createManager({
     const project = path === '/api/v1/firmware/preview-project';
     const configuration = ioc || project || path === '/api/v1/firmware/preview';
     const recover = path === '/api/v1/routers/mock-01/recover';
-    if ((req.method === 'POST' && (configuration || recover || refresh || session || preview || deploy || job?.[2] || path === '/api/v1/sessions')) ||
+    if ((req.method === 'POST' && (configuration || rebuild || recover || refresh || session || preview || deploy || job?.[2] || path === '/api/v1/sessions')) ||
         (req.method === 'DELETE' && session && !session[2])) {
       const data = await body(req, ioc ? 256 * 1024 : 8192);
       if (data.mode !== 'mock' || data.inventory_revision !== cluster.revision) {
         throw new Problem(409, 'REVISION', '模拟模式或清单版本不符，请更新快照');
       }
+      if (rebuild) return json(res, await builds.start(data), 202);
       if (recover) {
         const allowed = ['mode', 'inventory_revision', 'service_id', 'revision', 'generation', 'target_id', 'confirmed'];
         if (Object.keys(data).some(key => !allowed.includes(key))) {
@@ -234,7 +240,7 @@ export function createManager({
       const closing = new Promise(resolve => server.close(resolve));
       // A browser can preconnect a TCP socket before sending an HTTP request.
       for (const socket of connections) socket.destroy();
-      return closing;
+      await Promise.all([closing, builds.close()]);
     },
   };
 }
@@ -242,12 +248,14 @@ export function createManager({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: '8787' }, simulation: { type: 'string' }, 'cubemx-report': { type: 'string' },
+    'cubemx-root': { type: 'string' },
   } });
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
     throw new Error('端口范围为 0–65535，0 表示自动选择');
   }
   const manager = createManager({
     journal: defaultJournal(), simulation: values.simulation, cubeReport: values['cubemx-report'],
+    cubeRoot: values['cubemx-root'],
   });
   console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => manager.stop());
