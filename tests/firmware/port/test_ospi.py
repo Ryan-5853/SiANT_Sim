@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sys
+import shutil
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
@@ -60,8 +61,42 @@ def build(folder, vendor):
     return fixture
 
 
+def add_cluster(fixture, capture):
+    """Stage only regular data files. Code and native library come from this checkout."""
+    runtime = ROOT / "firmware/runtime"
+    sources = [runtime / (name + ".c") for name in ("command", "stream", "compute", "layout", "kernels", "port_hal")]
+    run(fixture, "cc", "-std=c11", "-fPIC", "-shared", "-O2", "-Wall", "-Wextra", "-Werror",
+        "-ffp-contract=off", "-fno-fast-math", "-I", runtime, *sources, HERE.parent / "replay.c",
+        "-lm", "-o", "peer.so")
+    shutil.copyfile(HERE.parent / "replay.py", fixture / "fw_replay.py")
+    shutil.copyfile(HERE / "arm_cluster.py", fixture / "arm_cluster.py")
+    (fixture / "capture").mkdir()
+    if capture is None:
+        from test_replay import capture as records, write_tape
+        write_tape(fixture / "capture", records())
+        (fixture / "self-check").touch()
+        return
+    for name in ("layout.json", "metadata.json", "replay.jsonl"):
+        source = capture / name
+        maximum = 1152 << 20 if name.endswith(".jsonl") else 8 << 20
+        if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= maximum:
+            raise ValueError(f"Invalid replay file {name}")
+        with source.open("rb") as f, (fixture / "capture" / name).open("xb") as out:
+            while data := f.read(1 << 20):
+                maximum -= len(data)
+                if maximum < 0:
+                    raise ValueError(f"Excess input for {name}")
+                out.write(data)
+
+
 if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3, 4):
+        raise SystemExit("Usage: test_ospi.py ST_ROOT [UNICORN_WHEEL [CAPTURE_DIR | --self-check]]")
     with TemporaryDirectory(prefix="siant-h723-port-") as path:
         fixtures = build(Path(path), Path(sys.argv[1]).resolve())
+        external = len(sys.argv) == 4 and sys.argv[3] != "--self-check"
+        if len(sys.argv) == 4:
+            add_cluster(fixtures, Path(sys.argv[3]) if external else None)
         if len(sys.argv) > 2:
-            run_isolated(Path(sys.argv[2]).resolve(), fixtures, HERE / "model.py")
+            run_isolated(Path(sys.argv[2]).resolve(), fixtures, HERE / "model.py",
+                         timeout=600 if external else 60)

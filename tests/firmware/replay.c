@@ -31,6 +31,9 @@ struct cluster {
     uint64_t unseeded;
     struct span *locals;
     size_t local_count;
+    /* Private local scratch for optional emulator-to-window transfers. */
+    struct fw_transfer external;
+    uint8_t staging[WINDOW_BYTES];
 };
 
 /* Extents have been checked for overlaps at construction. Reject even a
@@ -277,30 +280,40 @@ static int fits(const struct cluster *c, struct fw_instruction inst)
     }
 }
 
-/* Exactly one recorded datagram. A negative result denotes an input/plan
- * error outside the protocol. A zero result denotes a dropped frame. */
-int replay_frame(struct cluster *c, const uint8_t *request, size_t n, uint8_t *reply)
+/* Structural and optional local-plan checks shared with the CPU model. */
+int replay_validate(const struct cluster *c, const uint8_t *request, size_t n)
 {
-    if (!c || !request || !reply || n < 52 || n > FW_REQUEST_BYTES ||
+    if (!c || c->fabric.lease || !request || n < 52 || n > FW_REQUEST_BYTES ||
         n != 20 + 32u * (request[6] | (unsigned)request[7] << 8) ||
         word(request + n - 4) != fw_crc32(request, n - 4))
         return -1;
     uint8_t node = request[5] & 0x7f;
     if (node >= c->nodes || request[0] != 'S' || request[1] != 'A')
         return -1;
-    struct pair *p = c->pairs + node;
     if (request[16] == RESET) {
         if (word(request + 8) < c->fabric.epoch)
             return -2;
     } else if (request[16] != REPORT && (c->unseeded || !joined(c))) {
         return -2;
     }
-    if (request[5] >= 128)
-        return (int)fw_dispatch(&p->controller, request, n, reply, &c->backend);
-    if (c->local_count)
+    if (request[5] < 128 && c->local_count)
         for (size_t j = 0; j < request[6]; ++j)
             if (!fits(c, decode(request + 16 + 32 * j)))
                 return -100 - (int)j;
+    return 0;
+}
+
+/* A negative result denotes an input/plan error. Zero denotes a drop. */
+int replay_frame(struct cluster *c, const uint8_t *request, size_t n, uint8_t *reply)
+{
+    if (!reply)
+        return -1;
+    int status = replay_validate(c, request, n);
+    if (status)
+        return status;
+    struct pair *p = c->pairs + (request[5] & 0x7fu);
+    if (request[5] >= 128)
+        return (int)fw_dispatch(&p->controller, request, n, reply, &c->backend);
     for (size_t j = 0; j < n; ++j) {
         fw_stream_push(&p->mcu.rx, request[j], c->fabric.now);
         size_t got = fw_hal_take(&p->mcu, reply);
@@ -319,4 +332,65 @@ void replay_stats(const struct cluster *c, uint64_t out[6])
     out[3] = f->stores;
     out[4] = f->commits;
     out[5] = f->drains;
+}
+
+/* Test-only peer callbacks for the external Cortex-M model. The arguments
+ * mirror fw_ospi_peer calls in the current process. No new device command,
+ * serialized protocol or emulated MCU pointer crosses the boundary. */
+int replay_ticket(struct cluster *c, uint32_t action, uint32_t commit, uint32_t epoch,
+                  uint32_t seq, uint32_t window, uint32_t generation, uint32_t bytes,
+                  uint32_t node, uint32_t load)
+{
+    if (!c || !joined(c) || c->unseeded || node >= c->nodes || load > 1 || !seq || !bytes ||
+        bytes > WINDOW_BYTES || commit > (uint32_t)(action == 2))
+        return FW_IO_STALE;
+    struct fw_transfer t = {epoch, seq, window, generation, bytes, (uint8_t)node, (uint8_t)load};
+    struct fabric *f = &c->fabric;
+    if (!action)
+        return probe(f, &t);
+    if (action == 1) {
+        if (f->lease || f->active)
+            return FW_IO_BUSY;
+        c->external = t;
+        enum fw_io_status result = acquire(f, &c->external);
+        if (!result)
+            cache(f, FW_BARRIER, c->staging, t.bytes);
+        return result;
+    }
+    const struct fw_transfer *a = f->lease;
+    if (action != 2 || a != &c->external || t.epoch != a->epoch || t.seq != a->seq ||
+        t.window != a->window || t.generation != a->generation || t.bytes != a->bytes ||
+        t.node != a->node || t.load != a->load)
+        return FW_IO_STALE;
+    cache(f, FW_BARRIER, c->staging, t.bytes);
+    return release(f, a, (int)commit);
+}
+
+/* Submit only the portion requested by the actual modeled MDMA registers.
+ * DATA is the current segment, never DDR or a pointer to the model's AXI. */
+int replay_segment(struct cluster *c, uint32_t node, uint32_t window, uint32_t load,
+                   uint32_t offset, uint8_t *data, uint32_t bytes)
+{
+    if (!c || !data || !bytes)
+        return FW_IO_ADDRESS;
+    struct fabric *f = &c->fabric;
+    const struct fw_transfer *t = f->lease;
+    if (t != &c->external || node != t->node || window != t->window || load != t->load ||
+        offset != f->offset || offset >= t->bytes || bytes > t->bytes - offset)
+        return FW_IO_STALE;
+    uint8_t *local = c->staging + offset;
+    if (!load)
+        memcpy(local, data, bytes);
+    enum fw_io_status result = submit(f, t, offset, local, bytes);
+    if (result)
+        return result;
+    uint32_t moved = 0;
+    result = drain(f, 1, 0, &moved);
+    if (result)
+        return result;
+    if (moved != bytes)
+        return FW_IO_SHORT;
+    if (load)
+        memcpy(data, local, bytes);
+    return FW_IO_OK;
 }

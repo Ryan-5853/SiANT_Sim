@@ -8,8 +8,9 @@ import struct
 import sys
 import zlib
 
-sys.path.insert(0, "/package")
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_MEM_WRITE, UC_HOOK_CODE, UC_PROT_READ, UC_PROT_EXEC
+sys.path.insert(0, "/")
+from boot_model import make_m7, check_double
+from unicorn import UcError, UC_HOOK_MEM_WRITE, UC_HOOK_CODE
 from unicorn.arm_const import (UC_CPU_ARM_CORTEX_M7, UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR,
                                UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
 
@@ -36,10 +37,9 @@ def packet(seq, records, epoch=1, kind=1):
 
 
 class Model:
-    def __init__(self, instance=1, inject=0, segment=4093, cached=0, enabled_irq=None):
-        self.m = m = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
-        m.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M7)
-        m.mem_map(0x08000000, 512 << 10, UC_PROT_READ | UC_PROT_EXEC)
+    def __init__(self, instance=1, inject=0, segment=4093, cached=0, enabled_irq=None,
+                 peer=None, node=0, windows=0):
+        self.m = m = make_m7()
         m.mem_map(DTCM, 128 << 10)
         m.mem_map(AXI, 320 << 10)
         m.mem_map(0xe000e000, 4096)
@@ -53,7 +53,16 @@ class Model:
             if not v["noload"]:
                 m.mem_write(v["base"], IMAGE[v["offset"]:v["offset"] + v["bytes"]])
         self.sym = SPEC["symbols"]
-        self.windows = {0x120000: bytearray(65536), 0xff0000 if inject == 27 else 0x240000: bytearray(65536)}
+        self.peer, self.node = peer, node
+        if peer is None:
+            self.windows = {0x120000: bytearray(65536), 0xff0000 if inject == 27 else 0x240000: bytearray(65536)}
+        else:
+            assert 1 <= windows <= 8
+            self.windows = {0x120000 * (j + 1): None for j in range(windows)}
+            self.put(self.sym["lab_node"], node)
+            self.put(self.sym["lab_external_windows"], windows)
+            pc = self.sym["lab_decide"] & ~1
+            m.hook_add(UC_HOOK_CODE, self.ticket, begin=pc, end=pc)
         self.lanes = inject == 26
         self.inject = inject
         self.segment = segment
@@ -87,11 +96,21 @@ class Model:
         m.reg_write(UC_ARM_REG_LR, RETURN | 1)
         for reg, arg in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
             m.reg_write(reg, arg)
-        m.emu_start(self.sym[name] | 1, RETURN, timeout=5000000, count=16000000)
+        # Per-call watchdog. Avoid a Python/TCG instruction counter on full-model kernels.
+        try:
+            m.emu_start(self.sym[name] | 1, RETURN, timeout=5000000, count=0 if self.peer else 16000000)
+        except UcError as exc:
+            pc = m.reg_read(UC_ARM_REG_PC)
+            sym = max((v & ~1, k) for k, v in self.sym.items() if (v & ~1) <= pc)
+            raise ValueError(f"CPU error at {sym[1]}+0x{pc - sym[0]:x} (0x{pc:08x}): {exc}") from exc
         if self.isolated:
             return None
         assert m.reg_read(UC_ARM_REG_PC) == RETURN, (name, self.mode, hex(m.reg_read(UC_ARM_REG_PC)))
         return m.reg_read(UC_ARM_REG_R0)
+
+    def ticket(self, m, _pc, _size, _user):
+        args = struct.unpack("<9I", m.mem_read(self.sym["lab_args"], 36))
+        self.put(self.sym["lab_status"], self.peer.ticket(self, args))
 
     def isolate(self, m, _pc, _size, _user):
         self.isolated = True
@@ -138,6 +157,7 @@ class Model:
         self.transfers.append((read, local, at, n))
         mode = self.mode if self.fault_segment in (None, len(self.transfers)) else "dma_first"
         self.active = dict(read=read, local=local, buf=self.windows[base], at=at - base, n=n,
+                           window=tuple(self.windows).index(base),
                            phase=0, mode=mode)
         self.put(o + 0x20, BUSY)
         COUNTS["segments"] += 1
@@ -173,7 +193,9 @@ class Model:
             at, n, local = a["at"], a["n"], a["local"]
             if mode == "short":
                 n -= 1
-            if a["read"]:
+            if self.peer:
+                self.peer.segment(self, a["window"], a["read"], local, at, n)
+            elif a["read"]:
                 self.m.mem_write(local, bytes(a["buf"][at:at + n]))
             else:
                 a["buf"][at:at + n] = self.m.mem_read(local, n)
@@ -361,6 +383,11 @@ def faults():
 
 
 if __name__ == "__main__":
+    check_double()
+    if Path("/fixtures/arm_cluster.py").is_file():
+        sys.path.insert(0, "/fixtures")
+        from arm_cluster import run
+        sys.exit(run(Model))
     binding()
     exchange(1, 4093, 0, 65536)
     exchange(2, 65536, 0, 65536, "port_first", 27)
@@ -368,4 +395,4 @@ if __name__ == "__main__":
     exchange(2, 1, 1, 1, "busy_tail")
     gemv()
     faults()
-    print(json.dumps(dict(COUNTS, cpu="cortex-m7", mmio="synthetic", hardware_verified=False)))
+    print(json.dumps(dict(COUNTS, cpu="cortex-m7", cpu_model=UC_CPU_ARM_CORTEX_M7, mmio="synthetic", hardware_verified=False)))

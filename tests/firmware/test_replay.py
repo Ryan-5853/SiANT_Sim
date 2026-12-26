@@ -54,6 +54,22 @@ def capture():
     return records
 
 
+def write_tape(root, records, *, update=None, suffix=b""):
+    def file(name, data):
+        (root / name).write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+    layout_hash = file("layout.json", json.dumps(LAYOUT).encode())
+    data = b"".join(json.dumps(i).encode() + b"\n" for i in records) + suffix
+    replay_hash = file("replay.jsonl", data)
+    meta = dict(schema_version="0.1", isa_version="0.1", numeric=True, timed=False,
+                model_id="lab", precision="w8a8", positions=1, input_ids=[0], locals=LOCAL,
+                commands=20, seed_bytes=N, checkpoint_bytes=N, workload_batches=10,
+                ddr_capacity_bytes=OUT + N, windows_per_node=2,
+                replay_sha256=replay_hash, layout_sha256=layout_hash)
+    meta.update(update or {})
+    file("metadata.json", json.dumps(meta).encode())
+
+
 class Replay(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -62,19 +78,7 @@ class Replay(unittest.TestCase):
         self.records = capture()
 
     def run_tape(self, *, update=None, suffix=b""):
-        def file(name, data):
-            (self.root / name).write_bytes(data)
-            return hashlib.sha256(data).hexdigest()
-        layout_hash = file("layout.json", json.dumps(LAYOUT).encode())
-        data = b"".join(json.dumps(i).encode() + b"\n" for i in self.records) + suffix
-        replay_hash = file("replay.jsonl", data)
-        meta = dict(schema_version="0.1", isa_version="0.1", numeric=True, timed=False,
-                    model_id="lab", precision="w8a8", positions=1, input_ids=[0], locals=LOCAL,
-                    commands=20, seed_bytes=N, checkpoint_bytes=N, workload_batches=10,
-                    ddr_capacity_bytes=OUT + N, windows_per_node=2,
-                    replay_sha256=replay_hash, layout_sha256=layout_hash)
-        meta.update(update or {})
-        file("metadata.json", json.dumps(meta).encode())
+        write_tape(self.root, self.records, update=update, suffix=suffix)
         return replay.replay(self.root, LIB, 0)
 
     def test_two_nodes_sparse_address_and_maximum_chunk(self):
@@ -139,6 +143,55 @@ class Replay(unittest.TestCase):
                       [dict(LOCAL[0], address=X + N - 32), LOCAL[1]]]:
             with self.assertRaises(ValueError):
                 replay.Cluster(LIB, LAYOUT, local)
+
+    def test_external_peer_segment_and_quarantine(self):
+        c = replay.Cluster(LIB, LAYOUT, LOCAL)
+        self.addCleanup(c.close)
+        for row in self.records[:8]:
+            self.assertEqual(c.frame(bytes.fromhex(row["command"])).hex(), row["expected"])
+        c.seed(BASE, DATA)
+        c.frame(bytes.fromhex(self.records[9]["command"]))
+
+        def ticket(action, commit=0, epoch=1, seq=1, slot=0, generation=1, size=N, node=0, load=1):
+            return LIB.replay_ticket(c.handle, action, commit, epoch, seq, slot, generation, size, node, load)
+
+        def segment(offset, size, slot=0, node=0, load=1):
+            return LIB.replay_segment(c.handle, node, slot, load, offset, c.result, size)
+
+        self.assertNotEqual(segment(0, 1), 0)
+        for key, value in (("epoch", 2), ("seq", 0), ("slot", 1), ("generation", 0),
+                           ("size", 0), ("size", N + 1), ("node", 1), ("load", 0), ("commit", 1)):
+            self.assertNotEqual(ticket(0, **{key: value}), 0)
+        self.assertEqual(ticket(0), 0)
+        self.assertEqual(ticket(1), 0)
+        self.assertNotEqual(ticket(1), 0)
+        self.assertNotEqual(ticket(2, seq=2), 0)
+        self.assertFalse(c.idle())
+        with self.assertRaises(ValueError):
+            c.frame(bytes.fromhex(self.records[11]["command"]))
+        for key, value in (("slot", 1), ("node", 1), ("load", 0)):
+            self.assertNotEqual(segment(0, 1, **{key: value}), 0)
+        for off, size in ((0, 0), (1, 1), (0, N + 1), (N, 1)):
+            self.assertNotEqual(segment(off, size), 0)
+        self.assertEqual(segment(0, N - 1), 0)
+        self.assertEqual(c.result[:N - 1], DATA[:-1])
+        self.assertNotEqual(segment(0, 1), 0)
+        self.assertEqual(segment(N - 1, 1), 0)
+        self.assertEqual(c.result[0], DATA[-1:])
+        self.assertEqual(ticket(2, commit=1), 0)
+        self.assertTrue(c.idle())
+        self.assertNotEqual(ticket(2, commit=1), 0)
+        c.frame(bytes.fromhex(self.records[11]["command"]))
+        self.assertEqual(ticket(1, generation=2, seq=2, load=0), 0)
+        self.assertEqual(segment(0, N - 1, load=0), 0)
+        self.assertNotEqual(ticket(2, commit=1, generation=2, seq=2, load=0), 0)
+        self.assertFalse(c.idle())
+        flush = bytes.fromhex(self.records[13]["command"])
+        self.assertEqual(c.frame(flush), expected(128, 3, 0x82, code=11))
+        with self.assertRaises(ValueError):
+            c.observe(OUT, N)
+        self.assertEqual(c.stats()["dma_commits"], 1)
+        self.assertEqual(c.stats()["flush_bytes"], 0)
 
     def test_epoch_image_and_ownership(self):
         c = replay.Cluster(LIB, LAYOUT, LOCAL)

@@ -127,6 +127,10 @@ target_compile_options(siant-fw-bench PRIVATE -Wall -Wextra -Werror -ffp-contrac
 add_test(NAME firmware.bench COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bench/report.py"
          "$<TARGET_FILE:siant-fw-bench>" --summary)
 set_tests_properties(firmware.bench PROPERTIES LABELS "firmware;offline;fw-compute;fw-bench" TIMEOUT 90)
+set(SIANT_FW_OSPI_CAPTURE "" CACHE PATH "Optional isolated H723 CPU replay export directory")
+if(SIANT_FW_OSPI_CAPTURE AND (NOT SIANT_FW_ST_ROOT OR NOT SIANT_FW_UNICORN_WHEEL))
+  message(FATAL_ERROR "SIANT_FW_OSPI_CAPTURE requires SIANT_FW_ST_ROOT and SIANT_FW_UNICORN_WHEEL")
+endif()
 if(SIANT_FW_ST_ROOT)
   add_test(NAME firmware.ospi_compile COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
            "${SIANT_FW_ST_ROOT}")
@@ -135,5 +139,14 @@ if(SIANT_FW_ST_ROOT)
     add_test(NAME firmware.ospi_model COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
              "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}")
     set_tests_properties(firmware.ospi_model PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-boot" TIMEOUT 180)
+    add_test(NAME firmware.ospi_peer COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
+             "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" --self-check)
+    set_tests_properties(firmware.ospi_peer PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-replay" TIMEOUT 180)
+    if(SIANT_FW_OSPI_CAPTURE)
+      add_test(NAME firmware.ospi_cluster COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
+               "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" "${SIANT_FW_OSPI_CAPTURE}")
+      set_tests_properties(firmware.ospi_cluster PROPERTIES
+                           LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-replay" TIMEOUT 720)
+    endif()
   endif()
 endif()

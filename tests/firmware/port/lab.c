@@ -8,17 +8,41 @@ static MDMA_HandleTypeDef dma;
 static struct fw_hal node;
 static struct fw_ospi port;
 uint32_t SystemCoreClock = 520000000;
-uint32_t lab_ms, lab_state[20], lab_fault;
+uint32_t lab_ms, lab_state[20], lab_fault, lab_node, lab_external_windows;
+volatile uint32_t lab_args[9], lab_status;
 uint8_t lab_request[FW_REQUEST_BYTES], lab_reply[FW_REPLY_BYTES];
 uint8_t lab_axi[262144] __attribute__((section(".axi"), aligned(32)));
-_Alignas(32) uint8_t lab_dtcm[32768];
-static uint8_t aximap[sizeof lab_axi / 8], dtcmmap[sizeof lab_dtcm / 8];
+_Alignas(32) uint8_t lab_dtcm[98304];
+static uint8_t aximap[sizeof lab_axi / 8] __attribute__((section(".maps")));
+static uint8_t dtcmmap[sizeof lab_dtcm / 8] __attribute__((section(".maps")));
 
 uint32_t HAL_GetTick(void) { return lab_ms; }
 __attribute__((noinline)) uint32_t lab_clock(void *context)
 {
     (void)context;
     return *(volatile uint32_t *)&lab_ms;
+}
+
+/* The CPU model supplies an immediate return code at this breakpoint. The
+ * initial failure value makes an absent external peer fail closed. */
+__attribute__((noinline)) uint32_t lab_decide(void)
+{
+    return lab_status;
+}
+
+static enum fw_io_status external(uint32_t action, const struct fw_transfer *t, uint32_t commit)
+{
+    lab_args[0] = action;
+    lab_args[1] = commit;
+    lab_args[2] = t->epoch;
+    lab_args[3] = t->seq;
+    lab_args[4] = t->window;
+    lab_args[5] = t->generation;
+    lab_args[6] = t->bytes;
+    lab_args[7] = t->node;
+    lab_args[8] = t->load;
+    lab_status = FW_IO_FAILED;
+    return (enum fw_io_status)lab_decide();
 }
 
 struct grant {
@@ -35,6 +59,8 @@ void lab_ticket(uint32_t window, uint32_t generation, uint32_t n, uint32_t load)
 static enum fw_io_status probe(void *context, const struct fw_transfer *t)
 {
     (void)context;
+    if (lab_external_windows)
+        return external(0, t, 0);
     if (t->window > 1 || t->node != 0)
         return FW_IO_STALE;
     const struct grant *g = grants + t->window;
@@ -44,6 +70,12 @@ static enum fw_io_status probe(void *context, const struct fw_transfer *t)
 
 static enum fw_io_status acquire(void *context, const struct fw_transfer *t)
 {
+    if (lab_external_windows) {
+        enum fw_io_status s = external(1, t, 0);
+        if (!s)
+            ++lab_state[0];
+        return s;
+    }
     if (probe(context, t) != FW_IO_OK)
         return FW_IO_STALE;
     if (lab_fault == 1)
@@ -56,6 +88,11 @@ static enum fw_io_status acquire(void *context, const struct fw_transfer *t)
 static enum fw_io_status release(void *context, const struct fw_transfer *t, int commit)
 {
     (void)context;
+    if (lab_external_windows) {
+        enum fw_io_status s = external(2, t, commit);
+        ++lab_state[commit && !s ? 1 : 2];
+        return s;
+    }
     if (grants[t->window].ready != 2)
         return FW_IO_FAILED;
     grants[t->window].ready = 0;
@@ -101,6 +138,9 @@ uint32_t lab_frame(uint32_t bytes)
     lab_state[16] = aximap[0] | ((uint32_t)aximap[1] << 8);
     lab_state[17] = HAL_OSPI_GetError(&controller);
     lab_state[18] = HAL_MDMA_GetError(&dma);
+    lab_state[19] = node.rx.used;
+    for (unsigned k = 0; k < FW_QUERY_SLOTS; ++k)
+        lab_state[19] += node.node.queries[k].state != 0;
     return (uint32_t)length;
 }
 
@@ -131,9 +171,9 @@ uint32_t lab_init(unsigned instance, unsigned inject, unsigned segment, unsigned
         return 100;
     __HAL_LINKDMA(&controller, hmdma, dma);
     struct fw_hal_config config = {
-        .node_id = 0, .axi = {lab_axi, aximap, sizeof lab_axi}, .dtcm = {lab_dtcm, dtcmmap, sizeof lab_dtcm},
+        .node_id = lab_node, .axi = {lab_axi, aximap, sizeof lab_axi}, .dtcm = {lab_dtcm, dtcmmap, sizeof lab_dtcm},
         .axi_map_bytes = sizeof aximap, .dtcm_map_bytes = sizeof dtcmmap,
-        .windows = 2, .window_bytes = 65536, .segment_bytes = segment,
+        .windows = lab_external_windows ? lab_external_windows : 2, .window_bytes = 65536, .segment_bytes = segment,
         .dma_timeout_ms = 50, .frame_timeout_ms = 10,
         .cache_mode = cached ? FW_MEMORY_WRITE_BACK : FW_MEMORY_UNCACHED
     };
@@ -142,8 +182,9 @@ uint32_t lab_init(unsigned instance, unsigned inject, unsigned segment, unsigned
         .peer = {NULL, probe, acquire, release, lab_clock, lab_isolate},
         .read = {0x5aa5, 16, 24, 8, 8, 8, 7}, .write = {0xa55a, 16, 24, 8, 8, 8, 0},
         .flash_id = HAL_OSPI_FLASH_ID_1, .kernel_hz = 120000000, .peer_max_hz = 30000000,
-        .windows = 2, .window_bytes = 65536, .segment_limit = 65536,
-        .window_base = {0x120000, 0x240000}, .axi_region_bytes = 327680, .poll_limit = 128
+        .windows = lab_external_windows ? lab_external_windows : 2, .window_bytes = 65536, .segment_limit = 65536,
+        .window_base = {0x120000, 0x240000, 0x360000, 0x480000, 0x5a0000, 0x6c0000, 0x7e0000, 0x900000},
+        .axi_region_bytes = 327680, .poll_limit = 128
     };
     switch (inject) {
     case 1: link.peer.acquire = NULL; break;

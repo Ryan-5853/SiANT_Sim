@@ -84,6 +84,9 @@ def load_driver(path):
     lib.replay_create.restype = ptr
     lib.replay_destroy.argtypes = [ptr]
     lib.replay_destroy.restype = None
+    lib.replay_validate.argtypes = [ptr, buf, length]
+    lib.replay_ticket.argtypes = [ptr] + [u] * 9
+    lib.replay_segment.argtypes = [ptr, u, u, u, u, buf, u]
     lib.replay_frame.argtypes = [ptr, buf, length, buf]
     lib.replay_seed.argtypes = lib.replay_observe.argtypes = [ptr, wide, buf, u]
     lib.replay_idle.argtypes = [ptr]
@@ -158,11 +161,11 @@ def compare(expected, actual, where):
 
 
 class Tape:
-    def __init__(self, meta, layout, result, driver):
+    def __init__(self, meta, layout, result, driver, cluster=Cluster):
         self.meta = meta
         self.result = result
         self.where = {}
-        self.cluster = Cluster(driver, layout, meta.get("locals"))
+        self.cluster = cluster(driver, layout, meta.get("locals"))
         self.routes = [ep for i in range(layout["nodes"]) for ep in (i, 128 + i)]
         self.startup = len(self.routes) * 2
         self.sequences = {ep: 0 for ep in self.routes}
@@ -248,7 +251,7 @@ class Tape:
         r["ok"] = True
 
 
-def replay(directory, driver, progress=1):
+def replay(directory, driver, progress=1, *, cluster=Cluster):
     r = dict(ok=False, commands=0, frames=0, workload_batches=0, seed_bytes=0,
              checkpoints=0, checkpoint_bytes=0, positions=0, hardware_verified=False)
     tape = None
@@ -271,7 +274,7 @@ def replay(directory, driver, progress=1):
                 "invalid backing capacity")
         r.update(model_id=meta["model_id"], precision=meta["precision"], nodes=layout["nodes"],
                  ddr_bytes=layout["ddr_bytes"], windows=layout["windows"], objects=len(layout["objects"]))
-        tape = Tape(meta, layout, r, driver)
+        tape = Tape(meta, layout, r, driver, cluster)
         tape.run(directory / "replay.jsonl", progress)
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
         r.update(error=str(error)[:256], first=tape.where if tape else {})

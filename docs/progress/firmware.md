@@ -420,6 +420,8 @@ cmake -S tests/firmware -B build/fw-boot -DSIANT_FW_UNICORN_WHEEL="$wheel"
 ctest --test-dir build/fw-boot -L fw-boot -V
 ```
 
+**CPU 型号更正。** 历史版本 `6a6e32b` 至 `e8f9492` 使用通用 MClass 模式。[Unicorn 2.1.4 的初始化代码](https://github.com/unicorn-engine/unicorn/blob/2.1.4/qemu/target/arm/cpu.c#L1971-L1973) 会覆盖显式指定的 CPU。Linux 复现实测模式 48 读回型号 11，即 Cortex-M33，Q8 内核的 `vcvt.f64.f32 d0,s0` 报非法指令。自 `30f0e70` 的共享 Board 起，仅用 Thumb 模式 16，设置 M7 后首次映射内存，强制读回型号 10。启动与 OSPI 回归均先在独立 CPU 上验证 1.5f 转双精度得到 `0x3ff8000000000000`。下列三份镜像的 203 次往返、12 个故障和后文的 OSPI 案例均已在正确型号上重新通过，原三份 BIN 摘要不变。QEMU MPS2 使用独立的模拟器。
+
 脚本在新目录重建并核对两份 node0 镜像和一份重配置镜像，仅读取生成器自己的 BIN、符号和资源表。模型将 BIN 加载到 0x08000000，从最初两个向量设置栈和程序计数器。RAM 初值填充 0xA5，用来检查清零、启动拷贝和自检清理。固件实际执行启动指令、诊断、串口处理、DMA 配置和帧解析。模拟器提供就绪状态、时钟切换反馈、串口寄存器及 DMA 环形缓冲输入，并按场景显式调用真实向量指向的处理函数。验证了超时后恢复、CRC 丢弃、序号与重放、COPY 回读、拒绝计算请求、HALT、换代和两项发送完成条件。中断入口按子程序方式执行，合成时序不复现 NVIC 堆栈、抢占、实际 DMA 并发、电气或实物带宽。
 
 | 合成配置 | 有效往返 | 接收环回绕 | 诊断 self_test |
@@ -520,3 +522,29 @@ Linux 交叉编译的 SDK 摘要仍为 `477cba2f727c6d53110d0abaaea6f59718aaba1b
 - 外部控制器提供无阻塞票据查询、独占、提交和失败隔离，按节点、代、序号、窗口代号、长度、方向检查。对端必须保证未提交的部分写入不可见。平台另提供独立毫秒时基和不会返回的隔离动作。端口在 MDMA 完成后继续等外设完成、空闲、无残留和无错误。失败后协议 RESET 不会解锁可疑通道，需平台确认安全并重新初始化。
 
 上述测试未定义硬件协议或分配真实板载资源，`hardware_verified=false`、`deployable=false`。
+
+### 多节点端到端 Arm 指令回放
+
+`firmware.ospi_peer` 在提供 ST 与 Unicorn 后运行，无需下载模型。双节点用例复用宿主测试的稀疏地址和原始帧，DDR 对象位于 4 GiB 以上。节点 0 经 LOAD、STORE 和控制端 FLUSH 写回 65536 B，节点 1 再从该对象读取并写回。四次传输共 64 段。第二段少一字节时，只搬运了 8191 B，没有提交。AXI 地址偏移 32 B 会在首段被拒绝。仅更改节点 1 写出的一个字节时，报告在末尾检查点给出第一个差异的绝对地址。另有宿主单测覆盖跨节点、错代、错误方向、重入、空段、错段、重复释放和未完整提交的隔离。
+
+以下命令从主线导出 Tiny Dense W8A8 后运行四节点测试。也可使用已有的三文件导出目录。仅限 Linux 本地测试人员运行。
+
+```sh
+set -eu
+work=$(mktemp -d)
+st=/home/ryan/SiANT_Sim/out/st
+wheel="$PWD/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+cmake -S . -B "$work/export" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build "$work/export" --target siant-export-replay -j4
+"$work/export/bin/siant-export-replay" --model tiny-dense --precision w8a8 --schedule pipeline \
+  --ids 2,5,7,1,9 --output "$work/capture"
+cmake -S tests/firmware -B "$work/arm" -G Ninja -DSIANT_FW_ST_ROOT="$st" \
+  -DSIANT_FW_UNICORN_WHEEL="$wheel" -DSIANT_FW_OSPI_CAPTURE="$work/capture"
+ctest --test-dir "$work/arm" -R '^firmware.ospi_(peer|cluster)$' -V
+```
+
+也可直接运行 `python3 tests/firmware/port/test_ospi.py "$st" "$wheel" "$work/capture"`。第三个参数换为 `--self-check` 可独立运行双节点正例与反例。标准输出依次为编译证据与回放摘要，进度发往标准错误。外部回放的隔离子进程最多 600 秒，CTest 总预算 720 秒。平台自检路径仍按 60 秒限制。脚本只复制指定目录中的三个常规数据文件，配置各限 8 MiB，记录限 1152 MiB。临时目录须容纳一份输入副本、提取的库和编译产物。主机库与 Python 代码从当前仓库生成，回放目录不能指定程序或库。
+
+每个 MCU 有独立 Cortex-M7 CPU、堆栈、流解析器、指令状态、AXI 262144 B、DTCM 98304 B 和 45056 B 有效位图。最多四节点、八个 65536 B 窗口。两个 OSPI 实例交错覆盖，完成次序轮换，采用无缓存测试区与每段最多 4096 B。主机 C 仅对 MCU 的 REPORT、RESET 交叉核对并加入同一代。工作批次的全部 MCU 指令均在 Arm 上执行。主机 C 独立执行控制队列、DDR、窗口和票据服务。提交时按真实命令寄存器和 MDMA 编程结果核对方向、AXI 地址、窗口地址和分段范围，并通过同一 C 端的独占、搬运、释放接口交换数据。每次读回前检查控制端、所有 MCU、活动查询、两侧回调和提交计数都已收敛。
+
+`arm_frames` 包含 MCU 启动帧，`arm_workload_batches` 排除启动和控制队列。读取和写入字节相对 MCU 计数。传输摘要 `transport_sha256` 按获取顺序计算。每个票据先取小端 u32 的代、序号、窗口、代号、长度、节点、读取标志，每段再取小端 u32 的 AXI 物理地址、窗口内偏移、字节数及原始搬运字节。应答和检查点摘要与宿主回放约定相同。测得的 `host_elapsed_s` 是隔离进程内回放时长，排除编译和暂存。批次按记录次序执行，没有模拟真实并行耗时或给出硬件吞吐结论。
