@@ -106,12 +106,27 @@ class Cluster(unittest.TestCase):
             self.assertEqual(run[key + "_busy_ns"], sum(e - s for s, e, _ in lane))
             self.assertEqual(run[key + "_wait_ns"], sum(s - r for s, _, r in lane))
         chrome = load(self.output / "trace.json")["traceEvents"]
-        self.assertTrue(any(e["tid"] == "ddr" for e in chrome))
+        lanes = {}
+        processes = set()
         for event in chrome:
+            pid, tid = event["pid"], event["tid"]
+            self.assertIs(type(pid), int)
+            self.assertIs(type(tid), int)
+            if event["ph"] == "M":
+                if event["name"] == "process_name":
+                    processes.add(pid)
+                else:
+                    self.assertEqual(event["name"], "thread_name")
+                    lanes[pid, tid] = event["args"]["name"]
+                continue
             self.assertEqual(event["ph"], "X")
+            self.assertIn(pid, processes)
+            self.assertEqual(event["args"]["resource"], lanes[pid, tid])
             self.assertEqual(round(1000 * event["ts"]), event["args"]["start_ns"])
             self.assertEqual(round(1000 * event["dur"]),
                              event["args"]["end_ns"] - event["args"]["start_ns"])
+        self.assertIn("ddr", lanes.values())
+        self.assertEqual(len(processes), 5)
         plan = load(self.output / "plan.json")
         self.assertEqual(len(plan["batches"]), 548)
         for meta, actual in zip(plan["batches"], run["batches"], strict=True):
@@ -164,6 +179,60 @@ class Cluster(unittest.TestCase):
         self.run_model(code=2)
         self.hw["fabric"]["window_count"] = 16
         self.numbers(self.run_model(trace=False))
+
+    def stress(self):
+        # Every group of four weights nearly saturates the shared service.
+        # A 1 s deadline applies to each batch, not the whole 16+ s run.
+        self.hw["ddr"]["bandwidth_Bps"] = 1_000_000
+        full = self.run_model(trace=False)
+        self.numbers(full)
+        self.assertGreater(full["ddr_utilization"], .99)
+        self.assertGreater(full["sim_time_ns"], 16_000_000_000)
+        timing = self.run_model(mode="timing", repetitions=2)
+        for run in timing["repetitions"]:
+            self.assertEqual(run["batches"], full["batches"])
+            self.assertEqual(run["nodes"], full["nodes"])
+            self.assertEqual(run["sim_time_ns"], full["sim_time_ns"])
+            self.assertEqual(max(b["end_ns"] for b in run["batches"]), run["sim_time_ns"])
+            self.assertFalse(run["numeric_checked"])
+        processes, threads = defaultdict(set), defaultdict(set)
+        for event in load(self.output / "trace.json")["traceEvents"]:
+            if event["ph"] != "X":
+                continue
+            rep = event["args"]["repetition"]
+            processes[rep].add(event["pid"])
+            threads[rep].add(event["tid"])
+        for identities in (processes, threads):
+            self.assertEqual(set(identities), {1, 2})
+            self.assertEqual(len(identities[1]), len(identities[2]))
+            self.assertTrue(identities[1].isdisjoint(identities[2]))
+
+    def interruption(self):
+        failed = self.run_model(code=3, timeout_ns=500_000, max_retries=0)
+        self.assertEqual(failed["status"], "TIMEOUT")
+        self.assertFalse(failed["numeric_checked"])
+        self.assertIsNone(failed["output_hex"])
+        self.assertTrue(any(b["status"] == "CANCELLED" for b in failed["batches"]))
+        for b in failed["batches"]:
+            self.assertLessEqual(b["ready_ns"], b["start_ns"])
+            self.assertLessEqual(b["start_ns"], b["end_ns"])
+            self.assertLessEqual(b["end_ns"], failed["sim_time_ns"])
+            if b["status"] != "OK":
+                self.assertEqual(b["end_ns"], failed["sim_time_ns"])
+                self.assertIsNone(b["response_hex"])
+                self.assertEqual(b["status"], "TIMEOUT" if b["batch"] == failed["failed_batch"]
+                                 else "CANCELLED")
+        log = [json.loads(line) for line in (self.output / "events.jsonl").read_text().splitlines()]
+        self.assertTrue(all(e["end_ns"] <= failed["sim_time_ns"] for e in log))
+        self.assertTrue(any(e.get("incomplete") and e["scheduled_end_ns"] > failed["sim_time_ns"]
+                            for e in log))
+        retried = self.run_model(mode="timing", timeout_ns=1_000_000, max_retries=4, trace=False)
+        self.assertGreater(retried["request_frames"], 548)
+        self.assertEqual(retried["instructions"], 1060)
+        self.assertEqual(retried["macs"], 16_777_216)
+        self.assertEqual(retried["ddr_read_bytes"], 16_810_000)
+        self.assertEqual(retried["ddr_write_bytes"], 16_384)
+        self.assertEqual(retried["sim_time_ns"], max(b["end_ns"] for b in retried["batches"]))
 
 
 if __name__ == "__main__":

@@ -37,9 +37,12 @@ def summarize(result, events, plan, repetition, trace):
     elapsed = result["sim_time_ns"]
     nodes = result["nodes"]
     chrome = []
+    process_ids = set()
+    thread_ids = {}
     lanes = defaultdict(list)
     waiting = defaultdict(int)
     windows = {}
+    blocked = {}
     window_time = 0
     for batch in result["batches"]:
         if batch["batch"]:
@@ -53,12 +56,30 @@ def summarize(result, events, plan, repetition, trace):
         node["end_ns"] = max((b["end_ns"] for b in local), default=0)
         node["wait_ns"] = node["gemv_calls"] = node["longest_dma_ns"] = 0
 
-    def interval(pid, tid, label, begin, end, event, category):
+    def interval(group, resource, label, begin, end, event, category):
         if trace and end > begin:
+            # Chrome and Perfetto expect integer identities. Repetitions
+            # share a zero origin, but never share processes or threads.
+            pid = (repetition - 1) * (len(nodes) + 1) + group + 1
+            if pid not in process_ids:
+                process_ids.add(pid)
+                name = "shared" if group == 0 else f"node {group - 1}"
+                chrome.append({"ph": "M", "cat": "__metadata", "pid": pid, "tid": 0,
+                               "ts": 0, "name": "process_name",
+                               "args": {"name": f"run {repetition} / {name}"}})
+            key = (pid, resource)
+            if key not in thread_ids:
+                # The fixed plans use at most 16 windows plus 2 shared lanes
+                # or 5 lanes on a single MCU.
+                tid = 64 * pid + 1 + sum(other == pid for other, _ in thread_ids)
+                thread_ids[key] = tid
+                chrome.append({"ph": "M", "cat": "__metadata", "pid": pid, "tid": tid,
+                               "ts": 0, "name": "thread_name", "args": {"name": resource}})
             args = {key: event[key] for key in ("node", "batch", "block", "instruction",
-                    "window", "generation", "bytes", "reason", "attempt") if key in event}
-            args.update({"repetition": repetition, "start_ns": begin, "end_ns": end})
-            chrome.append({"ph": "X", "pid": pid, "tid": tid, "name": label,
+                    "window", "generation", "bytes", "reason", "attempt", "incomplete") if key in event}
+            args.update({"repetition": repetition, "start_ns": begin, "end_ns": end,
+                         "resource": resource})
+            chrome.append({"ph": "X", "pid": pid, "tid": thread_ids[key], "name": label,
                            "cat": category, "ts": begin / 1000, "dur": (end - begin) / 1000,
                            "args": args})
 
@@ -76,7 +97,11 @@ def summarize(result, events, plan, repetition, trace):
                 event["op"] = OPS[record["op"]]
         op = record["op"] if record else None
         if kind in STARTS:
-            begin, end = event["start_ns"], min(event["end_ns"], elapsed)
+            if event["end_ns"] > elapsed:
+                event["scheduled_end_ns"] = event["end_ns"]
+                event["end_ns"] = elapsed
+                event["incomplete"] = True
+            begin, end = event["start_ns"], event["end_ns"]
             delay = begin - event["ready_ns"]
             global_lane = resource in ("control", "ddr")
             lane = (None if global_lane else node, resource)
@@ -94,21 +119,34 @@ def summarize(result, events, plan, repetition, trace):
                 lanes[(node, "compute")].append((begin, end))
                 if op == 33:
                     nodes[node]["gemv_calls"] += 1
+        if kind == "wait_start":
+            blocked[node] = event
         if kind == "wait_end":
+            blocked.pop(node)
             event["reason"] = "waiting_for_dma"
             nodes[node]["wait_ns"] += event["end_ns"] - event["start_ns"]
             interval(node + 1, "wait", "WAIT", event["start_ns"], event["end_ns"], event, "wait")
         if "window" in event:
             ticket = (event["window"], event["generation"])
             if (op == 128 and kind == "transfer_start") or (op == 129 and kind == "instruction_end"):
-                windows[ticket] = event["time_ns"]
+                windows[ticket] = event
             if op in (16, 20, 130) and kind == "transfer_end":
-                start = windows.pop(ticket)
+                start = windows.pop(ticket)["time_ns"]
                 window_time += event["time_ns"] - start
                 interval(0, f"window-{ticket[0]}", f"generation {ticket[1]}", start,
                          event["time_ns"], event, "window")
-    if result["status"] == "OK" and windows:
-        raise RuntimeError("unreleased window at successful end")
+    if result["status"] == "OK" and (windows or blocked):
+        raise RuntimeError("unreleased window or WAIT at successful end")
+    # On an aborted run report only the part of live intervals that was
+    # actually observed. Closing an interval here never publishes DMA data.
+    for (window, generation), event in windows.items():
+        window_time += elapsed - event["time_ns"]
+        interval(0, f"window-{window}", f"generation {generation}", event["time_ns"],
+                 elapsed, dict(event, incomplete=True), "window")
+    for node, event in blocked.items():
+        nodes[node]["wait_ns"] += elapsed - event["time_ns"]
+        interval(node + 1, "wait", "WAIT", event["time_ns"], elapsed,
+                 dict(event, incomplete=True, reason="waiting_for_dma"), "wait")
 
     def busy(key):
         return sum(b - a for a, b in lanes[key])

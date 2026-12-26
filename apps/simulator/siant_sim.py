@@ -96,12 +96,13 @@ def experiment(path):
     return ex
 
 
-def shared_resources(hw, path, gemv):
-    """A P2 plan has one MDMA, one DDR server and one control server."""
+def shared_resources(hw, path, workload):
+    """The GEMV plans have one MDMA per node and share one DDR and control server."""
+    gemv = workload != "fill32"
     if gemv:
         for key in ("fabric", "ddr", "data", "control"):
             if key not in hw:
-                raise ConfigError(f"{path}: missing {key} for gemv-2x3")
+                raise ConfigError(f"{path}: missing {key} for {workload}")
     if "fabric" in hw:
         fields(hw["fabric"], f"{path}.fabric", ("window_count", "window_bytes"))
         for key, value in hw["fabric"].items():
@@ -164,7 +165,7 @@ def hardware(path, workload):
     fields(hw["cost"], f"{path}.cost", ("profile", "dispatch_cycles"))
     string(hw["cost"]["profile"], f"{path}.cost.profile", ("synthetic-v0.1",))
     integer(hw["cost"]["dispatch_cycles"], f"{path}.cost.dispatch_cycles")
-    shared_resources(hw, path, gemv or cluster)
+    shared_resources(hw, path, workload)
     if cluster:
         for key in ("host", "scheduler"):
             if key not in hw:
