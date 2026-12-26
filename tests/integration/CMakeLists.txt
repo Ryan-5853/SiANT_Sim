@@ -33,6 +33,12 @@ if(SIANT_TEST_WEBUI)
             COMMAND "${SIANT_NODE}" "${suite}/check_recovery.mjs")
         set_tests_properties(integration.recovery PROPERTIES
             LABELS "integration;ui-jobs;fw-mock" TIMEOUT 60)
+        if(SIANT_FW_BUILD_TESTS)
+            add_test(NAME integration.panel
+                COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_panel.py" "${SIANT_NODE}" "${simulator}")
+            set_tests_properties(integration.panel PROPERTIES
+                LABELS "integration;ui-config;fw-build;p1" TIMEOUT 120)
+        endif()
     endif()
     add_test(NAME webui.offline
         COMMAND "${SIANT_NPM}" test --prefix "${PROJECT_SOURCE_DIR}/apps/manager")
