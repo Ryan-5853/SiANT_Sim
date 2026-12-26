@@ -32,6 +32,10 @@ if(SIANT_TEST_WEBUI)
     add_test(NAME integration.report
         COMMAND "${SIANT_NODE}" "${suite}/check_report.mjs" ${endpoint_drivers})
     set_tests_properties(integration.report PROPERTIES LABELS "ui-state;integration" TIMEOUT 45)
+    add_test(NAME integration.simulation_view
+        COMMAND "${SIANT_NODE}" "${suite}/check_simulation.mjs" "${simulator}")
+    set_tests_properties(integration.simulation_view PROPERTIES
+        LABELS "integration;ui-simulation" TIMEOUT 150)
     if(SIANT_TEST_FIRMWARE)
         add_test(NAME integration.recovery
             COMMAND "${SIANT_NODE}" "${suite}/check_recovery.mjs")

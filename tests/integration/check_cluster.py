@@ -144,7 +144,8 @@ def time_model(hw):
 def verify_numeric(result, rows, nodes, mode):
     numeric = mode != "timing"
     check(result, {
-        "mode": mode, "status": "OK", "numeric_checked": numeric, "node_count": nodes,
+        "mode": mode, "status": "OK", "numeric_checked": numeric,
+        "numeric_valid": True if numeric else None, "node_count": nodes,
         "rows": rows, "macs": rows * 4096,
         "ddr_read_bytes": rows * (4096 + 4) + nodes * (4096 + 4),
         "data_read_bytes": rows * (4096 + 4) + nodes * (4096 + 4),
@@ -189,7 +190,29 @@ def verify_pipeline(result, hw):
                       **timeline.pop(key)}, f"transaction {key}")
     if frames or timeline:
         raise AssertionError(f"missing transactions: {list(frames)[:4]}")
-    return expected_times
+    if not 0 < result["overlap_ns"] <= result["dma_busy_ns"]:
+        raise AssertionError("invalid compute/DMA overlap")
+
+
+def verify_trace(path, total):
+    events = load(path)["traceEvents"]
+    labels = {(e["pid"], e["tid"]) for e in events
+              if e["ph"] == "M" and e["name"] == "thread_name"}
+    last = 0
+    for event in events:
+        if event["ph"] != "X":
+            continue
+        pair = event["pid"], event["tid"]
+        if any(type(key) is not int for key in pair) or pair not in labels:
+            raise AssertionError(f"missing trace track metadata for {pair}")
+        args = event["args"]
+        duration = args["end_ns"] - args["start_ns"]
+        if (duration <= 0 or round(1000 * event["ts"]) != args["start_ns"]
+                or round(1000 * event["dur"]) != duration):
+            raise AssertionError(f"lost precision for trace interval {event['name']}")
+        last = max(last, args["end_ns"])
+    if last != total:
+        raise AssertionError(f"trace ends at {last} ns instead of {total} ns")
 
 
 def verify(simulator, work):
@@ -226,9 +249,7 @@ def verify(simulator, work):
                 full = result
                 if not (work / name / "events.jsonl").stat().st_size:
                     raise AssertionError("empty timeline")
-                trace = load(work / name / "trace.json")
-                if not (trace if isinstance(trace, list) else trace["traceEvents"]):
-                    raise AssertionError("missing trace events")
+                verify_trace(work / name / "trace.json", result["sim_time_ns"])
             elif name == "timing" and (
                     result["nodes"] != full["nodes"] or result["batches"] != full["batches"]):
                 raise AssertionError("Timing changed the node metrics or transaction timeline")
