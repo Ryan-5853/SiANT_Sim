@@ -66,6 +66,11 @@ add_test(NAME p6.qwen_layer_cli
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer" "missing" "Decoder.synthetic" "Decoder.coded")
 set_tests_properties(p6.qwen_layer_cli PROPERTIES LABELS "p6;qwen-experiment" TIMEOUT 300)
+add_test(NAME p6.qwen_generate
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_generate.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-generate"
+            "missing" "missing" "Generation.synthetic")
+set_tests_properties(p6.qwen_generate PROPERTIES LABELS "p6;qwen-experiment" TIMEOUT 1200 RUN_SERIAL TRUE)
 set(SIANT_QWEN_DECODER_DIR "" CACHE PATH "Optional complete Qwen F32 prefix snapshots")
 if(SIANT_QWEN_DECODER_DIR)
     add_test(NAME p6.qwen_decoder_assets
@@ -92,6 +97,14 @@ foreach(precision IN ITEMS W8A8 W4A8)
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
                     "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer"
                     "${${fixture}}" "Decoder.bounded")
+        if(SIANT_REFERENCE_PYTHON AND SIANT_QWEN_DECODER_DIR)
+            add_test(NAME p6.qwen_generate_${slug}_assets
+                COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_generate.py"
+                        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-generate"
+                        "${${fixture}}" "${SIANT_QWEN_DECODER_DIR}" "Generation.assets")
+            set_tests_properties(p6.qwen_generate_${slug}_assets PROPERTIES
+                LABELS "p6;qwen-experiment;model-assets;reference" TIMEOUT 3600 RUN_SERIAL TRUE)
+        endif()
         set_tests_properties(p6.qwen_${slug}_assets p6.qwen_bounded_${slug}_assets PROPERTIES
             LABELS "p6;qwen-experiment;model-assets" TIMEOUT 3600 RUN_SERIAL TRUE)
     endif()

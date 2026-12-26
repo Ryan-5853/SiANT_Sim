@@ -19,15 +19,17 @@ void verify(bool valid, const char* why) {
 }
 Region first(Region r, Index size) { return part(r, 0, size); }
 
-void capture(const Device& d, SharedRegion src, Output values) {
-    verify(values.size_bytes() == src.size, "verification layout");
-    const auto raw = d.observe(src);
-    for (Index j = 0; j < values.size(); ++j) values[j] = read_f32(raw, j);
-}
 } // namespace
 
-Execution::Execution(Device& d, const Model& m, const Local& local)
-    : d_(d), m_(m), w_(m.work), s_(local) {}
+void Execution::capture(SharedRegion src, Output values) const {
+    if (!diagnostics_) return;
+    verify(values.size_bytes() == src.size, "verification layout");
+    const auto raw = d_.observe(src);
+    for (Index j = 0; j < values.size(); ++j) values[j] = read_f32(raw, j);
+}
+
+Execution::Execution(Device& d, const Model& m, const Local& local, bool diagnostics)
+    : d_(d), m_(m), w_(m.work), s_(local), diagnostics_(diagnostics) {}
 
 Region Execution::fetch(Region slot, SharedRegion src) {
     const auto target = first(slot, src.size);
@@ -71,7 +73,7 @@ float Execution::project(const Projection& weight, SharedRegion src, SharedRegio
     }
     // Only the diagnostic record consumes this readback. Both scale
     // operands above live in device memory throughout the projection.
-    return read_f32(d_.observe(s_.factor), 0);
+    return diagnostics_ ? read_f32(d_.observe(s_.factor), 0) : 0;
 }
 
 void Execution::center(Region gain) {
@@ -100,19 +102,19 @@ void Execution::ffn(Index layer, LayerResult& result) {
     const auto& b = m_.blocks[layer];
     auto& mlp = account_[layer].mlp;
     add(w_.normalized, w_.residual, w_.skip);
-    capture(d_, w_.skip, result.residual);
+    capture(w_.skip, result.residual);
     normalize(w_.skip, b.post_gain, w_.normalized);
-    capture(d_, w_.normalized, result.post_norm);
+    capture(w_.normalized, result.post_norm);
     result.scales[0] = project(b.gate, w_.normalized, w_.gate, mlp);
     result.scales[1] = project(b.up, w_.normalized, w_.up, mlp);
     const auto gate = fetch(s_.x, w_.gate), up = fetch(s_.weight, w_.up);
     d_.compute({Op::silu, {gate.address, gate.address, intermediate}, 1});
     d_.compute({Op::mul, {up.address, gate.address, up.address, intermediate}, 1});
     d_.store(w_.product, up);
-    capture(d_, w_.product, result.product);
+    capture(w_.product, result.product);
     result.scales[2] = project(b.down, w_.product, w_.normalized, mlp);
     add(w_.normalized, w_.skip, w_.residual);
-    capture(d_, w_.residual, result.output);
+    capture(w_.residual, result.output);
 }
 
 void Execution::convolution(Index layer) {
@@ -207,7 +209,7 @@ void Execution::linear(Index layer, LayerResult& result, Fault fault) {
         d_.compute({Op::mul, {z.address, z.address, y.address, linear_width}, 1});
         d_.store(part(w_.heads, h * head_bytes, head_bytes), z);
     }
-    capture(d_, w_.heads, r.heads);
+    capture(w_.heads, r.heads);
     r.scales[4] = project(b.output, w_.heads, w_.normalized, usage.attention);
 }
 
@@ -277,7 +279,7 @@ void Execution::full(Index layer, LayerResult& result) {
         });
         d_.store(part(w_.heads, h * bytes, bytes), y);
     }
-    capture(d_, w_.heads, r.heads);
+    capture(w_.heads, r.heads);
     r.scales[3] = project(b.output, w_.heads, w_.normalized, usage.attention);
 }
 
@@ -347,34 +349,36 @@ Capture Execution::step(Index token, Index interrupt_layer, Fault fault) {
     Index started = 0;
     Capture result;
     result.blocks.resize(layers);
-    result.embedding.resize(hidden);
-    result.normalized.resize(hidden);
-    result.logits.resize(vocabulary);
+    if (diagnostics_) {
+        result.embedding.resize(hidden);
+        result.normalized.resize(hidden);
+        result.logits.resize(vocabulary);
+    }
     d_.position(Phase::begin, past_, ++attempts_);
     try {
         // Invalidate the previous contents of the inactive bank and scratch.
         // Stale values from two positions ago cannot satisfy a new read.
         rollback();
         embed(token);
-        capture(d_, w_.residual, result.embedding);
+        capture(w_.residual, result.embedding);
         for (Index l = 0; l < layers; ++l) {
             ++started;
             const auto& b = m_.blocks[l];
             auto& block = result.blocks[l];
             normalize(w_.residual, b.input_gain, w_.normalized);
-            capture(d_, w_.normalized, block.hidden_states);
+            capture(w_.normalized, block.hidden_states);
             if (b.linear) linear(l, block, l == interrupt_layer ? fault : Fault{});
             else full(l, block);
-            capture(d_, w_.normalized, block.attention.output);
+            capture(w_.normalized, block.attention.output);
             ffn(l, block);
             if (l == interrupt_layer && fault.site == Fault::Site::commit)
                 throw Injected("after a pending layer");
         }
         ++started;
         normalize(w_.residual, m_.final_gain, w_.normalized);
-        capture(d_, w_.normalized, result.normalized);
+        capture(w_.normalized, result.normalized);
         result.head_scale = project(m_.tied, w_.normalized, w_.logits, account_[layers].attention);
-        capture(d_, w_.logits, result.logits);
+        capture(w_.logits, result.logits);
         check_ready();
         if (interrupt_layer == layers && fault.site == Fault::Site::commit)
             throw Injected("after final output FLUSH");

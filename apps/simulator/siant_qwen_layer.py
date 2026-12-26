@@ -120,14 +120,20 @@ def compute(layer, src, out, previous, columns, inject=None):
     return finish(out, meta, report)
 
 
-def prefix(root):
+def parameters(root):
     layers = [table(root / f"layer-{i}" / "manifest.json") for i in range(24)]
     layers.append(table(root / "head" / "manifest.json"))
-    tokens = None
     for index, (spec, _, _) in enumerate(layers):
         require(spec["layer_index"] == index, f"unexpected index for layer {index}")
         require(spec.get("precision", "f32") == layers[0][0].get("precision", "f32"),
                 f"mixed precision at layer {index}")
+    return layers
+
+
+def prefix(root):
+    layers = parameters(root)
+    tokens = None
+    for index, (spec, _, _) in enumerate(layers):
         ids = spec.get("oracle", {}).get("token_ids")
         require(type(ids) is list and len(ids) == spec["positions"] and
                 all(type(i) is int and 0 <= i < VOCAB for i in ids), f"invalid IDs at layer {index}")
@@ -164,7 +170,7 @@ def summary(reports, tokens, columns):
     return result
 
 
-def interrupted(value, layers, columns):
+def interrupted(value, layers, columns, *, positions=None):
     if value is None:
         return "-", "-", "none"
     hit = re.fullmatch(r"(0|[1-9][0-9]*):(0|[1-9][0-9]*|head):(history|commit|tile-[1-9][0-9]*)",
@@ -173,8 +179,60 @@ def interrupted(value, layers, columns):
     position, layer, site = hit.groups()
     index = 24 if layer == "head" else int(layer)
     require(0 <= index <= 24, "invalid layer to interrupt")
-    options(layers[index][0], columns, f"{position}:{site}")
+    spec = layers[index][0]
+    if positions is not None:
+        spec = dict(spec, positions=positions)
+    options(spec, columns, f"{position}:{site}")
     return position, str(index), site
+
+
+def resources(manifest, args, tile, positions):
+    require(manifest["precision"] in ("w8a8", "w4a8"), "F32 exceeds the bounded 1 GiB limit")
+    limits = {key: upper if getattr(args, key) is None else getattr(args, key)
+              for key, upper in LIMITS.items()}
+    for key, value in limits.items():
+        require(0 < value <= LIMITS[key], f"invalid {key} limit")
+    require(limits["context"] >= positions, "bounded context too short")
+    require(tile in (8, 16, 32, 64, 128) and limits["window_bytes"] % 32 == 0 and
+            tile * 128 * 4 <= limits["window_bytes"], "invalid state stripe or window capacity")
+    manifest.update(limits=limits, wire_log=args.wire_log, v01_loadable=False,
+                    measured_hardware=False, node_count=1, window_count=2)
+
+
+def run_prefix(out, manifest, layers, argv, generation=()):
+    save(out / "manifest.json", manifest)
+    with ExitStack() as stack:
+        descriptors = []
+        for index, layer in enumerate(layers):
+            _, offsets, path = layer
+            source = stack.enter_context(image(layer))
+            if not generation:
+                (out / ("head" if index == 24 else f"layer-{index}")).mkdir()
+            if sys.platform.startswith("linux"):
+                # Pin each verified file while the native process reads the
+                # same descriptor. No directory walk inside the compute loop.
+                fd = source.fileno()
+                descriptors.append(fd)
+                path = Path(f"/proc/self/fd/{fd}")
+            argv.extend((path.absolute(), ",".join(str(v[0]) for v in offsets.values())))
+        if "limits" in manifest:
+            argv.extend([*map(str, manifest["limits"].values()), str(int(manifest["wire_log"]))])
+        argv.extend(map(str, generation))
+        proc = subprocess.run(argv, cwd=out, capture_output=True, pass_fds=descriptors)
+    if proc.returncode and (generation or proc.returncode != 4):
+        message = proc.stderr.decode(errors="replace").strip() or "prefix engine failed"
+        raise Failure(proc.returncode, message)
+    return read_json(proc.stdout)
+
+
+def bounded_evidence(out, result, wire_log):
+    result.update(traffic_scope="all_device_prefetch_flush_including_retries",
+                  peak_scope="kernel_operands_and_separate_reserved_pools", v01_loadable=False)
+    with checked_open(out / "layout.json", limit=1 << 20) as layout:
+        result["layout_sha256"] = digest(layout)
+    if wire_log:
+        with checked_open(out / "operations.jsonl", size=(out / "operations.jsonl").stat().st_size) as log:
+            result["device"]["operations_sha256"] = digest(log)
 
 
 def by_position(args, out, layers, tokens, tile):
@@ -188,38 +246,8 @@ def by_position(args, out, layers, tokens, tile):
     argv = [ENGINE.with_name("siant-qwen-prefix-engine"), ",".join(map(str, tokens)), str(tile),
             *fault, manifest["precision"]]
     if bounded:
-        require(manifest["precision"] in ("w8a8", "w4a8"), "F32 exceeds the bounded 1 GiB limit")
-        limits = {key: upper if getattr(args, key) is None else getattr(args, key)
-                  for key, upper in LIMITS.items()}
-        for key, value in limits.items():
-            require(0 < value <= LIMITS[key], f"invalid {key} limit")
-        require(limits["context"] >= len(tokens), "bounded context too short")
-        require(tile in (8, 16, 32, 64, 128) and limits["window_bytes"] % 32 == 0 and
-                tile * 128 * 4 <= limits["window_bytes"], "invalid state stripe or window capacity")
-        manifest.update(limits=limits, wire_log=args.wire_log, v01_loadable=False,
-                        measured_hardware=False, node_count=1, window_count=2)
-    save(out / "manifest.json", manifest)
-    with ExitStack() as stack:
-        descriptors = []
-        for index, layer in enumerate(layers):
-            _, offsets, path = layer
-            source = stack.enter_context(image(layer))
-            folder = out / ("head" if index == 24 else f"layer-{index}")
-            folder.mkdir()
-            if sys.platform.startswith("linux"):
-                # Pin each verified file while the native process reads the
-                # same descriptor. No directory walk inside the compute loop.
-                fd = source.fileno()
-                descriptors.append(fd)
-                path = Path(f"/proc/self/fd/{fd}")
-            argv.extend((path.absolute(), ",".join(str(v[0]) for v in offsets.values())))
-        if bounded:
-            argv.extend([*map(str, limits.values()), str(int(args.wire_log))])
-        proc = subprocess.run(argv, cwd=out, capture_output=True, pass_fds=descriptors)
-    if proc.returncode not in (0, 4):
-        message = proc.stderr.decode(errors="replace").strip() or "prefix engine failed"
-        raise Failure(proc.returncode, message)
-    counters = read_json(proc.stdout)
+        resources(manifest, args, tile, len(tokens))
+    counters = run_prefix(out, manifest, layers, argv)
     reports = counters.pop("parts")
     for index, (layer, report) in enumerate(zip(layers, reports, strict=True)):
         folder = out / ("head" if index == 24 else f"layer-{index}")
@@ -236,13 +264,7 @@ def by_position(args, out, layers, tokens, tile):
     result.update(traffic_scope="weights_including_embedding_recurrent_history_kv",
                   peak_scope="single_kernel_operands", measured_hardware=False)
     if bounded:
-        result.update(traffic_scope="all_device_prefetch_flush_including_retries",
-                      peak_scope="kernel_operands_and_separate_reserved_pools", v01_loadable=False)
-        with checked_open(out / "layout.json", limit=1 << 20) as layout:
-            result["layout_sha256"] = digest(layout)
-        if args.wire_log:
-            with checked_open(out / "operations.jsonl", size=(out / "operations.jsonl").stat().st_size) as log:
-                result["device"]["operations_sha256"] = digest(log)
+        bounded_evidence(out, result, args.wire_log)
     result["first_mismatch"] = min(
         (dict(r["first_mismatch"], layer_index=r["layer_index"])
          for r in reports if r["first_mismatch"]),

@@ -17,7 +17,7 @@ struct Accounting {
 
 class Execution {
 public:
-    Execution(Device& device, const Model& model, const Local& local);
+    Execution(Device& device, const Model& model, const Local& local, bool diagnostics = true);
     Capture step(Index token, Index interrupt_layer = layers, Fault fault = {});
     Index past() const { return past_; }
     Ticket attempts() const { return attempts_; }
@@ -26,6 +26,7 @@ public:
     std::uint64_t embedding_bytes() const { return embedding_bytes_; }
 
 private:
+    void capture(SharedRegion src, Output values) const;
     void rollback();
     void check_ready() const;
     void embed(Index token);
@@ -44,6 +45,7 @@ private:
     const Model& m_;
     const Workspace& w_;
     const Local& s_;
+    const bool diagnostics_;
     Index past_ = 0;
     Ticket attempts_ = 0;
     std::uint64_t embedding_bytes_ = 0;

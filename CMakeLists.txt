@@ -85,6 +85,12 @@ configure_file(apps/simulator/siant_qwen_layer.py "${CMAKE_RUNTIME_OUTPUT_DIRECT
     FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
                      WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
 add_custom_target(siant-qwen-layer DEPENDS siant-qwen-layer-engine siant-qwen-prefix-engine)
+configure_file(apps/simulator/siant_qwen_layer.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_qwen_layer.py"
+    @ONLY NEWLINE_STYLE UNIX)
+configure_file(apps/simulator/siant_qwen_generate.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-generate"
+    FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                     WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
+add_custom_target(siant-qwen-generate DEPENDS siant-qwen-prefix-engine)
 configure_file(apps/simulator/siant_profile.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_profile.py"
     COPYONLY)
 configure_file(tools/models/siant_image.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_image.py"
