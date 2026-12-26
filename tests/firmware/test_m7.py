@@ -13,6 +13,9 @@ import test_compute
 
 HERE = Path(__file__).resolve().parent
 RUNTIME = HERE.parents[1] / "firmware/runtime"
+ROOT = HERE.parents[1]
+TOOLCHAIN = ROOT / "firmware/h723/arm-none-eabi.cmake"
+LIBRARY = "sdk/lib/libsiant-compute.a"
 ARCH = ["-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-d16", "-mfloat-abi=hard"]
 FLAGS = [*ARCH, "-Os", "-std=c11", "-ffreestanding", "-Wall", "-Wextra", "-Werror",
          "-fstack-usage", "-fdata-sections", "-ffunction-sections", "-ffp-contract=off", "-fno-fast-math",
@@ -131,17 +134,33 @@ def run(folder, *args, timeout=30):
 
 
 def library(folder):
-    objects = []
-    for name in ("command", "stream", "compute", "layout", "kernels", "port_hal"):
-        obj = name + ".o"
-        run(folder, "arm-none-eabi-gcc", *FLAGS, "-c", RUNTIME / (name + ".c"), "-o", obj)
-        objects.append(obj)
-    run(folder, "arm-none-eabi-ar", "rcsD", "libsiant-compute.a", *objects)
+    run(folder, "cmake", "-G", "Ninja", "-S", RUNTIME, "-B", "runtime-build",
+        f"-DCMAKE_TOOLCHAIN_FILE={TOOLCHAIN}")
+    run(folder, "cmake", "--build", "runtime-build", "-j2")
+    run(folder, "cmake", "--install", "runtime-build", "--prefix", folder / "installed")
+    (folder / "installed").rename(folder / "sdk")  # Catch hard-coded paths.
+    manifest = json.loads((folder / "sdk/share/siant/compute.json").read_text())
+    digest = sha256((folder / LIBRARY).read_bytes()).hexdigest()
+    if manifest["archive_sha256"] != digest or manifest["hardware_verified"] or manifest["deployable"] or (
+            manifest["startup"] or manifest["physical_transport"] is not None):
+        raise RuntimeError("Incorrect offline capability declaration")
+    sources = {"command.c", "stream.c", "compute.c", "layout.c", "kernels.c", "port_hal.c", "command.h",
+               "stream.h", "compute.h", "port_hal.h", "compute_internal.h", "CMakeLists.txt", "describe.cmake"}
+    if set(manifest["source_sha256"]) != sources:
+        raise RuntimeError("Missing SDK source digest")
+    for name, expected in manifest["source_sha256"].items():
+        if Path(name).name != name or sha256((RUNTIME / name).read_bytes()).hexdigest() != expected:
+            raise RuntimeError("Unexpected SDK input " + name)
+    names = ("NOP HALT RESET REPORT WAIT SIGNAL LOAD STORE COPY FILL LOAD_ASYNC STORE_ASYNC "
+             "DOT GEMV GEMM ADD MUL SCALE RMSNORM SOFTMAX SILU ROPE QUANTIZE DEQUANTIZE "
+             "ATT_STEP ATT_END UNPACK4").split()
+    if manifest["ops"] != names or manifest["line_bytes"] != 32 or manifest["dma_channels"] != 1:
+        raise RuntimeError("Unexpected ISA capability set")
     # Retain the command stream and compute entry points and all math dependencies. This link-only
     # check has no boot vector, startup code or physical IO.
     run(folder, "arm-none-eabi-gcc", *ARCH, "-nostdlib", "-Wl,-e,fw_compute_request,-u,fw_compute_init",
         "-Wl,-u,fw_hal_init,-u,fw_hal_take,-u,fw_stream_push",
-        "-Wl,--gc-sections,--build-id=none,-Map=check.map", "libsiant-compute.a", "-lm", "-lc", "-lgcc",
+        "-Wl,--gc-sections,--build-id=none,-Map=check.map", LIBRARY, "-lm", "-lc", "-lgcc",
         "-o", "check.elf")
     symbols = run(folder, "arm-none-eabi-nm", "check.elf")
     for symbol in ("fw_compute_init", "fw_compute_request", "fw_kernel", "fw_layout", "fw_crc32",
@@ -153,7 +172,7 @@ def library(folder):
     if re.search(r"\b(?:malloc|calloc|realloc|free|_sbrk|_write|Reset_Handler|main)$", symbols, re.M):
         raise RuntimeError("Unexpected heap, startup or operating system symbols")
     frames = []
-    for path in folder.glob("*.su"):
+    for path in (folder / "runtime-build/CMakeFiles/compute.dir").glob("*.su"):
         for line in path.read_text().splitlines():
             name, size, mode = line.split("\t")
             if mode != "static":
@@ -165,7 +184,7 @@ def library(folder):
     size = run(folder, "arm-none-eabi-size", "check.elf").splitlines()[-1].split()
     return dict(arch="cortex-m7", hard_float="fpv5-d16", text_bytes=int(size[0]), data_bytes=int(size[1]),
                 bss_bytes=int(size[2]), largest_frame=largest, function=function,
-                archive_sha256=sha256((folder / "libsiant-compute.a").read_bytes()).hexdigest(),
+                archive_sha256=digest,
                 hardware_verified=False, deployable=False)
 
 
@@ -178,7 +197,7 @@ def replay(folder, driver, root, tapes):
     run(folder, "arm-none-eabi-gcc", *FLAGS, "-c", HERE / "m7/runner.c", "-o", "runner.o")
     run(folder, "arm-none-eabi-gcc", *ARCH, "-c", HERE / "m7/fixture.S", "-o", "fixture.o")
     run(folder, "arm-none-eabi-gcc", *ARCH, "-nostdlib", "-Wl,--gc-sections,--build-id=none,-Map=lab.map",
-        "-T", HERE / "m7/mps2.ld", "runner.o", "fixture.o", "libsiant-compute.a", "-lm", "-lc", "-lgcc",
+        "-T", HERE / "m7/mps2.ld", "runner.o", "fixture.o", LIBRARY, "-lm", "-lc", "-lgcc",
         "-o", "lab.elf")
     # No network, device passthrough, writable host paths or caller-supplied
     # firmware. BKPT semihosting in this locally compiled runner prints and exits.

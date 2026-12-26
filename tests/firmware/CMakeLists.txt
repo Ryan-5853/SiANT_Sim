@@ -62,6 +62,8 @@ add_test(NAME firmware.compute COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_
 set_tests_properties(firmware.compute PROPERTIES LABELS "firmware;offline;fw-runtime;fw-compute" TIMEOUT 90)
 set(SIANT_FW_QEMU_ROOT "" CACHE PATH "Extracted Jammy QEMU 6.2.0 mps2-an500 package tree")
 if(SIANT_FW_BUILD_TESTS)
+  add_test(NAME firmware.compute_budget COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_budget.py" -v)
+  set_tests_properties(firmware.compute_budget PROPERTIES LABELS "firmware;offline;fw-build;fw-compute" TIMEOUT 90)
   add_test(NAME firmware.compute_arm COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_m7.py")
   set_tests_properties(firmware.compute_arm PROPERTIES LABELS "firmware;offline;fw-build;fw-compute" TIMEOUT 90)
 endif()

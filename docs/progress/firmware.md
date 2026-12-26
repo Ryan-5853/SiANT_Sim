@@ -338,10 +338,37 @@ ctest --test-dir build/fw-m7 -L fw-qemu -V
 
 ### 分段端口和命令流
 
-`firmware/runtime/port_hal.h` 定义了独立的 C 平台接口。调用方先检查 `fw_hal_init` 返回 `FW_HAL_BOUND`。节点号、32 B 对齐的 AXI 和 DTCM 池、位图容量和互斥范围、窗口数及长度、单段上限、两个独立超时、缓存策略、时钟与驱动回调均需明确提供。校验失败时不清空位图。有效配置也只能绑定到新实例或已经停稳的实例。端点和缓冲区不能在运行中移动。接收端按字节时间调用 `fw_stream_push`，每次接收后及静默期间调用 `fw_hal_take` 到返回零。输入缓冲与计算入口采用单执行上下文。
+`e7a7a91` 的 `firmware/runtime/port_hal.h` 定义了独立的 C 平台接口。调用方先检查 `fw_hal_init` 返回 `FW_HAL_BOUND`。节点号、32 B 对齐的 AXI 和 DTCM 池、位图容量和互斥范围、窗口数及长度、单段上限、两个独立超时、缓存策略、时钟与驱动回调均需明确提供。校验失败时不清空位图。有效配置也只能绑定到新实例或已经停稳的实例。端点和缓冲区不能在运行中移动。接收端按字节时间调用 `fw_stream_push`，每次接收后及静默期间调用 `fw_hal_take` 到返回零。输入缓冲与计算入口采用单执行上下文。
 
 窗口预检只读，实际占用时再核验票据。启动第一段后允许执行无关计算，需要等待或通道复用时排空，并顺序完成后续段。对外仍以完整窗口为单位。分段传输只使用有效字节，缓存维护向上取整到 32 B。写回缓存的 LOAD 先清理并失效，DMA 和外设都停稳后再失效。STORE 先清理源区。非缓存区也执行交接屏障。平台须保证屏障和缓存操作真正完成，`drain` 即使在超时或取消时也必须保证停稳后才返回。不能证明停稳时须保持平台隔离。超时从取得窗口前计起，按无符号毫秒差处理单次回绕，各段共用总预算。短传输、提交失败和超时均隔离已取得的票据，LOAD 失效。成功时只在最后一段及缓存交接都完成后提交。交换控制器仍需独立 FLUSH 才可发布 DDR 结果。
 
 宿主 `firmware.compute_hal` 和 QEMU 复用同一套绑定拒绝、非缓存与写回缓存、4097 B 尾段保护、64 KiB 分 16 段、换向、超时与计数回绕、短传输和撤销测试。模拟传输段上限 4096 B、帧超时 10 ms 和 DMA 总预算 20 ms 仅用于测试。M7 回放走 MCU 逐字节入口，宿主使用完整帧入口，控制队列使用测试 Fabric。上述六条 Tiny 重放的 15495 步在新入口再次通过，夹具摘要不变。Arm GCC 10.3.1 六文件链接检查记录代码 12576 B、已初始化数据 1080 B、最大单函数静态栈帧 976 B。无 H723 启动向量，无 OctoSPI/MDMA 引脚、物理指令或设备时序。真实交换驱动与对端未提供，`data` 和 `inference` 目标仍由 NO_FABRIC 拒绝。
 
 共用串口解析器后，`node0` 的 command 构建标识变为 `1281dc7597c17783218cf1d916f4554f365b804bd9c20e3bba94cf58f549025c`。BIN 为 4736 B，SHA-256 为 `ca004a2f8cdd8d499c4241f5bb1868b4de58fe87d08d836b1bf20801773452ec`，`rehearse` 通过。命令入口仍只接受六种操作。这里的成功均为离线结果。
+
+### 独立计算静态库及 H723 内存预算
+
+在仓库根运行下列命令，生成目录和安装前缀使用新路径。所有依赖均来自本地 Arm GCC、CMake 和 Ninja。安装只写指定前缀。
+
+```sh
+set -eu
+cmake -G Ninja -S firmware/runtime -B build/fw-lib \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/firmware/h723/arm-none-eabi.cmake"
+cmake --build build/fw-lib -j4
+cmake --install build/fw-lib --prefix "$PWD/build/fw-lib/export"
+sha256sum build/fw-lib/export/lib/libsiant-compute.a
+python3 tests/firmware/test_budget.py -v
+```
+
+安装包含 `lib/libsiant-compute.a`、四个公开 C 头、可迁移的 CMake 包和 `share/siant/compute.json`。消费者可在同一 Arm 工具链中使用 `find_package(SiANTCompute CONFIG REQUIRED)`，链接 `SiANT::compute` 并包含 `port_hal.h`。清单给出编译器、目标选项、13 个源码与构建输入摘要、归档摘要和 27 个指令名。独立库不含启动代码、设备驱动、窗口缓存或 DDR。配置中必须由平台提供的内存边界、时间基准、命令通道、缓存与屏障、票据、交换及完成机制均列在清单中。ARM 实际链接和 QEMU 六条重放已使用安装后的同一归档。Ubuntu 22.04 的 Arm GCC 10.3.1 在上述选项下得到 SHA-256 `477cba2f727c6d53110d0abaaea6f59718aaba1bd8b4acfd7456d87385328281`。
+
+`firmware.compute_budget` 将安装前缀搬到新目录并移走原构建目录，然后由独立工程通过公开头和 CMake 包链接。对四种合成分区，保留原生 command 工程的各内存区及断言，仅将启动入口改为库符号、向量表改成等大 NOLOAD 占位。通过 ELF 校验池、位图、诊断、串口缓冲及栈，并确认没有复位处理程序。额外缩小 SYSTEM 到 32 B 时要求链接器实际报溢出。
+
+| 共享分区 | AXI 数据池 B | 两池位图 B | AXI 保留区剩余 B |
+| --- | ---: | ---: | ---: |
+| 00 | 262144 | 45056 | 20480 |
+| 01 | 196608 | 36864 | 28672 |
+| 10 | 131072 | 28672 | 36864 |
+| 11 | 65536 | 20480 | 45056 |
+
+每组另含 98304 B 的 DTCM 池、16384 B 栈和 D2 串口收发缓冲共 2112 B。计入运行时、应答、诊断与初始化数据后，DTCM 的 SYSTEM 剩余 11464 B。这些链接预算还需扣除实际启动、时钟、外设和交换协议驱动的占用，不能据此推断实板栈高水位或实际选项字节。
