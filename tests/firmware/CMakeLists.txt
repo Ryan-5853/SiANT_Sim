@@ -127,3 +127,13 @@ target_compile_options(siant-fw-bench PRIVATE -Wall -Wextra -Werror -ffp-contrac
 add_test(NAME firmware.bench COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bench/report.py"
          "$<TARGET_FILE:siant-fw-bench>" --summary)
 set_tests_properties(firmware.bench PROPERTIES LABELS "firmware;offline;fw-compute;fw-bench" TIMEOUT 90)
+if(SIANT_FW_ST_ROOT)
+  add_test(NAME firmware.ospi_compile COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
+           "${SIANT_FW_ST_ROOT}")
+  set_tests_properties(firmware.ospi_compile PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-ospi" TIMEOUT 120)
+  if(SIANT_FW_UNICORN_WHEEL)
+    add_test(NAME firmware.ospi_model COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
+             "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}")
+    set_tests_properties(firmware.ospi_model PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-boot" TIMEOUT 180)
+  endif()
+endif()

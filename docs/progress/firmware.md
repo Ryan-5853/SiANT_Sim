@@ -496,3 +496,27 @@ python3 tests/firmware/bench/report.py build/fw-bench/siant-fw-bench >build/fw-b
 每个样例先准备独占工作区，参考整帧派发取得期望字节，后续在计时段外比较结果。宿主每点预热 10 次，保留 100 组起止计数、回绕差值和独立计时刻度，另列最小、最大、中位数、最近秩 P95，未扣空调用开销。共 407 点、40700 条人工样本。所有点使用完全相同的计数序列，均有一次回绕。`source=synthetic_counter`、`fit_eligible=false`、`hardware_verified=false`，禁止当作性能、拟合或部署证据。宿主通过 ASan、UBSan。MPS2 另运行 407 点功能回归，包括故意损坏参考字节后必须失败。其 AXI/DTCM 只是逻辑布局。
 
 以后可在受控测试固件中把两个独立 `fw_bench_pool` 放入对应存储区，调用 `fw_bench_prepare` 与 `fw_bench_run`。`fw_measure` 使用 32 位差值和独立单调微秒时基，最大时长加一个量化刻度乘时钟上界必须短于一圈。无时基、计数停滞、倒退、预算超时或读数超过限值均拒绝。超时检查只能在调用返回后发现问题，仍需平台看门狗。可选 `dwt_cmsis.c` 对照 [CMSIS Core CM7](https://raw.githubusercontent.com/ARM-software/CMSIS_5/5.9.0/CMSIS/Core/Include/core_cm7.h) 和已锁定的 CubeH7 头文件，检查 TRCENA、NOCYCCNT 和 CYCCNTENA 后仅读取 CYCCNT。此适配器仅通过 Arm 交叉编译和反汇编检查，未运行。真实采样前须由平台确认访问权限、计数器已启用、独立时基和中断策略。还要记录板号、硅版本、实测主频、链接区域、构建选项、缓存及预热策略、栈峰值和数值误差。
+
+### ST HAL 的 OCTOSPI 与 MDMA 适配
+
+`firmware/port/ospi.c` 提供单所有者、前台轮询的间接 SDR 端口。它链接原计算 SDK，不修改 `build`、`build-selftest` 或 SDK 的输入。测试锁定 [STM32CubeH7 v1.13.1](https://github.com/STMicroelectronics/STM32CubeH7/tree/v1.13.1) 的头文件和 [HAL OCTOSPI](https://github.com/STMicroelectronics/stm32h7xx-hal-driver/blob/master/Src/stm32h7xx_hal_ospi.c)、[HAL MDMA](https://github.com/STMicroelectronics/stm32h7xx-hal-driver/blob/master/Src/stm32h7xx_hal_mdma.c) 的两个 C 文件，校验值见 `tests/firmware/port/test_ospi.py`。限制参照 [RM0468](https://www.st.com/resource/en/reference_manual/dm00603761.pdf)。不分发厂商源码或产物。
+
+```sh
+set -eu
+st=/home/ryan/SiANT_Sim/out/st
+wheel="$PWD/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+cmake -G Ninja -S tests/firmware -B build/fw-ospi -DSIANT_FW_ST_ROOT="$st" -DSIANT_FW_UNICORN_WHEEL="$wheel"
+ctest --test-dir build/fw-ospi -L fw-ospi -V
+```
+
+只指定包根目录时交叉编译。指定已锁定 wheel 后另在 Linux 隔离进程中用 Unicorn 跑 Cortex-M7 指令。夹具 ELF 没有启动向量或 Reset_Handler。测试分别调用 ST 的 Init、Command、Receive_DMA、Transmit_DMA、IRQHandler 和 Abort_IT。合成外设根据固件实际写入的命令、地址、传输长度、MDMA 源和目的、方向和触发号搬运数据并更新状态位。模型不模拟总线时序、缓存内容、芯片勘误、外部协议、供电、布线或物理信号质量。
+
+Linux 交叉编译的 SDK 摘要仍为 `477cba2f727c6d53110d0abaaea6f59718aaba1bd8b4acfd7456d87385328281`。最初单节点测试覆盖 38 种绑定、85 帧应答、77 段提交。四轮双向有效数据 262212 B，含 1 B、65536 B、4093 B 分段、两种完成次序、BUSY 尾部、OCTOSPI1/2、MDMA 通道 0/15 和缓存行维护地址。手册矩阵经两个 LOAD、GEMV 和 STORE 得到 [9,10]。15 项故障包含第二段短传输、时钟回绕与停滞、缺少一侧完成、错误和完成同时到达、取消、票据过期及提交失败。无法确认两端都停止时，另一次故障触发不返回的隔离入口。测试捕获该入口并检查缓冲区和票据未归还。隔离后的恢复未模拟。
+
+接入前须由平台提供以下条件，缺一不可。
+
+- 已完成板级引脚、电源、时钟、OCTOSPIM、延时和片选配置。明确实例、独占 MDMA 通道、内核时钟、对端频率上限、实际 AXI/ITCM 划分、MPU、缓存、超时和看门狗。两个 NVIC 向量必须关闭，前台独占 HAL 和外设。HAL 回调不得重入或等待。
+- 双方约定只读和只写命令、指令宽度、地址宽度、各阶段线数、空周期、片选、可分段的线性窗口、长度和地址边界。当前仅支持单设备、每条命令独立、无 DQS 或交替字节的间接 SDR。FIFO 阈值、MDMA 缓冲与源目的数据宽度均为一字节。每段最多 65536 B。测试用的两个操作码、窗口地址和 30 MHz 上限只在 `tests/firmware/port/lab.c` 中成立。
+- 外部控制器提供无阻塞票据查询、独占、提交和失败隔离，按节点、代、序号、窗口代号、长度、方向检查。对端必须保证未提交的部分写入不可见。平台另提供独立毫秒时基和不会返回的隔离动作。端口在 MDMA 完成后继续等外设完成、空闲、无残留和无错误。失败后协议 RESET 不会解锁可疑通道，需平台确认安全并重新初始化。
+
+上述测试未定义硬件协议或分配真实板载资源，`hardware_verified=false`、`deployable=false`。
