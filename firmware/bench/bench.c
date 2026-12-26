@@ -119,20 +119,22 @@ static void le32(uint8_t *p, uint32_t value)
 static void make_frame(struct fw_bench *b, struct fw_instruction i)
 {
     uint8_t *r = b->request;
-    memset(r, 0, sizeof b->request);
-    r[0] = 'S'; r[1] = 'A'; r[3] = 1; r[4] = 1; r[6] = 1;
+    unsigned count = i.op == NOP && b->nops ? b->nops : 1;
+    b->request_bytes = 20 + 32 * count;
+    memset(r, 0, b->request_bytes);
+    r[0] = 'S'; r[1] = 'A'; r[3] = 1; r[4] = 1; r[6] = (uint8_t)count;
     le32(r + 8, i.op == RESET ? b->node.ep.epoch + 1 : b->node.ep.epoch);
     le32(r + 12, i.op == RESET ? 0 : b->node.ep.next_seq);
     r[16] = i.op; r[17] = i.fmt; r[18] = i.flags;
     for (unsigned j = 0; j < 7; ++j)
         le32(r + 20 + 4 * j, i.a[j]);
-    le32(r + 48, fw_crc32(r, 48));
+    le32(r + b->request_bytes - 4, fw_crc32(r, b->request_bytes - 4));
 }
 
 static int dispatch(void *context)
 {
     struct fw_bench *b = context;
-    b->received = fw_compute_request(&b->node, b->request, sizeof b->request, b->reply);
+    b->received = fw_compute_request(&b->node, b->request, b->request_bytes, b->reply);
     return 1;
 }
 
@@ -140,7 +142,7 @@ static int accepted(const struct fw_bench *b)
 {
     const uint8_t *r = b->reply;
     return b->received == FW_REPLY_BYTES && r[4] == 0x81 && word(r + 16) == 0xffff0000u &&
-           word(r + 20) == 1 && word(r + 48) == fw_crc32(r, 48) &&
+           word(r + 20) == b->request[6] && word(r + 48) == fw_crc32(r, 48) &&
            !memcmp(r + 8, b->request + 8, 8);
 }
 
@@ -349,11 +351,20 @@ int fw_bench_prepare(struct fw_bench *b, struct fw_bench_pool *axi,
     return 1;
 }
 
+int fw_bench_prepare_nops(struct fw_bench *b, struct fw_bench_pool *axi,
+                          struct fw_bench_pool *dtcm, unsigned count)
+{
+    if (!count || count > FW_MAX_RECORDS || !fw_bench_prepare(b, axi, dtcm, 1))
+        return 0;
+    b->nops = count;
+    return 1;
+}
+
 enum fw_sample_status fw_bench_run(struct fw_bench *b, const struct fw_counter *counter,
                                    struct fw_sample *sample)
 {
     static int (*const actions[])(void *) = {no_work, dispatch, kernel, prototype, transfer};
-    if (!b || b->prepared != PREPARED || !sample || (unsigned)b->spec.scope >= COUNT(actions))
+    if (!b || b->prepared != PREPARED || b->nops > FW_MAX_RECORDS || !sample || (unsigned)b->spec.scope >= COUNT(actions))
         return FW_SAMPLE_ARGUMENT;
     enum fw_bench_scope scope = b->spec.scope;
     if (scope == FW_TRAFFIC) {

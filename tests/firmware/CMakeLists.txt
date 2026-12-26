@@ -125,7 +125,7 @@ target_include_directories(siant-fw-bench PRIVATE "${bench_dir}")
 target_compile_features(siant-fw-bench PRIVATE c_std_11)
 target_compile_options(siant-fw-bench PRIVATE -Wall -Wextra -Werror -ffp-contract=off -fno-fast-math)
 add_test(NAME firmware.bench COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bench/report.py"
-         "$<TARGET_FILE:siant-fw-bench>" --summary)
+         "$<TARGET_FILE:siant-fw-bench>" --summary --include-nops)
 set_tests_properties(firmware.bench PROPERTIES LABELS "firmware;offline;fw-compute;fw-bench" TIMEOUT 90)
 set(port_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../firmware/port")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/console")

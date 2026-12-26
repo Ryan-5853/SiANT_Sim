@@ -2,7 +2,7 @@
 
 ## 当前可复现范围
 
-Linux 已验证 H723 合成 command 板、独立交叉构建、离线演练、原生预览和 CubeMX 生成资源。独立计算端点在宿主 C 与 QEMU Cortex-M7 上验证。下文给出[预览导出与独立复建](#预览导出与独立复建)。历史提交的体积与摘要保留在对应验收记录中。当前版本数据见[最新验收](#最新验收)。未接板、未执行下载、未验证真实运行，不提供真实部署入口。
+Linux 已验证 H723 合成 command 板、独立交叉构建、离线演练、原生预览和 CubeMX 生成资源。独立计算端点在宿主 C、QEMU 与 Unicorn 的 Cortex-M7 模型中验证。下文给出[预览导出与独立复建](#预览导出与独立复建)、[内存占用](#原生镜像的内存占用和余量)、[逐指令检查](#逐指令执行记录与失败位置)和[接收环边界](#原生-uart-接收环与数据搬运并发)。历史提交的体积与摘要保留在对应验收记录中。未接板、未执行下载、未验证真实运行，不提供真实部署入口。
 
 ## FW1 合成命令板
 
@@ -658,3 +658,16 @@ Arm GCC 10.3.1 默认 node0 测量如下。两个构建的 BIN 摘要与上文�
 | 运行中接收环积压 2048 B | 16 | 65536 | 当前请求回复一次，下一轮接收报 11 |
 
 主机失联时不能从缺少回复推断搬运未发生。需要隔离并确认链路停稳后再统一换代。CPU 模型没有独立验证真实 NVIC 延迟、屏蔽区长度、收发器和外部窗口端点的行为。
+
+### 独立 NOP 批长样例
+
+`siant-fw-bench` 默认维持原 407 个样例的范围和顺序。显式传 `--nops` 时只输出附加的 5 个派发样例，分别在一帧内执行 1、2、4、8、16 条 NOP，对应原始请求长度 52、84、148、276、532 B。每点预热 10 次，再保存 100 组人工读数。宿主 C 和 QEMU 另对全部 1 到 16 的批长各运行两次，并拒绝 0 和 17。第一项和原 407 点中的单条 NOP 属于同一设计点，不能分别作为训练与留出样本。
+
+```sh
+set -eu
+cmake -G Ninja -S tests/firmware -B build/fw-bench -DCMAKE_BUILD_TYPE=Release
+cmake --build build/fw-bench --target siant-fw-bench -j4
+python3 tests/firmware/bench/report.py build/fw-bench/siant-fw-bench --include-nops --summary
+```
+
+生成完整报告时去掉 `--summary`。新序列在 `nop_sweep` 下单列。测量范围与原 dispatch 相同，含不同帧长的 CRC 和批次固定开销，排除 UART。所有人工读数保留 `source=synthetic_counter` 和 `fit_eligible=false`。

@@ -71,6 +71,25 @@ def inspect(cases):
             "paired reference differs")
     require({k[0] for k in scalar} == set(range(32, 47)), "missing opcode")
 
+def nops(driver):
+    raw = subprocess.check_output([driver, "--nops"], timeout=60)
+    header, *cases = map(json.loads, raw.splitlines())
+    require(header["source"] == "synthetic_counter" and header["hardware_verified"] is False
+            and header["fit_eligible"] is False and header["cases"] == len(cases) == 5,
+            "unexpected dispatch series")
+    for index, case in enumerate(cases):
+        n = 1 << index
+        require(case["index"] == index and case["scope"] == "dispatch" and case["access"] == "regular"
+                and case["records"] == n and case["request_bytes"] == 20 + 32 * n and case["warmups"] == 10,
+                "wrong NOP batch")
+        require(case["args"] == [0] * 7 and not any(case[k] for k in
+                ("op", "fmt", "flags", "signature", "arithmetic_base_cycles", "axi_bytes", "dtcm_bytes")),
+                "unexpected NOP feature")
+        case.update(stats(case["samples"]), source="synthetic_counter", fit_eligible=False, hardware_verified=False)
+    return dict(raw_sha256=hashlib.sha256(raw).hexdigest(), records=[c["records"] for c in cases],
+                source="synthetic_counter", fit_eligible=False, hardware_verified=False, cases=cases)
+
+
 def collect(driver):
     raw = subprocess.check_output([driver], timeout=60)
     header, *cases = map(json.loads, raw.splitlines())
@@ -93,9 +112,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("driver", type=Path, help="Trusted build of siant-fw-bench")
     parser.add_argument("--summary", action="store_true", help="Omit individual cases")
+    parser.add_argument("--include-nops", action="store_true", help="Add the independent 1/2/4/8/16 NOP series")
     args = parser.parse_args()
     try:
         report = collect(args.driver.resolve())
+        if args.include_nops:
+            report["nop_sweep"] = nops(args.driver.resolve())
+            if args.summary:
+                del report["nop_sweep"]["cases"]
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
         sys.exit(str(err))
     if args.summary:

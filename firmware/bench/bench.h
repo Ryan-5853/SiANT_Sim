@@ -26,9 +26,10 @@ struct fw_bench {
     struct fw_layout layout;
     struct fw_compute node;
     uint32_t signature, read_sum;
-    uint8_t request[52], reply[52];
+    uint8_t request[FW_REQUEST_BYTES], reply[FW_REPLY_BYTES];
     uint8_t expected[FW_BENCH_MAX_RESULT];
-    size_t received;
+    size_t received, request_bytes;
+    unsigned nops;
     unsigned prepared;
 };
 
@@ -37,6 +38,10 @@ unsigned fw_bench_count(void);
  * targeting silicon. Do not bind live tensors or modify a prepared context. */
 int fw_bench_prepare(struct fw_bench *bench, struct fw_bench_pool *axi,
                      struct fw_bench_pool *dtcm, unsigned index);
+/* Separate dispatch series. Each accepted request contains 1..16 NOPs.
+ * Retains the original 407-point single-record and memory suite. */
+int fw_bench_prepare_nops(struct fw_bench *bench, struct fw_bench_pool *axi,
+                          struct fw_bench_pool *dtcm, unsigned count);
 /* Rechecks exact result bytes outside the measurement bracket. */
 enum fw_sample_status fw_bench_run(struct fw_bench *bench, const struct fw_counter *counter,
                                    struct fw_sample *sample);
