@@ -96,12 +96,11 @@ W8Result execute_plan(const W8Plan& plan, const Hardware& hw, Policy policy, boo
     result.schedule = run_cluster(devices, plan.batches, hw, policy);
     const auto wall = std::chrono::steady_clock::now() - started;
     result.wall_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(wall).count();
+    finish_cluster(result.schedule, devices, fabric.windows());
     if (result.schedule.status != Status::ok) return result;
-    if (!fabric.windows().idle() || !fabric.ddr().check(plan.y, false) ||
-        std::any_of(devices.begin(), devices.end(), [](const auto* ep) {
-            return ep->busy() || !ep->events_empty() || ep->state() != State::ready;
-        })) {
+    if (!fabric.ddr().check(plan.y, false)) {
         result.schedule.status = Status::plan;
+        result.schedule.issues.push_back({"missing_output"});
         return result;
     }
     if (numeric) verify(plan, fabric.ddr(), devices, result);

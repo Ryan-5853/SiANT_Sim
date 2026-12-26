@@ -98,6 +98,14 @@ const Window& Windows::lookup(std::uint32_t index) const {
 
 WindowState Windows::state(std::uint32_t index) const { return lookup(index).state; }
 
+std::vector<HeldWindow> Windows::held() const {
+    std::vector<HeldWindow> result;
+    for (const auto& [index, w] : table_)
+        if (w.state != WindowState::free)
+            result.push_back({index, w.generation, w.active_route});
+    return result;
+}
+
 bool Windows::idle() const {
     return std::all_of(table_.begin(), table_.end(), [](const auto& entry) {
         return entry.second.state == WindowState::free;
@@ -237,14 +245,14 @@ Check Fabric::begin(Route route, const Instruction& inst) {
     }
     w.generation = inst.a[1];
     w.owner = static_cast<std::uint8_t>(route.endpoint - 0x80);
+    w.active_route = route;
+    w.active_command = inst;
     if (inst.op == Op::reserve) {
         w.length = inst.a[2];
         w.state = WindowState::output_reserved;
     } else {
         w.length = inst.a[4];
         w.ddr = shared(inst);
-        w.active_route = route;
-        w.active_command = inst;
         w.state = inst.op == Op::prefetch ? WindowState::filling : WindowState::draining;
         if (inst.op == Op::flush) ddr_.invalidate(w.ddr);
     }

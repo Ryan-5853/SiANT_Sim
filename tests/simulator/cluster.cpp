@@ -1,5 +1,8 @@
 #include "check.hpp"
 #include "siant/cluster.hpp"
+#include "../../apps/simulator/diagnostics.hpp"
+
+#include <sstream>
 
 namespace test {
 using namespace siant;
@@ -84,8 +87,100 @@ static void host_dispatch() {
     EQ(m2.next_seq(), seq2);
 }
 
+static void blocked_plans() {
+    Fabric f;
+    Endpoint m0(f.windows(), 0), m1(f.windows(), 1), q0(f, 0);
+    std::array<Endpoint*, 3> endpoints{&q0, &m0, &m1};
+    for (auto* device : endpoints)
+        EQ((Runtime(*device, {}, {}).reset(1).status), Status::ok);
+
+    // Batch 3 follows batch 1 on endpoint 1. The declared reverse edge
+    // closes the cycle. Batch 4 also waits for 1, but 2 is not blocked.
+    std::vector<LogicalBatch> plan{
+        {1, {{Op::nop}}, {3}}, {0, {{Op::nop}}, {}},
+        {1, {{Op::nop}}, {}}, {0, {{Op::nop}}, {1}}
+    };
+    auto cycle = run_cluster(endpoints, plan, {}, {});
+    EQ(cycle.status, Status::plan);
+    EQ(cycle.failed_batch, 1u);
+    EQ(cycle.issues.size(), 3u);
+    const auto& edges = cycle.issues;
+    EQ(edges[0].reason, "endpoint_order");
+    EQ(edges[0].batch, 3u);
+    EQ(edges[0].waits_for, 1u);
+    EQ(edges[1].reason, "predecessor");
+    EQ(edges[1].batch, 4u);
+    EQ(edges[1].waits_for, 1u);
+    EQ(edges[1].endpoint.value(), 0u);
+    EQ(edges[1].waits_for_endpoint.value(), 1u);
+    EQ(edges[2].batch, 1u);
+    EQ(edges[2].waits_for, 3u);
+    for (const auto& edge : edges) {
+        CHECK(!edge.last_holder);
+        CHECK(!edge.holder);
+    }
+    CHECK(cycle.transactions.empty());
+    EQ(cycle.elapsed, 0u);
+    std::ostringstream json;
+    simulation::write_plan_issues(json, edges, 200);
+    CHECK(json.str().find(R"("batch":203,"endpoint":1,"waits_for":201)") != std::string::npos);
+    CHECK(json.str().find(R"("last_holder":null,"holder":null)") != std::string::npos);
+    plan[0].predecessors = {5};
+    auto invalid = run_cluster(endpoints, plan, {}, {});
+    EQ(invalid.issues.size(), 1u);
+    EQ(invalid.issues[0].reason, "invalid_predecessor");
+    EQ(invalid.issues[0].waits_for, 5u);
+    CHECK(!invalid.issues[0].waits_for_endpoint);
+    EQ(m1.next_seq(), 1u);
+
+    // A residual window blocks the workload barrier. The later REPORT
+    // used the same endpoint, but it never owned the window.
+    plan = {{128, {{Op::reserve, {1, 1, 32}}}, {}},
+            {128, {{Op::report}}, {}}};
+    auto held = run_cluster(endpoints, plan, {}, {});
+    EQ(held.status, Status::ok);
+    finish_cluster(held, endpoints, f.windows());
+    EQ(held.status, Status::plan);
+    EQ(held.failed_batch, 1u);
+    EQ(held.issues.size(), 1u);
+    const auto& window = held.issues[0];
+    EQ(window.reason, "unreleased_window");
+    EQ(window.window.value(), 1u);
+    EQ(window.generation.value(), 1u);
+    EQ(window.last_holder, 1u);
+    CHECK(window.holder == held.transactions[0].route);
+    std::ostringstream owner;
+    simulation::write_plan_issues(owner, held.issues, 200);
+    CHECK(owner.str().find(R"("last_holder":201,"holder":{"endpoint":128,"epoch":1,"seq":1})")
+          != std::string::npos);
+    EQ(f.windows().state(1), WindowState::output_reserved);
+    plan = {{0, {{Op::nop}}, {}}};
+    auto unrelated = run_cluster(endpoints, plan, {}, {});
+    finish_cluster(unrelated, endpoints, f.windows());
+    EQ(unrelated.status, Status::plan);
+    EQ(unrelated.issues[0].last_holder, 0u);
+    CHECK(unrelated.issues[0].holder == window.holder);
+    plan = {{128, {{Op::drop, {1, 1}}}, {}}};
+    auto cleanup = run_cluster(endpoints, plan, {}, {});
+    finish_cluster(cleanup, endpoints, f.windows());
+    EQ(cleanup.status, Status::ok);
+    CHECK(cleanup.issues.empty());
+
+    const Route external{1, 1, m1.next_seq()};
+    const auto command = encode_request(external, std::array{Instruction{Op::nop}});
+    EQ(m1.receive(command).action, Action::dispatch);
+    auto busy = run_cluster(endpoints, plan, {}, {});
+    EQ(busy.status, Status::plan);
+    CHECK(busy.transactions.empty());
+    EQ(busy.issues[0].reason, "endpoint_busy");
+    CHECK(busy.issues[0].holder == external);
+    EQ(busy.issues[0].last_holder, 0u);
+    CHECK(!m1.complete().empty());
+}
+
 void arbitration() {
     host_dispatch();
+    blocked_plans();
     Fabric f;
     Endpoint m0(f.windows(), 0), m1(f.windows(), 1), q0(f, 0), q1(f, 1);
     std::array<Endpoint*, 4> endpoints{&q1, &q0, &m1, &m0};
@@ -130,6 +225,10 @@ void arbitration() {
     auto refused = run_cluster(endpoints, collision, {}, {});
     EQ(refused.status, Status::plan);
     EQ(refused.failed_batch, 2u);
+    EQ(refused.issues[0].reason, "output_overlap");
+    EQ(refused.issues[0].waits_for, 1u);
+    EQ(refused.issues[0].waits_for_endpoint.value(), 128u);
+    CHECK(!refused.issues[0].holder);
     CHECK(refused.transactions.empty());
     EQ(q0.next_seq(), 2u); // planning errors never went on the wire
     auto stale = run_cluster(endpoints, plan, {}, {});

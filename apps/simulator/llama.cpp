@@ -1,4 +1,5 @@
 #include "experiment.hpp"
+#include "diagnostics.hpp"
 #include "siant/session.hpp"
 
 #include <cmath>
@@ -245,10 +246,16 @@ int run_llama(const Hardware& hw, Policy policy, bool numeric, Model model, Opti
     if (stream) std::cout << "}\n";
     else std::cout << ",\"segments\":[";
     Size offset = 0;
+    Size issue_offset = 0;
+    std::vector<PlanIssue> issues;
     policy.trace = true; // resource summaries observe every service
     const auto result = infer(layout, hw, policy, numeric, prompt, [&](Step&& step) {
         if (offset && !stream) std::cout << ',';
         segment(step, offset, stream, detailed, hw);
+        if (!step.schedule.issues.empty()) {
+            issue_offset = offset;
+            issues = std::move(step.schedule.issues);
+        }
         offset += static_cast<Size>(step.program.batches.size());
     }, image);
     std::cout << (stream ? "{\"startup\":" : "],\"startup\":");
@@ -265,6 +272,7 @@ int run_llama(const Hardware& hw, Policy policy, bool numeric, Model model, Opti
     values(result.replayed_ids);
     std::cout << ",\"token_times_ns\":";
     values(result.token_times);
+    write_plan_issues(std::cout, issues, issue_offset);
     std::cout << "}\n";
     return result.status == Status::ok ? 0 : 3;
 }

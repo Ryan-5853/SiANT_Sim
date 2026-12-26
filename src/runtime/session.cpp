@@ -99,19 +99,21 @@ Step Session::submit(Size token, std::string_view phase, const ReplyInjection& i
     auto& run = step.schedule;
     run = run_cluster(endpoints_, step.program.batches, hw_, policy_, &history_, inject);
     time_ = plus_ns(time_, run.elapsed);
+    finish_cluster(run, endpoints_, fabric_.windows());
     if (run.status == Status::ok) {
-        if (!fabric_.windows().idle() ||
-            std::any_of(endpoints_.begin(), endpoints_.end(), [](const auto* ep) {
-                return ep->busy() || ep->state() != State::ready || !ep->events_empty() ||
-                       !ep->attention_empty();
-            })) run.status = Status::plan;
         for (const auto& t : layout_.tensors)
-            if (t.role == Role::scratch && !fabric_.ddr().check(t.region, false))
+            if (t.role == Role::scratch && !fabric_.ddr().check(t.region, false)) {
                 run.status = Status::plan;
-        for (Size l = 0; l < layout_.model.layers; ++l)
+                run.issues.push_back({"missing_activation"});
+                break;
+            }
+        for (Size l = 0; run.status == Status::ok && l < layout_.model.layers; ++l)
             for (Size h = 0; h < layout_.model.kv_heads; ++h)
-                if (!valid_cache(true, l, h, past_) || !valid_cache(false, l, h, past_))
+                if (!valid_cache(true, l, h, past_) || !valid_cache(false, l, h, past_)) {
                     run.status = Status::plan;
+                    run.issues.push_back({"missing_kv"});
+                    break;
+                }
     }
     if (run.status == Status::ok) {
         // At this barrier all physical queues are drained. The Host reads

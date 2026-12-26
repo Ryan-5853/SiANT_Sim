@@ -29,6 +29,10 @@ public:
     bool waiting() const;
     bool events_empty() const;
     bool attention_empty() const { return queries_.empty(); }
+    std::vector<std::pair<std::uint32_t, Route>> held_queries() const;
+    std::optional<Route> in_flight() const {
+        return busy() ? std::optional{route_} : std::nullopt;
+    }
     Check begin_transfer();
     Bytes end_transfer(Check execution = {});
 
@@ -66,6 +70,7 @@ private:
     struct Query {
         Region state, query;
         std::uint32_t alpha;
+        Route holder{};
     };
     // Only metadata lives here. State [m,s,z...] occupies real local SRAM.
     std::map<std::uint32_t, Query> queries_;

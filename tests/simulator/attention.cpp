@@ -1,4 +1,5 @@
 #include "kernel_fixture.hpp"
+#include "siant/cluster.hpp"
 #include "siant/llama.hpp"
 
 namespace test {
@@ -59,6 +60,29 @@ void attention() {
     const Instruction last{Op::att_step, {a, q, k+8, v+8, 1, 2, bits(1)}, 1};
     const Instruction end{Op::att_end, {d, a, 2}, 1};
     EQ(cycles(whole, {}), 244u);
+    for (bool numeric : {true, false}) {
+        KernelFixture f(numeric);
+        f.floats(q, {1, 0});
+        f.floats(k, {0, 0, std::log(3.f), 0});
+        f.floats(v, {2, 4, 6, 0});
+        std::array<Endpoint*, 1> nodes{&f.mcu};
+        std::vector<LogicalBatch> plan{{0, {first}, {}}, {0, {last}, {}}, {0, {{Op::nop}}, {}}};
+        auto partial = run_cluster(nodes, plan, {}, {});
+        EQ(partial.status, Status::ok);
+        finish_cluster(partial, nodes, f.fabric.windows());
+        EQ(partial.status, Status::plan);
+        EQ(partial.issues.size(), 1u);
+        const auto& issue = partial.issues[0];
+        EQ(issue.reason, "unfinished_attention");
+        EQ(issue.last_holder, 2u);
+        CHECK(issue.holder == partial.transactions[1].route);
+        EQ(issue.attention_state.value(), a);
+        plan = {{0, {end}, {}}};
+        auto closed = run_cluster(nodes, plan, {}, {});
+        finish_cluster(closed, nodes, f.fabric.windows());
+        EQ(closed.status, Status::ok);
+        CHECK(f.mcu.attention_empty());
+    }
     for (bool numeric : {true, false}) {
         KernelFixture f(numeric);
         f.floats(q, {1, 0});

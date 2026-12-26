@@ -12,11 +12,26 @@ struct LogicalBatch {
     std::optional<std::uint32_t> block;
 };
 
+// Host diagnostics, independent of wire status words. Batch IDs are
+// one-based. Zero denotes a barrier or the absence of a matching batch.
+// Static dependency failures have no holder: no command was sent.
+struct PlanIssue {
+    std::string_view reason;
+    std::uint32_t batch = 0;
+    std::optional<std::uint8_t> endpoint{};
+    std::uint32_t waits_for = 0;
+    std::optional<std::uint8_t> waits_for_endpoint{};
+    std::uint32_t last_holder = 0;
+    std::optional<Route> holder{};
+    std::optional<std::uint32_t> window{}, generation{}, attention_state{};
+};
+
 struct Schedule {
     Status status = Status::ok;
     std::uint32_t failed_batch = 0;
     Time elapsed = 0;
     std::vector<Transaction> transactions;
+    std::vector<PlanIssue> issues{};
 };
 
 // A drained token boundary releases the servers, but their last transfer
@@ -32,4 +47,8 @@ using ReplyInjection = std::function<ReplyFilter(std::uint32_t, const LogicalBat
 Schedule run_cluster(std::span<Endpoint* const> endpoints,
                      std::span<const LogicalBatch> plan, Hardware hardware, Policy policy,
                      LinkHistory* history = nullptr, const ReplyInjection& injection = {});
+
+// Require final quiescence at a workload or token boundary. Low-level
+// callers can deliberately chain subplans that leave windows resident.
+void finish_cluster(Schedule& run, std::span<Endpoint* const> endpoints, const Windows& windows);
 } // namespace siant

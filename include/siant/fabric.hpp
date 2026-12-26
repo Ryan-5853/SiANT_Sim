@@ -54,6 +54,12 @@ struct Window {
     const Memory* active_memory = nullptr; // identity only, never serialized
 };
 
+// Diagnostic snapshot. No payload or mutable device state crosses this API.
+struct HeldWindow {
+    std::uint32_t index, generation;
+    Route holder;
+};
+
 // MCU-facing interface. This type has no references to DDR or Host buffers.
 class Windows {
 public:
@@ -61,6 +67,7 @@ public:
     Check start_dma(Route route, const Instruction& dma, Memory& memory);
     Check finish_dma(Route route, const Instruction& dma, Memory& memory, Check outcome = {});
     WindowState state(std::uint32_t index) const;
+    std::vector<HeldWindow> held() const;
     bool idle() const;
     bool busy() const;
 

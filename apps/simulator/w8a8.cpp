@@ -1,4 +1,5 @@
 #include "experiment.hpp"
+#include "diagnostics.hpp"
 
 #include <iostream>
 
@@ -97,6 +98,7 @@ int run_w8a8(const Hardware& hw, Policy policy, bool numeric, Workload work) {
     std::cout << ",\"failed_batch\":";
     if (run.failed_batch) std::cout << run.failed_batch;
     else std::cout << "null";
+    write_plan_issues(std::cout, run.issues);
     std::cout << ",\"output_hex\":";
     if (result.checked) std::cout << '"' << hex(result.output) << '"';
     else std::cout << "null";

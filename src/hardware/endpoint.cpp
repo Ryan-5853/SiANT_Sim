@@ -28,6 +28,12 @@ Endpoint::Endpoint(Fabric& fabric, std::uint8_t owner) : Endpoint(owner, {}, fal
     fabric_ = &fabric;
 }
 
+std::vector<std::pair<std::uint32_t, Route>> Endpoint::held_queries() const {
+    std::vector<std::pair<std::uint32_t, Route>> holders;
+    for (const auto& [address, query] : queries_) holders.emplace_back(address, query.holder);
+    return holders;
+}
+
 Result Endpoint::report() const {
     const auto a = is_fabric() ? fabric_->spec().windows : memory_.pools().axi_bytes;
     const auto b = is_fabric() ? fabric_->spec().window_bytes : memory_.pools().dtcm_bytes;
@@ -206,8 +212,11 @@ Bytes Endpoint::complete(Check execution) {
             Kernel kernel;
             execution = kernel_layout(inst, kernel);
             if (execution) execution = execute_kernel(kernel, memory_);
-            if (execution && inst.op == Op::att_step && inst.flags)
-                queries_.emplace(inst.a[0], Query{kernel.operands[0], kernel.operands[1], inst.a[6]});
+            if (execution && inst.op == Op::att_step) {
+                if (inst.flags)
+                    queries_.emplace(inst.a[0], Query{kernel.operands[0], kernel.operands[1], inst.a[6]});
+                queries_.at(inst.a[0]).holder = route_;
+            }
             if (execution && inst.op == Op::att_end) queries_.erase(inst.a[1]);
             break;
         }
