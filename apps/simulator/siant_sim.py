@@ -10,6 +10,7 @@ from pathlib import Path
 
 U32 = (1 << 32) - 1
 U64 = (1 << 64) - 1
+TINY = ("tiny-zero", "tiny-dense")
 BUILD = {"version": "@PROJECT_VERSION@", "revision": "@SIANT_REVISION@",
          "compiler": "@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@",
          "type": "@CMAKE_BUILD_TYPE@", "platform": platform.system(),
@@ -74,13 +75,16 @@ def string(value, loc, choices=None):
 def experiment(path):
     ex = load(path)
     cluster = type(ex) is dict and ex.get("workload") == "gemv-4096-w8a8"
+    tiny = type(ex) is dict and ex.get("workload") in TINY
+    extra = ("precision", "kv_block", "tile_rows", "prompt_ids", "forced_ids",
+             "replay_ids", "max_new_tokens", "eos_id")
     fields(ex, path, ("schema_version", "id", "hardware", "workload", "mode", "seed",
                       "repetitions", "timeout_ns", "max_retries", "trace"),
-           ("rows", "schedule", "replan") if cluster else ())
+           ("rows", "schedule", "replan") if cluster else extra if tiny else ())
     string(ex["schema_version"], f"{path}.schema_version", ("0.1",))
     string(ex["id"], f"{path}.id")
     string(ex["hardware"], f"{path}.hardware")
-    string(ex["workload"], f"{path}.workload", ("fill32", "gemv-2x3", "gemv-4096-w8a8"))
+    string(ex["workload"], f"{path}.workload", ("fill32", "gemv-2x3", "gemv-4096-w8a8", *TINY))
     if cluster:
         integer(ex.setdefault("rows", 4096), f"{path}.rows")
         if ex["rows"] not in (4096, 4099):
@@ -93,7 +97,29 @@ def experiment(path):
     integer(ex["timeout_ns"], f"{path}.timeout_ns", 1, U64)
     integer(ex["max_retries"], f"{path}.max_retries", 0)
     boolean(ex["trace"], f"{path}.trace")
+    if tiny:
+        language_options(ex, path, 16, 64)
     return ex
+
+
+def language_options(ex, path, context, vocabulary):
+    string(ex.setdefault("precision", "f32"), f"{path}.precision", ("f32", "w8a8", "w4a8"))
+    integer(ex.setdefault("kv_block", 2), f"{path}.kv_block", 1, context)
+    integer(ex.setdefault("tile_rows", 16), f"{path}.tile_rows")
+    integer(ex.setdefault("max_new_tokens", 0), f"{path}.max_new_tokens", 0, context)
+    if "eos_id" in ex:
+        integer(ex["eos_id"], f"{path}.eos_id", 0, vocabulary - 1)
+    for key in ("prompt_ids", "forced_ids", "replay_ids"):
+        ids = ex.setdefault(key, [])
+        if type(ids) is not list or (key == "prompt_ids" and not ids):
+            raise ConfigError(f"{path}.{key}: expected a token list and a non-empty prompt")
+        for i, value in enumerate(ids):
+            integer(value, f"{path}.{key}[{i}]", 0, vocabulary - 1)
+    n = ex["max_new_tokens"]
+    if len(ex["prompt_ids"]) + len(ex["forced_ids"]) + max(0, n - 1) > context:
+        raise ConfigError(f"{path}: position count exceeds context {context}")
+    if (ex["mode"] == "timing" or ex["replay_ids"]) and len(ex["replay_ids"]) != n:
+        raise ConfigError(f"{path}.replay_ids: timing requires the recorded output tokens")
 
 
 def shared_resources(hw, path, workload):
@@ -131,7 +157,7 @@ def shared_resources(hw, path, workload):
 def hardware(path, workload):
     hw = load(path)
     gemv = workload == "gemv-2x3"
-    cluster = workload == "gemv-4096-w8a8"
+    cluster = workload in ("gemv-4096-w8a8", *TINY)
     fields(hw, path, ("schema_version", "isa_version", "id", "node_count", "mcu",
                       "command", "cost"), ("fabric", "data", "control", "ddr", "scheduler", "host"))
     for key in ("schema_version", "isa_version"):
@@ -139,7 +165,7 @@ def hardware(path, workload):
     string(hw["id"], f"{path}.id")
     integer(hw["node_count"], f"{path}.node_count", 1, 8 if cluster else 1)
     if cluster and hw["node_count"] not in (1, 2, 4, 8):
-        raise ConfigError(f"{path}.node_count: W8A8 supports 1, 2, 4 or 8")
+        raise ConfigError(f"{path}.node_count: {workload} supports 1, 2, 4 or 8")
     mcu = hw["mcu"]
     loc = f"{path}.mcu"
     fields(mcu, loc, ("device", "clock_hz", "vos", "boost", "tcm_axi_shared",
@@ -169,7 +195,7 @@ def hardware(path, workload):
     if cluster:
         for key in ("host", "scheduler"):
             if key not in hw:
-                raise ConfigError(f"{path}: missing {key} for W8A8")
+                raise ConfigError(f"{path}: missing {key} for {workload}")
     if gemv:
         minimum = (("mcu", "axi_pool_bytes", 0x28000 + 32), ("command", "max_records", 4),
                    ("fabric", "window_count", 2), ("fabric", "window_bytes", 24),
@@ -186,13 +212,19 @@ def simulate(ex, hw):
             cmd["baud"], cmd["bits_per_byte"], hw["cost"]["dispatch_cycles"],
             cmd["max_records"], ex["timeout_ns"], ex["max_retries"], int(ex["trace"]),
             ex["workload"])
-    if ex["workload"] in ("gemv-2x3", "gemv-4096-w8a8"):
+    if ex["workload"] in ("gemv-2x3", "gemv-4096-w8a8", *TINY):
         args += (hw["ddr"]["capacity_bytes"], hw["fabric"]["window_count"],
                  hw["fabric"]["window_bytes"])
         for lane in ("data", "ddr", "control"):
             args += tuple(hw[lane][key] for key in ("bandwidth_Bps", "setup_ns", "turnaround_ns"))
     if ex["workload"] == "gemv-4096-w8a8":
         args += (hw["node_count"], ex["rows"], int(ex["schedule"] == "pipeline"), int(ex["replan"]))
+    if ex["workload"] in TINY:
+        def ids(key):
+            return ",".join(map(str, ex[key])) or "-"
+        args += (hw["node_count"], ex["kv_block"], ex["tile_rows"], ex["precision"],
+                 ids("prompt_ids"), ids("forced_ids"), ex["max_new_tokens"],
+                 ids("replay_ids"), ex.get("eos_id", "-"), "-")
     engine = Path(__file__).resolve().with_name("siant-sim-engine")
     process = subprocess.run([engine, *map(str, args)], capture_output=True, text=True)
     if process.returncode == 2:
@@ -212,6 +244,7 @@ def totals(result):
         for key in ("request_bytes", "response_bytes", "request_frames", "response_frames", "instructions"):
             result[f"{prefix}_{key}"] = sum(tx[key] for tx in batches if tx["endpoint"] & 0x80 == flag)
     result["command_bytes"] = result["mcu_request_bytes"] + result["mcu_response_bytes"]
+    result["ddr_read_bytes"] += result.get("host_ddr_read_bytes", 0)
     result["control_bytes"] = result["control_request_bytes"] + result["control_response_bytes"]
     last = next((tx for tx in batches if tx["batch"] == result.get("failed_batch")),
                 batches[-1] if batches else {})
@@ -245,12 +278,22 @@ def execute(args):
         hw = hardware(args.experiment.parent / ref, ex["workload"])
         manifest.update({"experiment": dict(ex, hardware=ref.name if ref.is_absolute() else str(ref)),
                          "hardware": hw, "mode": ex["mode"]})
-        save(directory / "manifest.json", manifest)
+        language = ex["workload"] in TINY
+        if not language:
+            save(directory / "manifest.json", manifest)
         runs = []
+        validations = []
         chrome = []
         result_code = 0
         for index in range(1, ex["repetitions"] + 1):
             result_code, result = simulate(ex, hw)
+            if language:
+                from siant_language import unpack
+                model, steps = unpack(result)
+                if index == 1:
+                    manifest.update(model=model,
+                        measurement="device and shared DDR through logits read, synthetic host sampling 0 ns")
+                    save(directory / "manifest.json", manifest)
             events = result.pop("events")
             if "plan" in result:
                 raw_plan = result.pop("plan")
@@ -261,9 +304,16 @@ def execute(args):
                         describe_plan(raw_plan, result["nodes"])
                     save(directory / "plan.json", raw_plan)
                 totals(result)
-                if ex["workload"] == "gemv-4096-w8a8":
+                if ex["workload"] == "gemv-4096-w8a8" or language:
                     from siant_profile import summarize
                     chrome.extend(summarize(result, events, raw_plan, index, ex["trace"]))
+                if language:
+                    from siant_reference import validate
+                    report = validate(model, steps, result, raw_plan, ex["mode"] != "timing")
+                    report.update(repetition=index, id=ex["id"], precision=ex["precision"])
+                    validations.append(report)
+                    if result["status"] == "MISMATCH":
+                        result_code = 4
             result.update({"id": ex["id"], "mode": ex["mode"], "repetition": index})
             runs.append(result)
             if ex["trace"]:
@@ -276,7 +326,14 @@ def execute(args):
                 break
         summary = runs[-1] if ex["repetitions"] == 1 else dict(runs[-1], repetitions=runs)
         save(directory / "result.json", summary)
-        if ex["trace"] and ex["workload"] == "gemv-4096-w8a8":
+        if language:
+            from siant_language import compact, compact_validation
+            report = validations[-1] if ex["repetitions"] == 1 else dict(
+                validations[-1], repetitions=validations)
+            save(directory / "validation.json", report)
+            save(directory / "validation-summary.json", compact_validation(report))
+            save(directory / "summary.json", compact(summary))
+        if ex["trace"] and (ex["workload"] == "gemv-4096-w8a8" or language):
             save(directory / "trace.json", {"displayTimeUnit": "ns", "traceEvents": chrome})
         print(f"{ex['id']} {ex['mode']} {summary['status']} {summary['sim_time_ns']} ns")
         return result_code
@@ -289,7 +346,7 @@ def execute(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="SiANT-Sim offline fill32, gemv-2x3 and W8A8 simulator",
+    parser = argparse.ArgumentParser(description="SiANT-Sim offline fill32, gemv-2x3, W8A8 and Tiny simulator",
                                      allow_abbrev=False)
     parser.add_argument("--experiment", type=Path, required=True, help="experiment JSON")
     parser.add_argument("--output", type=Path, required=True, help="new or empty output directory")

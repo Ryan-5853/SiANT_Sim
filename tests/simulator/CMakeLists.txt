@@ -6,6 +6,13 @@ add_test(NAME p4.compute_bridge
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/compute_bridge.py"
             "$<TARGET_FILE:siant-compute-test>")
 set_tests_properties(p4.compute_bridge PROPERTIES LABELS p4 TIMEOUT 30)
+foreach(group IN ITEMS zero dense quantized invalid)
+    add_test(NAME p4.language_${group}
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/language.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
+                "${PROJECT_SOURCE_DIR}/configs/experiments" "Language.${group}")
+    set_tests_properties(p4.language_${group} PROPERTIES LABELS p4 TIMEOUT 300)
+endforeach()
 add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp data.cpp dma.cpp
     quantized.cpp cluster.cpp plan.cpp gemm.cpp vector.cpp attention.cpp llama_layout.cpp session.cpp)
 target_link_libraries(siant-tests PRIVATE siant_core)

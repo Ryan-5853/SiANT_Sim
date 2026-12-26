@@ -1,0 +1,26 @@
+{
+  "schema_version": "0.1",
+  "id": "tiny-dense",
+  "hardware": "../hardware/lab-4.json",
+  "workload": "tiny-dense",
+  "mode": "full",
+  "seed": 0,
+  "repetitions": 1,
+  "timeout_ns": 1000000000,
+  "max_retries": 2,
+  "trace": true,
+  "precision": "f32",
+  "kv_block": 2,
+  "tile_rows": 16,
+  "prompt_ids": [
+    2,
+    5,
+    7
+  ],
+  "forced_ids": [
+    1,
+    9
+  ],
+  "max_new_tokens": 0,
+  "replay_ids": []
+}

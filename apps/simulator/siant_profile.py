@@ -5,7 +5,9 @@ from collections import defaultdict
 
 STARTS = {"request_start", "response_start", "instruction_start", "transfer_start"}
 OPS = {4: "WAIT", 16: "LOAD", 17: "STORE", 20: "LOAD_ASYNC", 21: "STORE_ASYNC",
-       33: "GEMV.I8", 43: "DEQUANTIZE.I32", 128: "PREFETCH", 129: "RESERVE", 130: "FLUSH"}
+       33: "GEMV.I8", 35: "ADD", 36: "MUL", 38: "RMSNORM", 40: "SILU", 41: "ROPE",
+       42: "QUANTIZE", 43: "DEQUANTIZE.I32", 44: "ATT_STEP", 45: "ATT_END", 46: "UNPACK4",
+       128: "PREFETCH", 129: "RESERVE", 130: "FLUSH"}
 
 
 def describe_plan(plan, nodes):
@@ -145,7 +147,8 @@ def summarize(result, events, plan, repetition, trace):
                 chrome.append({"ph": "M", "cat": "__metadata", "pid": pid, "tid": tid,
                                "ts": 0, "name": "thread_name", "args": {"name": resource}})
             args = {key: event[key] for key in ("node", "batch", "block", "instruction",
-                    "window", "generation", "bytes", "reason", "attempt", "incomplete") if key in event}
+                    "window", "generation", "bytes", "reason", "attempt", "incomplete",
+                    "position", "layer", "kv_head", "stage", "origin") if key in event}
             args.update({"repetition": repetition, "start_ns": begin, "end_ns": end,
                          "resource": resource})
             chrome.append({"ph": "X", "pid": pid, "tid": thread_ids[key], "name": label,
@@ -164,6 +167,10 @@ def summarize(result, events, plan, repetition, trace):
             if event["instruction"] is not None:
                 record = phase["records"][event["instruction"]]
                 event["op"] = OPS[record["op"]]
+                if record["op"] == 33 and record["fmt"] == 1:
+                    event["op"] = "GEMV.F32"
+                if record["op"] == 43 and record["fmt"] == 2:
+                    event["op"] = "DEQUANTIZE.I8"
         op = record["op"] if record else None
         if kind in STARTS:
             if event["end_ns"] > elapsed:
@@ -184,7 +191,7 @@ def summarize(result, events, plan, repetition, trace):
             interval(0 if global_lane else node + 1, resource, label, begin, end, event, "service")
             if resource == "data":
                 nodes[node]["longest_dma_ns"] = max(nodes[node]["longest_dma_ns"], end - begin)
-            if resource == "cpu" and op in (33, 43):
+            if resource == "cpu" and op is not None and 32 <= op <= 46:
                 lanes[(node, "compute")].append((begin, end))
                 if op == 33:
                     nodes[node]["gemv_calls"] += 1

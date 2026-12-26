@@ -1,0 +1,137 @@
+"""Tiny CLI contract, numeric comparisons, replay and accounting."""
+import copy
+import json
+import math
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BINARY = Path(sys.argv.pop(1))
+CONFIGS = Path(sys.argv.pop(1))
+sys.path.insert(0, str(BINARY.parent))
+from siant_reference import validate
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class Language(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="Tiny 模型 ", dir=Path.cwd())
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.index = 0
+
+    def run_model(self, workload, *, code=0, nodes=4, **changes):
+        self.index += 1
+        source = CONFIGS / (workload + ".json")
+        if changes or nodes != 4:
+            ex = load(source)
+            ex.update(changes)
+            hw = load(source.parent / ex["hardware"])
+            hw["node_count"] = nodes
+            (self.root / "test hw.json").write_text(json.dumps(hw))
+            ex["hardware"] = "test hw.json"
+            source = self.root / "test experiment.json"
+            source.write_text(json.dumps(ex))
+        self.folder = self.root / str(self.index)
+        proc = subprocess.run([BINARY, "--experiment", source, "--output", self.folder],
+                              cwd=self.root, text=True, capture_output=True, timeout=180)
+        self.assertEqual(proc.returncode, code, proc.stderr)
+        result = load(self.folder / "result.json")
+        if code == 2:
+            self.assertEqual(result["status"], "CONFIG")
+            self.assertFalse((self.folder / "events.jsonl").exists())
+            return result
+        self.assertEqual(result["status"], "OK" if not code else "TIMEOUT")
+        summary = load(self.folder / "summary.json")
+        self.assertNotIn("batches", summary)
+        self.assertEqual(summary["sim_time_ns"], result["sim_time_ns"])
+        self.assertEqual((self.folder / "trace.json").exists(), changes.get("trace", True))
+        self.assertEqual(result["host_ddr_read_bytes"], result["past"] * 256)
+        self.assertEqual(result["ddr_read_bytes"], result["host_ddr_read_bytes"] + result["data_read_bytes"])
+        self.assertLessEqual(result["ddr_busy_ns"], result["sim_time_ns"])
+        self.validation = load(self.folder / "validation.json")
+        mini = load(self.folder / "validation-summary.json")
+        self.assertEqual(self.validation["max_abs_error"], mini["max_abs_error"])
+        self.assertTrue(all("logits" not in step for step in mini["steps"]))
+        return result
+
+    def zero(self):
+        full = self.run_model("tiny-zero", nodes=1, trace=False)
+        self.assertEqual(full["past"], 4)
+        self.assertEqual(full["input_ids"], [2, 5, 7, 7])
+        self.assertEqual(full["generated_ids"], [7, 7])
+        self.assertEqual(full["ttft_ns"], full["positions"][2]["end_ns"])
+        self.assertAlmostEqual(full["tokens_per_second"], 1e9 / (full["sim_time_ns"] - full["ttft_ns"]))
+        self.assertAlmostEqual(self.validation["steps"][-1]["logits"][7], 1 / math.sqrt(1/32 + .00001),
+                               places=5)
+        timing = self.run_model("tiny-zero", nodes=1, mode="timing", trace=False)
+        self.assertEqual(timing["replayed_ids"], [7, 7])
+        self.assertEqual(timing["generated_ids"], [])
+        self.assertEqual(timing["batches"], full["batches"])
+        self.assertEqual(timing["nodes"], full["nodes"])
+        self.assertEqual(timing["sim_time_ns"], full["sim_time_ns"])
+        self.assertFalse(self.validation["numeric_checked"])
+        self.assertIsNone(self.validation["numeric_valid"])
+        for step in self.validation["steps"]:
+            self.assertIsNone(step["layers"])
+            self.assertIsNone(step["logits"])
+
+    def dense(self):
+        run = self.run_model("tiny-dense")
+        self.assertEqual(run["past"], 5)
+        self.assertEqual(run["input_ids"], [2, 5, 7, 1, 9])
+        self.assertIsNone(run["ttft_ns"])
+        self.assertEqual(run["kv_capacity_bytes"], 4096)
+        self.assertEqual(run["kv_write_bytes"], 5 * 256)
+        self.assertEqual(run["kv_read_bytes"], 15 * 256)
+        self.assertTrue(self.validation["numeric_valid"])
+        self.assertLess(self.validation["max_abs_error"], .0001)
+        records = [json.loads(line) for line in (self.folder / "events.jsonl").read_text().splitlines()]
+        times = [r["time_ns"] for r in records]
+        self.assertEqual(times, sorted(times))
+        self.assertEqual(times[-1], run["sim_time_ns"])
+        self.assertEqual(sum(r.get("origin") == "host" for r in records), 10)
+        for i in range(5):
+            first = next(r for r in records if r["position"] == i and r["resource"] == "data")
+            self.assertEqual(first["end_ns"] - first["start_ns"], 4000 if not i else 4500)
+        # Corrupt a checkpoint offline. The independent verifier must locate
+        # its exact layer, head, component and actual producer batch.
+        steps = copy.deepcopy(self.validation["steps"])
+        steps[2]["layers"][1]["k"][10] += .5
+        plan = load(self.folder / "plan.json")
+        report = validate(plan["model"], steps, dict(run), plan, True)
+        self.assertFalse(report["numeric_valid"])
+        mismatch = report["first_mismatch"]
+        self.assertEqual([mismatch[k] for k in ("position", "layer", "head", "index")], [2, 1, 1, 10])
+        owner = plan["batches"][mismatch["producer_batch"] - 1]
+        self.assertEqual((owner["tensor"], owner["kv_head"]), ("Kcache", 1))
+
+    def quantized(self):
+        for mode, precision in (("functional", "w8a8"), ("full", "w4a8")):
+            run = self.run_model("tiny-dense", mode=mode, precision=precision, trace=False)
+            self.assertTrue(run["numeric_valid"])
+            self.assertEqual(run["kv_write_bytes"], 1280)
+            self.assertEqual(self.validation["precision"], precision)
+            ids = [max(range(64), key=s["logits"].__getitem__) for s in self.validation["steps"]]
+            self.assertEqual(ids, [27, 5, 7, 1, 9])
+
+    def invalid(self):
+        for changes in (dict(prompt_ids=[]), dict(prompt_ids=[False]), dict(forced_ids=[64]),
+                        dict(prompt_ids=[0]*16), dict(kv_block=0), dict(tile_rows=True),
+                        dict(mode="timing", max_new_tokens=2), dict(precision="int4"),
+                        dict(eos_id=-1), dict(max_new_tokens=2, replay_ids=[1])):
+            self.run_model("tiny-dense", code=2, **changes)
+        failed = self.run_model("tiny-dense", code=3, timeout_ns=1, max_retries=0)
+        self.assertEqual(failed["past"], 0)
+        self.assertFalse(failed["numeric_checked"])
+        self.assertEqual(failed["stage"], "probe")
+        self.assertEqual(failed["sim_time_ns"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
