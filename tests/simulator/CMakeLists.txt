@@ -1,11 +1,27 @@
 add_executable(siant-endpoint-test endpoint_driver.cpp)
+target_link_libraries(siant-endpoint-test PRIVATE siant_core)
+
 add_executable(siant-qwen-test qwen.cpp)
 target_link_libraries(siant-qwen-test PRIVATE siant_qwen_experiment)
 foreach(case IN ITEMS recurrence transaction full)
     add_test(NAME p6.qwen_${case} COMMAND siant-qwen-test ${case})
     set_tests_properties(p6.qwen_${case} PROPERTIES LABELS "p6;qwen-experiment" TIMEOUT 180)
 endforeach()
-target_link_libraries(siant-endpoint-test PRIVATE siant_core)
+add_test(NAME p6.qwen_cli
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_cli.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-attention"
+            "missing" "Qwen.synthetic" "Qwen.invalid")
+set_tests_properties(p6.qwen_cli PROPERTIES LABELS "p6;qwen-experiment" TIMEOUT 180)
+set(SIANT_QWEN_DIR "" CACHE PATH "Optional directory of verified Qwen attention snapshots")
+if(SIANT_QWEN_DIR)
+    add_test(NAME p6.qwen_assets
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_cli.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-attention"
+                "${SIANT_QWEN_DIR}" "Qwen.assets")
+    set_tests_properties(p6.qwen_assets PROPERTIES
+        LABELS "p6;qwen-experiment;model-assets" TIMEOUT 1800 RUN_SERIAL TRUE)
+endif()
+
 add_executable(siant-compute-test compute_driver.cpp)
 target_link_libraries(siant-compute-test PRIVATE siant_core)
 add_test(NAME p4.compute_bridge
