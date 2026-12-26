@@ -42,4 +42,7 @@ void arbitration();
 void plan();
 void w8a8();
 void gemm();
+void vector_ops();
+void norm();
+void quantize();
 } // namespace test

@@ -1,5 +1,6 @@
 #include "siant/endpoint.hpp"
 #include "siant/dot.hpp"
+#include "siant/kernel.hpp"
 
 #include <algorithm>
 #include <set>
@@ -20,6 +21,10 @@ Check Endpoint::fields(const Instruction& inst) const {
         } else if (op == Op::fill || op == Op::copy) used = 3;
         else if (op != Op::nop && op != Op::halt) {
             if (!windows_) return unsupported; // P1-only MCU
+            if (is_kernel(op)) {
+                Kernel layout;
+                return kernel_layout(inst, layout);
+            }
             if (op == Op::dequantize) {
                 DequantLayout layout;
                 return dequant_layout(inst, layout);
@@ -94,6 +99,16 @@ Result Endpoint::preflight(const FrameView& frame) const {
                 if (auto c = memory_.can_copy(a[0], src, writes); !c) return c;
             }
             writes.push_back(dest);
+        } else if (is_kernel(op)) {
+            Kernel k;
+            if (auto c = kernel_layout(inst, k); !c) return c;
+            for (auto r : k.operands) {
+                if (!r.size) continue;
+                if (auto c = accessible(r); !c) return c;
+            }
+            if (auto c = check_kernel(k, memory_, writes); !c) return c;
+            for (unsigned arg = 0; arg < k.operands.size(); ++arg)
+                if (k.writes_arg(arg)) writes.push_back(k.operands[arg]);
         } else if (is_dot(op)) {
             DotLayout layout;
             if (auto c = dot_layout(inst, layout); !c) return c;

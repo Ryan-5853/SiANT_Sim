@@ -1,5 +1,6 @@
 #include "siant/endpoint.hpp"
 #include "siant/dot.hpp"
+#include "siant/kernel.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -200,11 +201,19 @@ Bytes Endpoint::complete(Check execution) {
         case Op::nop:
             break;
         default:
-            throw std::logic_error("instruction escaped preflight");
+            if (!is_kernel(inst.op)) throw std::logic_error("instruction escaped preflight");
+            Kernel kernel;
+            execution = kernel_layout(inst, kernel);
+            if (execution) execution = execute_kernel(kernel, memory_);
+            break;
         }
     }
     if (!execution) {
         if (inst.op == Op::fill || inst.op == Op::copy) memory_.invalidate(destination(inst));
+        if (is_kernel(inst.op)) {
+            Kernel kernel;
+            if (kernel_layout(inst, kernel)) invalidate_outputs(kernel, memory_);
+        }
         if (is_dot(inst.op)) {
             DotLayout layout;
             if (dot_layout(inst, layout)) memory_.invalidate(layout.dest);

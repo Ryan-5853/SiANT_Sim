@@ -16,6 +16,8 @@ add_library(siant_core
     src/hardware/fabric.cpp
     src/operators/dot.cpp
     src/operators/dequant.cpp
+    src/operators/kernel.cpp
+    src/operators/vector.cpp
     src/hardware/endpoint.cpp
     src/hardware/validation.cpp
     src/hardware/memory.cpp)
