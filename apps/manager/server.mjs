@@ -82,6 +82,11 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
       json(res, { code: 'INTERNAL', message: '管理服务内部错误' }, 500);
     }
   }));
+  const connections = new Set();
+  server.on('connection', socket => {
+    connections.add(socket);
+    socket.on('close', () => connections.delete(socket));
+  });
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 2048 });
   server.on('upgrade', (req, socket, head) => {
     let url;
@@ -126,7 +131,10 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
       cluster.off('event', broadcast);
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();
-      return new Promise(resolve => server.close(resolve));
+      const closing = new Promise(resolve => server.close(resolve));
+      // A browser can preconnect a TCP socket before sending an HTTP request.
+      for (const socket of connections) socket.destroy();
+      return closing;
     },
   };
 }

@@ -1,4 +1,6 @@
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
+
+const test = (name, run) => nodeTest(name, { timeout: 30000 }, run);
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
@@ -12,9 +14,12 @@ await mkdir(evidence, { recursive: true });
 async function open(t, width = 1440, height = 960) {
   const service = createManager({ tickMs: 500 });
   const base = await service.start(0);
-  t.after(() => service.stop());
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
+  let browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally { await service.stop(); }
+  }, { timeout: 8000 });
+  browser = await chromium.launch({ timeout: 12000 });
   const page = await browser.newPage({ viewport: { width, height }, locale: 'zh-CN' });
   page.setDefaultTimeout(5000);
   const errors = [];
