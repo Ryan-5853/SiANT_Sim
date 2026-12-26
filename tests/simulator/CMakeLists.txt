@@ -1,0 +1,6 @@
+add_executable(siant-tests main.cpp memory.cpp wire.cpp)
+target_link_libraries(siant-tests PRIVATE siant_core)
+foreach(group IN ITEMS memory isolation wire)
+    add_test(NAME p1.${group} COMMAND siant-tests ${group})
+    set_tests_properties(p1.${group} PROPERTIES LABELS p1)
+endforeach()
