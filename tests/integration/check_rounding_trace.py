@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"tools"/"reference"))
 from smollm2_provenance import trace, wire
+from smollm2_residual import projection_key, split
 
 
 def example(logits=False):
@@ -57,6 +58,52 @@ def run(rows, plan, steps, diff):
     if digest != hashlib.sha256(raw).hexdigest():
         raise AssertionError("ledger hash")
     return diff["producer"]
+
+
+class Residual(unittest.TestCase):
+    def test_last_dot_rounding(self):
+        # Nearest-even loses the 1 when added after 2**24. Pairing the large
+        # opposite values first preserves it on exactly the same input.
+        data = [1, 1, 1]
+        result = split([2**24, 1, -2**24], (data, 0, 1, 1), (data, 0, 0, 0))
+        self.assertEqual(result["inherited"], 0)
+        self.assertEqual(result["local"], 1)
+        self.assertEqual(result["same_input_delta"], 1)
+        self.assertEqual(result["terms"]["ordered_dot_rounding_subtracted"], 1)
+        self.assertEqual(sum(map(int, result["numerators"].values())), 1)
+
+    def test_mixed(self):
+        result = split([0.25, 1.5], ([8, 4], 4, 8, 12), ([2, 1], 12, 2, 14))
+        self.assertEqual(result["inherited"], -2)
+        self.assertEqual(result["terms"]["projection_input"], 6)
+        self.assertEqual(result["terms"]["residual_input"], -8)
+        self.assertEqual(result["local"], 0)
+        self.assertEqual(result["same_input_delta"], 0)
+
+    def test_residual_rounding(self):
+        # Exactly half an ulp at 1.0 is lost in one residual and preserved in the other.
+        result = split([1.0], ([2**-24], 1, 2**-24, 1), ([2**-24], 0, 2**-24, 2**-24))
+        self.assertEqual(result["inherited"], 1)
+        self.assertEqual(result["local"], -2**-24)
+        self.assertEqual(result["denominator_power"], 24)
+        self.assertEqual(int(result["numerators"]["eager_add_rounding"]), -1)
+
+    def test_invalid(self):
+        ok = ([1], 0, 1, 1)
+        for wrong in (([1, 2], 0, 1, 1), ([2], 0, 1, 1), ([1], 1, 1, 1),
+                      ([float("nan")], 0, 1, 1), ([0.1], 0, 1, 1)):
+            with self.assertRaises(ValueError):
+                split([1], ok, wrong)
+        with self.assertRaises(ValueError):
+            split([], ok, ok)
+        for layer, field in ((None, "h"), (0, "logits"), (30, "x"), (1, "k")):
+            with self.assertRaises(ValueError):
+                projection_key(dict(layer=layer, field=field), "lm")
+
+    def test_projection_keys(self):
+        for layer, field, key in ((None, "logits", "lm"), (0, "h", "model.layers.0.self_attn.o_proj.weight"),
+                                  (29, "x", "model.layers.29.mlp.down_proj.weight")):
+            self.assertEqual(projection_key(dict(layer=layer, field=field), "lm"), key)
 
 
 class Ledger(unittest.TestCase):
