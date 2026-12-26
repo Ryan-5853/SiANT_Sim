@@ -86,7 +86,7 @@ ctest --test-dir tests/webui/build -R 'webui.offline|integration.report' --outpu
 | `tx_stream`、`rx_stream` | DMA1 两个方向分别选择 Stream |
 | `uart_source`、`baud`、`timeout_ms` | 串口内核时钟、目标波特率与帧超时 |
 
-点击“检查配置”查看 GPIO、时钟、串口分频与误差、DMA 流、IRQ、缓冲区、内存池和应用分区。改变任一设置后立即撤下旧结果，重新检查通过后才允许导出。导出的完整 JSON 保留 `resolved`、`resources`、`capabilities`、`hardware`、`input_sha256`、设置与资源差异。面板不会改写样例、生成工程或创建模拟任务。配置冲突返回 HTTP 422，展示与 CLI 相同的字段、冲突对象和候选项。
+点击“检查配置”查看 GPIO、时钟、串口分频与误差、DMA 流、IRQ、缓冲区、内存池和应用分区。改变任一设置后立即撤下旧结果，重新检查通过后才允许导出。导出的完整 JSON 保留 `resolved`、`resources`、`capabilities`、`hardware`、`input_sha256`、设置与资源差异。检查操作不会改写样例、生成工程或创建模拟任务。配置冲突返回 HTTP 422，展示与 CLI 相同的字段、冲突对象和候选项。
 
 验收可把接收 Stream 改为 7，发送引脚改为 PB10。应出现 2 处设置变化、9 处资源差异，接收中断号为 47。收发同时使用 Stream 1 时应提示冲突。115200 波特率配 20 ms 超时会被拒绝，改成 50 ms 后可重新验证。
 
@@ -170,6 +170,18 @@ SIANT_WEBUI_ROUNDS="$ROUNDS/run" npm test --prefix apps/manager
 
 Linux 的 `integration.simulation_view` 和 `webui.offline` 均通过，后者共 57 项通过、0 失败、0 跳过。三轮四节点 Full 各有 30 条轨道、2,948 个区间。另核对超时、尾块、串行和 Timing 等实际报告。桌面及手机截图为 `simulation-timeline.png`、`simulation-timeline-mobile.png`，均位于 `tests/webui/test-results`。
 
+## FW4 · .ioc 导入与原生工程导出
+
+“外设预览”中的“导入 .ioc”提供登记样例和本地文件两种来源。选择本地文件后需主动点击“分析文件”，仅传输文本。Linux 管理服务将内容传入 `siant-fw import-ioc` 的标准输入，不会打开用户路径或调用 CubeMX。可核对映射行、未映射的键名与行号、沿用样例的项以及资源冲突。未映射值不回显。
+
+1. 用“载入登记样例”预览 `h723-lab.ioc`，确认 PB11 / PB10、DMA1 Stream 2 / 3、921600 baud。选择或分析另一文件会撤下先前结果。候选设置只读，可导出附带映射的 JSON。
+2. 点击“采用候选并复核原生配置”。只将七项受支持参数交给原生检查器，比对输入 SHA-256。之后才能下载原生源码工程。未映射的外设不会随之导入。使用前需单独核对板型和沿用的配置。
+3. “下载工程 ZIP”由 `siant-fw preview-project` 导出。管理服务在内存核对归档大小、常规文件、单层 `project/` 路径、扩展名、CRC、目标和清单构建标识。只下载源码与配置，禁止二进制、用户 .ioc 原文和外部路径。ZIP 不加入模拟更新队列。
+
+`POST /api/v1/firmware/import-ioc` 需要 `mode=mock`、`inventory_revision` 和 `sample=h723-lab` 或 `ioc` 文本二选一。限 UTF-8 128 KiB，JSON 请求体上限 256 KiB。`POST /api/v1/firmware/preview-project` 需要相同模式与清单版本、完整 `settings` 和已复核的 `input_sha256`。成功返回 `application/zip`，配置过期为 HTTP 409。两项操作均禁用额外字段、查询参数和自定义命令。
+
+Linux 已验证 CLI 与浏览器下载的原生 ZIP 字节一致，真实 Linux 生成的 9,500 B .ioc 也通过 Chromium 导入、复核和下载。可设置测试变量 `SIANT_WEBUI_IOC` 为同类兼容文件的绝对路径，再运行 `npm test --prefix apps/manager`。不设置时使用仓库样例。截图为 `tests/webui/test-results/ioc-generated.png`、`ioc-generated-mobile.png` 或样例的 `ioc-sample.png`、`ioc-sample-mobile.png`。测试不记录源文件路径。
+
 ## 待验证
 
-FW4 尚未接入 CubeMX 或在网页中执行工程生成和交叉编译。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
+网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

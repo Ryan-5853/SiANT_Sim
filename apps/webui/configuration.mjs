@@ -30,13 +30,42 @@ export class Configuration {
     $('#open-configuration').disabled = true;
     $('#open-configuration').onclick = () => {
       $('#configuration').showModal();
-      this.check({});
+      this.mode(false);
     };
     $('#close-configuration').onclick = () => $('#configuration').close();
+    $('#configuration').onclose = () => { $('#ioc-file').value = ''; };
+    $('#native-tab').onclick = () => this.mode(false);
+    $('#ioc-tab').onclick = () => this.mode(true);
+    $('#choose-ioc').onclick = () => $('#ioc-file').click();
+    $('#ioc-file').onchange = () => this.invalidate('待分析');
+    $('#ioc-analyze').onclick = () => this.check(null);
+    $('#ioc-sample').onclick = () => {
+      $('#ioc-file').value = '';
+      this.check(null, true);
+    };
+    $('#adopt-ioc').onclick = () => this.mode(false, this.report.settings, this.report.input_sha256);
+    $('#export-project').onclick = () => this.downloadProject();
     $('#reset-configuration').onclick = () => this.check({});
     $('#check-configuration').onclick = () => this.check(this.settings());
     $('#settings').onchange = () => this.invalidate('待检查');
     $('#export-configuration').onclick = () => this.download();
+  }
+
+  mode(importing, settings = {}, expected = null) {
+    this.importing = importing;
+    $('#native-tab').setAttribute('aria-pressed', String(!importing));
+    $('#ioc-tab').setAttribute('aria-pressed', String(importing));
+    $('#ioc-source').hidden = !importing;
+    $('#ioc-file').value = '';
+    $('#config-caption').textContent = importing
+      ? '管理服务只读分析字段，未调用 CubeMX。候选配置需在原生面板复核。'
+      : '可导出合成板配置与原生工程源码。此处不编译、不连接设备，也不更改更新任务。';
+    $('#check-configuration').hidden = $('#reset-configuration').hidden = importing;
+    $('#export-project').hidden = importing;
+    $('#adopt-ioc').hidden = !importing;
+    $('#settings').replaceChildren();
+    if (importing) this.invalidate('待分析');
+    else this.check(settings, false, expected);
   }
 
   update(revision, online) {
@@ -51,7 +80,12 @@ export class Configuration {
     $('#reset-configuration').disabled = disabled;
     $('#check-configuration').disabled = disabled;
     $('#export-configuration').disabled = !this.report;
-    for (const select of document.querySelectorAll('#settings select')) select.disabled = disabled;
+    $('#native-tab').disabled = $('#ioc-tab').disabled = disabled;
+    $('#choose-ioc').disabled = $('#ioc-file').disabled = $('#ioc-sample').disabled = disabled;
+    $('#ioc-analyze').disabled = disabled || !$('#ioc-file').files.length;
+    $('#adopt-ioc').disabled = disabled || !this.report?.ioc;
+    $('#export-project').disabled = disabled || this.importing || !this.report;
+    for (const select of document.querySelectorAll('#settings select')) select.disabled = disabled || this.importing;
   }
 
   invalidate(message) {
@@ -61,6 +95,11 @@ export class Configuration {
     $('#config-status').className = '';
     $('#config-error').hidden = true;
     $('#config-result').hidden = true;
+    $('#ioc-filename').textContent = $('#ioc-file').files[0]?.name ?? '尚未选择';
+    $('#ioc-report').hidden = true;
+    $('#ioc-report').replaceChildren();
+    $('#configuration .config-grid').hidden = this.importing;
+    $('#export-project').textContent = '下载工程 ZIP';
     for (const select of document.querySelectorAll('#settings select')) select.removeAttribute('aria-invalid');
     this.controls();
   }
@@ -73,13 +112,27 @@ export class Configuration {
     return settings;
   }
 
-  async check(settings) {
+  async source(sample) {
+    if (sample) return { sample: 'h723-lab' };
+    const file = $('#ioc-file').files[0];
+    if (!file || !file.name.toLowerCase().endsWith('.ioc')) throw new Error('请选择 .ioc 文件');
+    if (file.size > 128 * 1024) throw new Error('.ioc 文件不能超过 128 KiB');
+    try {
+      const ioc = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+      return { ioc };
+    } catch { throw new Error('请使用 UTF-8 编码的 .ioc 文本'); }
+  }
+
+  async check(settings, sample = false, expected = null) {
     this.pending = true;
     this.invalidate('检查中…');
     try {
-      const result = await this.api('/firmware/preview', {
-        mode: 'mock', inventory_revision: this.revision, settings,
+      const action = this.importing ? '/firmware/import-ioc' : '/firmware/preview';
+      const payload = this.importing ? await this.source(sample) : { settings };
+      const result = await this.api(action, {
+        mode: 'mock', inventory_revision: this.revision, ...payload,
       });
+      if (expected && expected !== result.input_sha256) throw new Error('配置来源已变化，请重新导入后核对');
       this.report = result;
       this.render();
     } catch (error) {
@@ -120,7 +173,9 @@ export class Configuration {
       field.append(select);
       form.append(field);
     }
-    $('#config-status').textContent = '配置通过';
+    $('#configuration .config-grid').hidden = false;
+    if (this.report.ioc) this.mapping(this.report.ioc);
+    $('#config-status').textContent = this.report.ioc ? '候选可用' : '配置通过';
     $('#config-status').className = 'valid';
     const { uart, clock, dma, memory, flash, gpio_clocks } = resources;
     const rows = [
@@ -155,12 +210,63 @@ export class Configuration {
     $('#config-hash').textContent = '输入 SHA-256 ' + input_sha256;
   }
 
+  mapping(ioc) {
+    const panel = $('#ioc-report');
+    if (!$('#ioc-file').files.length) $('#ioc-filename').textContent = 'h723-lab.ioc';
+    panel.hidden = false;
+    const line = el('div');
+    line.append(el('strong', `已映射 ${ioc.mapped.length} · 未映射 ${ioc.unmapped.length} · 沿用样例 ${ioc.assumed.length}`),
+      el('span', 'CubeMX 生成未核验'));
+    panel.append(line, el('small', `${ioc.bytes} B · 文件 SHA-256 ${ioc.sha256}`));
+    for (const [title, items, format] of [
+      ['映射来源', ioc.mapped, item => `第 ${item.line} 行 · ${item.key} → ${item.field} = ${show(item.value)}`],
+      ['未映射字段', ioc.unmapped, item => `第 ${item.line} 行 · ${item.key}`],
+      ['沿用样例字段', ioc.assumed, String],
+    ]) {
+      const rows = el('details');
+      const list = el('div');
+      rows.append(el('summary', `${title}（${items.length}）`), list);
+      rows.ontoggle = () => {
+        if (rows.open && !list.childElementCount) {
+          list.replaceChildren(...items.map(item => el('p', format(item))));
+        }
+      };
+      panel.append(rows);
+    }
+  }
+
+  async downloadProject() {
+    const report = this.report;
+    if (!report || this.importing || this.pending) return;
+    this.pending = true;
+    this.controls();
+    const button = $('#export-project');
+    button.textContent = '正在生成…';
+    try {
+      const archive = await this.api('/firmware/preview-project', {
+        mode: 'mock', inventory_revision: this.revision, settings: report.settings, input_sha256: report.input_sha256,
+      });
+      if ($('#configuration').open && this.report === report) this.save(archive, 'zip');
+    } catch (error) {
+      this.invalidate('需重新检查');
+      $('#config-error').hidden = false;
+      $('#config-error').textContent = error.message;
+    } finally {
+      button.textContent = '下载工程 ZIP';
+      this.pending = false;
+      this.controls();
+    }
+  }
+
   download() {
     if (!this.report) return;
-    const file = new Blob([JSON.stringify(this.report, null, 2)], { type: 'application/json' });
+    this.save(new Blob([JSON.stringify(this.report, null, 2)], { type: 'application/json' }), 'json');
+  }
+
+  save(file, suffix) {
     const link = el('a');
     link.href = URL.createObjectURL(file);
-    link.download = `h723-lab-preview-${this.report.input_sha256.slice(0, 12)}.json`;
+    link.download = `h723-lab-preview-${this.report.input_sha256.slice(0, 12)}.${suffix}`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }

@@ -44,6 +44,10 @@ async function api(path, data, method = 'POST', token) {
   });
   if (token) opts.headers.Authorization = 'Bearer ' + token;
   const response = await fetch('/api/v1' + path, opts);
+  if (response.ok && path === '/firmware/preview-project') {
+    if (response.headers.get('Content-Type') !== 'application/zip') throw new Error('工程归档格式不正确');
+    return response.blob();
+  }
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.message), { code: result.code, details: result.details });
   return result;

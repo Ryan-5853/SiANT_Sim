@@ -1,8 +1,11 @@
 #configuration { width: min(890px,96vw); max-height: 94dvh; overflow-y: auto; }
-#configuration > .toolbar { border-bottom: 1px solid var(--line); }
+#configuration > .toolbar { border-bottom: 1px solid var(--line); background: white; position: sticky; top: 0; z-index: 1; }
 #configuration h2 .icon { color: var(--primary); }
 #close-configuration { width: 30px; height: 30px; }
-.config-body { padding: 18px 22px 22px; font-size: 13px; }
+.config-tabs { padding: 0 22px; border-bottom: 1px solid var(--line); display: flex; gap: 20px; }
+.config-tabs button { height: 42px; border-bottom: 2px solid transparent; font-size: 13px; font-weight: 550; }
+.config-tabs button[aria-pressed="true"] { color: var(--primary); border-color: currentColor; }
+.config-body { padding: 16px 22px 22px; font-size: 13px; }
 .config-intro { background: #eef4fc; border-radius: 8px; padding: 12px 14px; }
 .config-intro strong { font: 600 14px var(--mono); }
 .config-intro p { margin-top: 4px; color: #516581; }
@@ -13,11 +16,23 @@
 #settings label { color: var(--muted); display: flex; flex-direction: column; font-size: 12px; gap: 5px; min-width: 0; }
 #settings select { color: var(--ink); font-size: 13px; width: 100%; }
 #settings select[aria-invalid="true"] { border-color: #d54e60; background: #fff8f9; }
-#check-configuration { width: 100%; margin-top: 16px; }
+#check-configuration, #adopt-ioc { width: 100%; margin-top: 16px; }
+#ioc-source { margin-top: 14px; }
+#ioc-source > p { font-size: 12px; margin-top: 7px; color: var(--muted); }
+#ioc-pick, #ioc-report > div:first-child { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#ioc-choice { display: flex; gap: 9px; align-items: center; flex: 1; min-width: 165px; }
+#ioc-filename { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
+#ioc-report { margin-top: 13px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+#ioc-report > div:first-child { padding: 10px 13px 5px; justify-content: space-between; }
+#ioc-report > div span { padding: 3px 8px; color: #8c5610; background: #fff4de; font-size: 12px; border-radius: 5px; }
+#ioc-report small { padding: 0 13px 10px; font: 11px/1.55 var(--mono); color: var(--muted); display: block; }
+#ioc-report summary { padding: 7px 13px; background: #f7f9fc; border-top: 1px solid var(--line); cursor: pointer; }
+#ioc-report details > div { max-height: 150px; overflow-y: auto; }
+#ioc-report details p { font: 12px/1.6 var(--mono); padding: 5px 13px; border-top: 1px solid var(--line); }
 #config-status { font-weight: 500; font-size: 12px; border-radius: 6px; padding: 3px 8px; background: var(--body); color: var(--muted); }
 #config-status.valid { background: #e7f8f2; color: #00715f; }
 #config-status.invalid { background: #ffeded; color: #b72c3f; }
-#config-error { padding: 13px; border-radius: 8px; background: #fff1f3; color: #a42a40; line-height: 1.85; overflow-wrap: anywhere; }
+#config-error { padding: 13px; border-radius: 8px; background: #fff1f3; color: #a42a40; line-height: 1.85; overflow-wrap: anywhere; margin-top: 14px; }
 #resources > div { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 #resources > div:last-child { border: none; }
 #resources span { color: var(--muted); }
@@ -29,7 +44,7 @@
 #changes s { color: var(--muted); }
 #changes b { color: #007461; font-weight: 550; }
 .config-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
-#config-hash { font-family: var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+#config-hash { font-family: var(--mono); color: var(--muted); overflow-wrap: anywhere; margin-right: auto; }
 @media (max-width: 800px) {
   #open-jobs { margin-right: 12%; }
   .devices .toolbar .search { flex-basis: 61%; }
@@ -50,6 +65,13 @@
   #settings { gap: 7px; }
   #settings select { height: 33px; }
   .config-foot { flex-wrap: wrap; }
+  .config-tabs { padding-inline: 14px; }
+  #ioc-choice { flex-basis: 100%; max-width: 100%; }
+  #ioc-pick > button { flex: 1; }
+  #ioc-report > div:first-child { padding: 8px 10px; }
+  #ioc-report > small { padding-inline: 10px; }
+  #config-hash { flex-basis: 100%; }
+  #config-error { font-size: 12px; }
   #changes > div { grid-template-columns: 1fr 16px 1fr; }
   #changes > div span:first-child { grid-column: 1/-1; }
 }

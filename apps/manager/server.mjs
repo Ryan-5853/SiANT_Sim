@@ -7,7 +7,7 @@ import { Cluster, Problem } from './cluster.mjs';
 import { Arbiter } from './debug/arbiter.mjs';
 import { Queue } from './jobs/queue.mjs';
 import { defaultJournal } from './jobs/journal.mjs';
-import { previewConfiguration } from './preview.mjs';
+import { PreviewService } from './preview.mjs';
 import { openSimulation } from './simulation.mjs';
 
 const routes = new Map([
@@ -36,7 +36,7 @@ function json(res, value, status = 200) {
   res.end(JSON.stringify(value));
 }
 
-async function body(req) {
+async function body(req, limit = 8192) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new Problem(415, 'JSON_REQUIRED', '需要 JSON 请求');
   }
@@ -44,11 +44,11 @@ async function body(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 8192) throw new Problem(413, 'TOO_LARGE', '请求超过 8192 字节');
+    if (size > limit) throw new Problem(413, 'TOO_LARGE', `请求超过 ${limit} 字节`);
     chunks.push(chunk);
   }
   try {
-    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
     if (data && typeof data === 'object' && !Array.isArray(data)) return data;
   } catch { /* Return a stable client-facing error below. */ }
   throw new Problem(400, 'BAD_JSON', '请求必须是 JSON 对象');
@@ -58,6 +58,7 @@ export function createManager({
   cluster = new Cluster(), tickMs = 2000, stageMs = 400, journal, firmware, simulation,
 } = {}) {
   const reports = openSimulation(simulation);
+  const previews = new PreviewService();
   const router = new Arbiter(cluster);
   const queue = new Queue(cluster, router, { journal, firmware });
   async function handle(req, res) {
@@ -96,18 +97,31 @@ export function createManager({
     const session = /^\/api\/v1\/sessions\/([\w-]+)(?:\/(messages|renew))?$/.exec(path);
     const preview = path === '/api/v1/deployments/preview';
     const deploy = path === '/api/v1/deployments';
-    const configuration = path === '/api/v1/firmware/preview';
+    const ioc = path === '/api/v1/firmware/import-ioc';
+    const project = path === '/api/v1/firmware/preview-project';
+    const configuration = ioc || project || path === '/api/v1/firmware/preview';
     if ((req.method === 'POST' && (configuration || refresh || session || preview || deploy || job?.[2] || path === '/api/v1/sessions')) ||
         (req.method === 'DELETE' && session && !session[2])) {
-      const data = await body(req);
+      const data = await body(req, ioc ? 256 * 1024 : 8192);
       if (data.mode !== 'mock' || data.inventory_revision !== cluster.revision) {
         throw new Problem(409, 'REVISION', '模拟模式或清单版本不符，请更新快照');
       }
       if (configuration) {
-        if (Object.keys(data).some(key => !['mode', 'inventory_revision', 'settings'].includes(key))) {
+        const allowed = ['mode', 'inventory_revision', ...(ioc ? ['sample', 'ioc'] :
+          project ? ['settings', 'input_sha256'] : ['settings'])];
+        if (req.url !== path || Object.keys(data).some(key => !allowed.includes(key))) {
           throw new Problem(400, 'UNKNOWN_FIELD', '预览仅允许登记样例的配置字段');
         }
-        return json(res, previewConfiguration(data.settings));
+        if (ioc) return json(res, await previews.importIoc(data));
+        if (project) {
+          const zip = await previews.project(data.settings, data.input_sha256);
+          res.writeHead(200, {
+            'Content-Type': 'application/zip', 'Content-Length': zip.length,
+            'Content-Disposition': `attachment; filename="h723-lab-${data.input_sha256.slice(0, 12)}.zip"`,
+          });
+          return res.end(zip);
+        }
+        return json(res, await previews.preview(data.settings));
       }
       if (preview || deploy || job) {
         const allowed = new Set(['mode', 'inventory_revision', ...(preview
@@ -224,6 +238,7 @@ export function createManager({
       clearInterval(timer);
       clearInterval(poll);
       clearInterval(stages);
+      previews.close();
       queue.db.close();
       cluster.off('event', broadcast);
       for (const socket of sockets.clients) socket.terminate();

@@ -225,20 +225,38 @@
       <div class="sim">合成样例 · 离线</div>
       <button id="close-configuration" aria-label="关闭配置预览"><svg class="icon"><use href="/icons.svg#close"/></svg></button>
     </div>
+    <div class="config-tabs">
+      <button id="native-tab" aria-pressed="true">原生配置</button>
+      <button id="ioc-tab" aria-pressed="false">导入 .ioc</button>
+    </div>
     <div class="config-body">
       <div class="config-intro">
         <strong>h723-lab · node0 · STM32H723ZET6</strong>
-        <p>仅校验登记样例并导出 JSON。修改不影响设备清单或模拟更新任务。</p>
+        <p id="config-caption"></p>
       </div>
+      <div id="ioc-source" hidden>
+        <div id="ioc-pick">
+          <input id="ioc-file" type="file" accept=".ioc" aria-label="选择 .ioc 文件" hidden>
+          <div id="ioc-choice">
+            <button id="choose-ioc" class="button">选择 .ioc 文件</button>
+            <span id="ioc-filename" role="status">尚未选择</span>
+          </div>
+          <button class="button primary" id="ioc-analyze">分析文件</button>
+          <button class="button" id="ioc-sample">载入登记样例</button>
+        </div>
+        <p>UTF-8 文本，最多 128 KiB。仅在点击“分析文件”后将内容发送到本机管理服务。</p>
+        <div id="ioc-report" hidden></div>
+      </div>
+      <div id="config-error" role="alert" hidden></div>
       <div class="config-grid">
         <section>
           <h3>USART3 命令口 <button class="text" id="reset-configuration">恢复样例</button></h3>
           <div id="settings"></div>
           <button id="check-configuration" class="button primary">检查配置</button>
+          <button id="adopt-ioc" class="button primary" hidden>采用候选并复核原生配置</button>
         </section>
         <section>
           <h3>资源检查 <span id="config-status" role="status"></span></h3>
-          <div id="config-error" role="alert" hidden></div>
           <div id="resources"></div>
         </section>
       </div>
@@ -250,6 +268,7 @@
         <div class="config-foot">
           <small id="config-hash"></small>
           <button id="export-configuration" class="button"><svg class="icon"><use href="/icons.svg#export"/></svg>导出 JSON</button>
+          <button id="export-project" class="button primary"><svg class="icon"><use href="/icons.svg#export"/></svg>下载工程 ZIP</button>
         </div>
       </div>
     </div>
