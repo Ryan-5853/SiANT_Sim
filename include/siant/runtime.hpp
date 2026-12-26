@@ -50,6 +50,9 @@ struct Transaction {
     std::uint64_t data_read_bytes = 0, data_write_bytes = 0;
     std::uint64_t ddr_read_bytes = 0, ddr_write_bytes = 0, macs = 0;
     std::vector<Observation> events;
+    // A different batch stopped the shared clock before this one retired.
+    // This is Host state and has no corresponding ISA response status.
+    bool cancelled = false;
 };
 
 // The command transport can inject loss or corruption after serialization.

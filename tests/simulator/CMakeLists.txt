@@ -27,7 +27,7 @@ foreach(group IN ITEMS quantized arbitration plan w8a8)
     add_test(NAME p3.${group} COMMAND siant-tests ${group})
     set_tests_properties(p3.${group} PROPERTIES LABELS p3)
 endforeach()
-foreach(group IN ITEMS timeline variants scaling)
+foreach(group IN ITEMS timeline variants scaling stress interruption)
     add_test(NAME p3.${group}
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/w8a8.py"
                 "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"

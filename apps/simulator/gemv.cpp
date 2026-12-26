@@ -152,7 +152,8 @@ void write_batch(const Transaction& tx, Time start, std::size_t id) {
               << ",\"ready_ns\":" << plus_ns(start, tx.ready_ns)
               << ",\"start_ns\":" << plus_ns(start, tx.start_ns)
               << ",\"end_ns\":" << plus_ns(start, tx.end_ns)
-              << ",\"status\":\"" << name(tx.status) << "\",\"instructions\":" << tx.instructions
+              << ",\"status\":\"" << (tx.cancelled ? "CANCELLED" : name(tx.status))
+              << "\",\"instructions\":" << tx.instructions
               << ",\"request_frames\":" << tx.request_frames << ",\"response_frames\":" << tx.response_frames
               << ",\"request_bytes\":" << tx.request_bytes << ",\"response_bytes\":" << tx.response_bytes
               << ",\"data_read_bytes\":" << tx.data_read_bytes << ",\"data_write_bytes\":" << tx.data_write_bytes
