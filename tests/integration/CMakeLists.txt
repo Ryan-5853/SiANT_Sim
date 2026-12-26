@@ -47,6 +47,9 @@ endif()
 add_test(NAME p6.design_contract
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_design.py")
 set_tests_properties(p6.design_contract PROPERTIES LABELS "p6;integration" TIMEOUT 30)
+add_test(NAME p7.calibration
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_calibration.py" --simulator "${simulator}")
+set_tests_properties(p7.calibration PROPERTIES LABELS "p7;integration" TIMEOUT 120)
 add_test(NAME p6.qwen_storage
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_qwen_assets.py")
 set_tests_properties(p6.qwen_storage PROPERTIES LABELS "p6;model-format" TIMEOUT 30)
