@@ -284,7 +284,7 @@ export class Queue {
     item.diagnostics ??= {};
     const at_ms = this.cluster.clock();
     for (const [key, value] of Object.entries(values)) item.diagnostics[key] = { value, at_ms };
-    this.cluster.observe(item.target_id, 'diagnostic', values, at_ms);
+    if (this.cluster.targets.has(item.target_id)) this.cluster.observe(item.target_id, 'diagnostic', values, at_ms);
   }
 
   #unknownWrite(item) {
@@ -306,7 +306,7 @@ export class Queue {
     if (review) {
       this.router.isolate(item.target_id, '身份或执行结果异常，需复查模拟目标', item.actual_uid);
       this.#held = null;
-    } else this.#unlock(item, !!item.writes);
+    } else if (this.#held) this.#unlock(item, !!(item.writes || item.was_maintenance));
     this.#stop(job, review ? 'needs_review' : 'failed');
   }
 
@@ -324,6 +324,7 @@ export class Queue {
       if (job.firmware_revision !== this.catalog().firmware_revision) {
         throw conflict('FIRMWARE_CHANGED', '执行前固件配置发生变化');
       }
+      item.was_maintenance = target.maintenance;
       this.cluster.maintenance(item.target_id, true);
       this.#held = this.router.hold(job.job_id, item.target_id);
       item.generation = this.#held.generation;
@@ -337,7 +338,7 @@ export class Queue {
     this.router.assertHeld(this.#held);
     if (job.cancel_requested && !item.writes) {
       this.#step(item, item.phase, 'CANCELLED_BEFORE_WRITE');
-      this.#unlock(item);
+      this.#unlock(item, item.was_maintenance);
       item.phase = 'not_run';
       this.#stop(job, 'cancelled');
       return true;
@@ -411,7 +412,7 @@ export class Queue {
       this.#step(item, 'review', 'IDENTITY_RECHECKED', {
         actual_uid: target.expected_uid, generation: this.#held.generation, image_sha256: item.artifact.image_sha256,
       });
-      this.#unlock(item, !!(item.writes || item.write_unknown));
+      this.#unlock(item, !!(item.writes || item.write_unknown || item.was_maintenance));
     } catch (error) {
       this.router.isolate(item.target_id, '复核未完成，保持隔离');
       this.#held = null;

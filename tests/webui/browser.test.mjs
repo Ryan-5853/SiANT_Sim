@@ -26,7 +26,8 @@ async function open(t, width = 1440, height = 960) {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', msg => {
-    if (msg.type() === 'error' && !msg.text().includes('WebSocket connection')) errors.push(msg.text());
+    if (msg.type() === 'error' && !msg.text().includes('WebSocket connection') &&
+        !msg.text().includes('422 (Unprocessable Entity)')) errors.push(msg.text());
   });
   await page.goto(base);
   await page.locator('#connection.connected').waitFor();
@@ -300,4 +301,56 @@ test('mobile shows UID failure, stops other targets, permits review and limits r
   await page.locator('#submit-plan').waitFor();
   assert.equal(await page.locator('#plan-items .job-row').count(), 1);
   assert.match(await page.locator('#plan-items').innerText(), /MCU 01/);
+});
+
+test('configuration preview exports an independently checked JSON, with changes and conflicts', async t => {
+  const { page, service } = await open(t);
+  await page.locator('#open-configuration').click();
+  await page.locator('#config-status.valid').waitFor();
+  await page.locator('#config-rx_stream').selectOption('7');
+  await page.locator('#config-tx_pin').selectOption('PB10');
+  assert.equal(await page.locator('#export-configuration').isVisible(), false);
+  await page.locator('#check-configuration').click();
+  await page.locator('#config-status.valid').waitFor();
+  assert.match(await page.locator('#resources').innerText(), /Stream 7 · IRQ 47/);
+  assert.match(await page.locator('#change-summary').innerText(), /2 项设置变更，9 项资源变化/);
+  await capture(page, 'configuration');
+  const download = page.waitForEvent('download');
+  await page.locator('#export-configuration').click();
+  const stream = await (await download).createReadStream();
+  let raw = '';
+  for await (const chunk of stream) raw += chunk.toString();
+  const report = JSON.parse(raw);
+  assert.equal(report.settings.rx_stream, 7);
+  assert.equal(report.settings.tx_pin, 'PB10');
+  assert.equal(report.deployable, false);
+  assert.equal(report.hardware_verified, false);
+  assert.match(report.input_sha256, /^[a-f0-9]{64}$/);
+  await page.locator('#reset-configuration').click();
+  await page.locator('#config-status.valid').waitFor();
+  assert.equal(await page.locator('#config-rx_stream').inputValue(), '0');
+  assert.equal(service.cluster.jobs.length, 0);
+  assert.equal(service.router.status().owner, null);
+});
+
+test('mobile configuration shows a conflicting DMA stream and corrects a low baud timeout', async t => {
+  const { page } = await open(t, 390, 844);
+  await page.locator('#open-configuration').click();
+  await page.locator('#config-status.valid').waitFor();
+  await page.locator('#config-rx_stream').selectOption('1');
+  await page.locator('#check-configuration').click();
+  await page.locator('#config-status.invalid').waitFor();
+  assert.match(await page.locator('#config-error').innerText(), /STREAM_CONFLICT/);
+  assert.match(await page.locator('#config-error').innerText(), /dma.rx、dma.tx/);
+  assert.equal(await page.locator('#configuration').evaluate(el => el.scrollWidth === el.clientWidth), true);
+  await capture(page, 'configuration-mobile');
+  await page.locator('#config-rx_stream').selectOption('2');
+  await page.locator('#config-baud').selectOption('115200');
+  await page.locator('#check-configuration').click();
+  await page.locator('#config-status.invalid').waitFor();
+  assert.match(await page.locator('#config-error').innerText(), /最少 48 ms/);
+  await page.locator('#config-timeout_ms').selectOption('50');
+  await page.locator('#check-configuration').click();
+  await page.locator('#config-status.valid').waitFor();
+  assert.equal(await page.locator('#export-configuration').isEnabled(), true);
 });

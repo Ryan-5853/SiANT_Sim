@@ -72,6 +72,30 @@ cmake --build tests/webui/build --parallel 4
 ctest --test-dir tests/webui/build -R 'webui.offline|integration.report' --output-on-failure
 ```
 
-## 下一步
+随后补充了预检到提交之间的有效期和摘要变化回归。Linux 35 项测试通过。即使两个运行版本号相同，镜像或输入摘要不同也不能当成已通过的目标。
 
-FW4 原生配置面板待接入。CubeMX、真实 Host、独立遥测、调试板、串口、真实烧录和板级自检均未验证。
+## FW4 · 原生外设配置预览
+
+从总览“外设预览”打开独立面板。服务固定调用 `python3 -B tools/firmware/siant-fw preview`。`POST /api/v1/firmware/preview` 只接受 `mode=mock`、`inventory_revision`、`settings` 三个字段。仅允许登记样例 `h723-lab` 的节点 0。设置可以为空对象，默认值和可选值由固件配置器给出。
+
+| 参数 | 功能 |
+|---|---|
+| `tx_pin`、`rx_pin` | USART3 发送、接收引脚 |
+| `tx_stream`、`rx_stream` | DMA1 两个方向分别选择 Stream |
+| `uart_source`、`baud`、`timeout_ms` | 串口内核时钟、目标波特率与帧超时 |
+
+点击“检查配置”查看 GPIO、时钟、串口分频与误差、DMA 流、IRQ、缓冲区、内存池和应用分区。改变任一设置后立即撤下旧结果，重新检查通过后才允许导出。导出的完整 JSON 保留 `resolved`、`resources`、`capabilities`、`hardware`、`input_sha256`、设置与资源差异。面板不会改写样例、生成工程或创建模拟任务。配置冲突返回 HTTP 422，展示与 CLI 相同的字段、冲突对象和候选项。
+
+验收可把接收 Stream 改为 7，发送引脚改为 PB10。应出现 2 处设置变化、9 处资源差异，接收中断号为 47。收发同时使用 Stream 1 时应提示冲突。115200 波特率配 20 ms 超时会被拒绝，改成 50 ms 后可重新验证。
+
+原生面板接入后，Linux `npm test` 共 39 项通过、0 失败、0 跳过。HTTP 返回的 JSON 已逐字段比对命令行输出，另测不受支持的输入、冲突、低波特率、恢复样例、配置下载和任务隔离。`firmware.preview` 与 `integration.report` 两项 CTest 均通过。浏览器截图为 `configuration.png` 和 `configuration-mobile.png`。
+
+## 最近一次回归
+
+修正取消重试时错误解除原有维护隔离的问题。自检失败或写入结果未知的目标即使再次进入队列，写前取消也要保留维护状态，直到新的自检通过。
+
+在 Linux 执行 `ctest --test-dir tests/webui/build -R '^(firmware.preview|firmware.mock|integration.report|webui.offline)$' --output-on-failure -V`，四项全部通过。其中 `webui.offline` 包含 40 个 Node 测试，40 通过、0 失败、0 跳过，含 11 项 Chromium 交互。测试使用独立临时回环端口，未在后台保留管理进程。
+
+## 待验证
+
+FW4 尚未接入 CubeMX 或在网页中执行工程生成和交叉编译。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
