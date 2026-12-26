@@ -17,3 +17,8 @@ foreach(group IN ITEMS storage windows dot dma commit)
     add_test(NAME p2.${group} COMMAND siant-tests ${group})
     set_tests_properties(p2.${group} PROPERTIES LABELS p2)
 endforeach()
+add_test(NAME p2.gemv
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gemv.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
+            "${PROJECT_SOURCE_DIR}/configs/experiments/p2-gemv.json")
+set_tests_properties(p2.gemv PROPERTIES LABELS p2 TIMEOUT 90)

@@ -21,7 +21,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
-add_executable(siant-sim-engine apps/simulator/main.cpp)
+add_executable(siant-sim-engine apps/simulator/main.cpp apps/simulator/gemv.cpp)
 target_link_libraries(siant-sim-engine PRIVATE siant_core)
 
 # The standard-library CLI and the native engine form a relocatable pair.
