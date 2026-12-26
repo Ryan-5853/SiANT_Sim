@@ -11,6 +11,10 @@ add_test(NAME integration.gemv
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_gemv.py" "${simulator}")
 set_tests_properties(integration.gemv PROPERTIES LABELS "p2;integration" TIMEOUT 90)
 
+add_test(NAME integration.cluster
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_cluster.py" "${simulator}")
+set_tests_properties(integration.cluster PROPERTIES LABELS "p3;integration" TIMEOUT 180)
+
 if(SIANT_TEST_FIRMWARE)
     list(APPEND endpoint_drivers "$<TARGET_FILE:siant-fw-endpoint>")
     add_test(NAME integration.board
