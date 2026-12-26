@@ -154,6 +154,24 @@ class Language(unittest.TestCase):
         self.run_model("tiny-dense", schedule="pipeline", nodes=8, windows_per_node=1, **opts)
         self.assertEqual(logits, [s["logits"] for s in self.validation["steps"]])
 
+    def norm(self):
+        options = dict(precision="w8a8", schedule="pipeline", trace=False, tile_rows=5)
+        streamed = self.run_model("tiny-dense", norm_policy="distributed", **options)
+        cached = self.run_model("tiny-dense", norm_policy="resident", **options)
+        self.assertEqual(streamed["norm_read_bytes"], 5 * 5 * 128)
+        self.assertEqual(cached["norm_read_bytes"], 5 * 128)
+        self.assertEqual(cached["norm_reused_bytes"], 4 * 5 * 128)
+        self.assertEqual(cached["norm_reserved_bytes_per_node"], 2 * 128)
+        self.assertEqual(streamed["ddr_read_bytes"] - cached["ddr_read_bytes"], 4 * 5 * 128)
+        self.assertEqual(streamed["positions"][0]["end_ns"], cached["positions"][0]["end_ns"])
+        self.assertEqual(cached["macs"], streamed["macs"])
+        self.assertLess(cached["sim_time_ns"], streamed["sim_time_ns"])
+        plan = load(self.folder / "plan.json")
+        norms = [o for o in plan["allocations"] if o.get("role") == "norm"]
+        self.assertEqual([g["owner_node"] for g in norms], [0, 1, 2, 3, 0])
+        self.assertEqual(len({(g["owner_node"], g["local_slot"]) for g in norms}), 5)
+        self.run_model("tiny-dense", norm_policy="unknown", code=2)
+
     def invalid(self):
         for changes in (dict(prompt_ids=[]), dict(prompt_ids=[False]), dict(forced_ids=[64]),
                         dict(prompt_ids=[0]*16), dict(kv_block=0), dict(tile_rows=True),

@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from contextlib import ExitStack
 
 from siant_image import load_manifest
-from siant_language import compact, describe_access, host_events
+from siant_language import compact, describe_access, host_events, norm_traffic
 from siant_profile import OPS, STARTS, intersection, ratio, throughput, trace_writer
 
 FRAME_COUNTS = ("request_bytes", "response_bytes", "request_frames", "response_frames",
@@ -133,17 +133,19 @@ class Trace:
 class Metrics:
     """Calculate CPU/DMA overlap per transaction, bounded by its in-frame WAIT."""
 
-    def __init__(self, nodes, trace, allocations):
+    def __init__(self, nodes, trace, allocations, resident):
         self.trace = trace
         self.nodes = nodes
         self.weights = {o["id"]: o["valid_bytes"] for o in allocations if o["initial"] == "image"}
+        self.resident = resident
+        self.norms = {o["id"] for o in allocations if o.get("role") == "norm"}
         for n in nodes:
             n.update(dict.fromkeys((*COUNTS, *NODE_TIMES), 0))
         self.live = {}
         self.occupied = 0
         self.count = Counter(dict.fromkeys((*COUNTS, "kv_read_bytes", "kv_write_bytes",
             "host_read_ns", "host_ddr_read_bytes", "host_sample_ns", "submitted_batches",
-            "weight_read_bytes",
+            "weight_read_bytes", "norm_read_bytes", "norm_reused_bytes",
             "ddr_busy_ns", "ddr_wait_ns", "control_busy_ns", "control_wait_ns"), 0))
         for tag in ("mcu_", "control_"):
             self.count.update({tag + k: 0 for k in FRAME_COUNTS})
@@ -177,6 +179,9 @@ class Metrics:
         n = self.frame(tx)
         if row["tensor"] in self.weights:
             self.count["weight_read_bytes"] += tx["ddr_read_bytes"]
+        loaded, reused = norm_traffic(row, tx, row["position"], self.resident, self.norms)
+        self.count["norm_read_bytes"] += loaded
+        self.count["norm_reused_bytes"] += reused
         if row["tensor"] in ("Kcache", "Vcache"):
             self.count["kv_read_bytes"] += tx["ddr_read_bytes"]
             self.count["kv_write_bytes"] += tx["ddr_write_bytes"]
@@ -282,7 +287,7 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
         obj["key"] = f"{scope}{obj['space']}.{obj['id']}"
         if obj["node"] is not None:
             local[obj["node"]].append(obj)
-    metrics = Metrics(header["nodes"], trace, allocations)
+    metrics = Metrics(header["nodes"], trace, allocations, header["norm_policy"] == "resident")
     order = Counter()
     suffix = "" if ex["repetitions"] == 1 else f"-{repetition}"
     ledger = "batches" + suffix + ".jsonl"
@@ -366,6 +371,7 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
     if repetition == 1:
         plan = dict(schema_version="0.1", workload=ex["workload"], model=model,
                     schedule=run["schedule"], windows_per_node=run["windows_per_node"],
+                    norm_policy=run["norm_policy"],
                     hardware_id=hw["id"], isa_version=hw["isa_version"], allocations=allocations,
                     positions=positions, batches_file=ledger, batch_count=run["batch_count"],
                     services=["resource", "ready_ns", "start_ns", "end_ns", "instruction_or_65535"])

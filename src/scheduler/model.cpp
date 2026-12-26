@@ -24,25 +24,31 @@ public:
         const auto& m = model_;
         matrix("model.embed_tokens.weight", m.vocabulary, m.hidden, true);
         const Size kv = m.kv_heads * m.dim;
+        Size norm = 0;
         for (Size layer = 0; layer < m.layers; ++layer) {
             const auto prefix = layer_name(layer, "");
-            add(prefix + "input_layernorm.weight", Role::norm, 1, m.hidden);
+            add(prefix + "input_layernorm.weight", Role::norm, 1, m.hidden, Type::f32, norm++);
             matrix(prefix + "self_attn.q_proj.weight", m.hidden, m.hidden);
             matrix(prefix + "self_attn.k_proj.weight", kv, m.hidden);
             matrix(prefix + "self_attn.v_proj.weight", kv, m.hidden);
             matrix(prefix + "self_attn.o_proj.weight", m.hidden, m.hidden);
-            add(prefix + "post_attention_layernorm.weight", Role::norm, 1, m.hidden);
+            add(prefix + "post_attention_layernorm.weight", Role::norm, 1, m.hidden, Type::f32, norm++);
             matrix(prefix + "mlp.gate_proj.weight", m.intermediate, m.hidden);
             matrix(prefix + "mlp.up_proj.weight", m.intermediate, m.hidden);
             matrix(prefix + "mlp.down_proj.weight", m.hidden, m.intermediate);
         }
-        add("model.norm.weight", Role::norm, 1, m.hidden);
+        add("model.norm.weight", Role::norm, 1, m.hidden, Type::f32, norm);
         layout_.image_bytes = layout_.ddr_bytes;
         add("rope", Role::rotation, m.capacity, m.dim);
         for (auto id : {"Kcache", "Vcache"})
             add(id, Role::cache, m.layers * m.kv_heads * m.capacity, m.dim);
         for (auto id : {"input", "u", "o", "down", "final"})
             add(id, Role::scratch, 1, m.hidden);
+        // A DDR output slice has exactly one publishing Fabric endpoint.
+        // The final normalizer already has its own "final" destination.
+        if (layout_.options.norms != NormPolicy::stream)
+            for (Size owner = 1; owner < std::min(2 * m.layers, layout_.options.nodes); ++owner)
+                add("u." + std::to_string(owner), Role::scratch, 1, m.hidden);
         for (auto id : {"gate", "up", "product"})
             add(id, Role::scratch, 1, m.intermediate);
         add("logits", Role::scratch, 1, m.vocabulary);
@@ -128,6 +134,15 @@ private:
             bind("U", 4, false);
         }
         if (unpacked) bind("decoded", unpacked, false);
+        if (opt.norms == NormPolicy::resident) {
+            // Equal-sized pools on all nodes. Charge the unused final slot
+            // too when the number of gains is not a multiple of node count.
+            const auto start = layout_.peak_axi;
+            const auto slots = (2 * m.layers + opt.nodes) / opt.nodes;
+            for (Size slot = 0; slot < slots; ++slot)
+                bind("resident_norm." + std::to_string(slot), 4 * m.hidden);
+            layout_.norm_reserved_bytes = layout_.peak_axi - start;
+        }
     }
 
     Layout& layout_;
@@ -210,6 +225,14 @@ Model smollm2(Precision precision) {
 std::string layer_name(Size layer, std::string_view suffix) {
     return "model.layers." + std::to_string(layer) + "." + std::string(suffix);
 }
+std::string_view name(NormPolicy policy) {
+    switch (policy) {
+    case NormPolicy::stream: return "stream";
+    case NormPolicy::distributed: return "distributed";
+    case NormPolicy::resident: return "resident";
+    }
+    throw std::invalid_argument("unsupported normalization placement");
+}
 std::string_view name(Strategy strategy) {
     switch (strategy) {
     case Strategy::serial: return "serial";
@@ -257,6 +280,15 @@ const Tensor& Layout::tensor(std::string_view id) const {
     if (it == indices.end()) throw std::invalid_argument("unknown tensor " + std::string(id));
     return tensors.at(it->second);
 }
+Size Layout::norm_owner(const Tensor& gain) const {
+    if (gain.role != Role::norm) throw std::invalid_argument("expected normalization weight");
+    return options.norms == NormPolicy::stream ? 0 : gain.ordinal % options.nodes;
+}
+std::string Layout::norm_slot(const Tensor& gain) const {
+    if (gain.role != Role::norm) throw std::invalid_argument("expected normalization weight");
+    if (options.norms != NormPolicy::resident) return "G";
+    return "resident_norm." + std::to_string(gain.ordinal / options.nodes);
+}
 Region Layout::local(std::string_view id) const {
     for (const auto& obj : locals) if (obj.name == id) return obj.region;
     throw std::invalid_argument("unknown local object " + std::string(id));
@@ -278,6 +310,7 @@ Layout make_layout(Model model, Options options, const Hardware& hw) {
         model.capacity != spec.capacity || model.epsilon != spec.epsilon || model.theta != spec.theta)
         throw std::invalid_argument("model shape does not match a supported profile");
     (void)name(options.strategy);
+    (void)name(options.norms);
     if (!options.nodes || options.nodes > 8 || !options.block || options.block > model.capacity ||
         !options.tile_rows || !options.windows_per_node ||
         options.windows_per_node > (options.grouped() ? 2u : 1u) ||

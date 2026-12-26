@@ -70,11 +70,20 @@ def host_events(token, size, serial):
             dict(common, time_ns=end, type="transfer_end", step=serial + 2))
 
 
+def norm_traffic(batch, tx, position, resident, norms):
+    loaded = tx["ddr_read_bytes"] if batch["tensor"] in norms else 0
+    reused = 0
+    if position and resident and tx["status"] == "OK":
+        reused = sum(4 * r["args"][3] * r["args"][4] for r in batch["records"] if r["op"] == 38)
+    return loaded, reused
+
+
 def unpack(run):
     model = run.pop("model")
     events, steps, batches = [], [], []
     plan = dict(schema_version="0.1", workload=model["id"], model=model,
                 schedule=run["schedule"], windows_per_node=run["windows_per_node"],
+                norm_policy=run["norm_policy"],
                 allocations=run.pop("allocations"), batches=[], positions=[])
     local = defaultdict(list)
     for obj in plan["allocations"]:
@@ -82,11 +91,13 @@ def unpack(run):
         obj["key"] = f"{scope}{obj['space']}.{obj['id']}"
         if obj["node"] is not None:
             local[obj["node"]].append(obj)
+    norms = {o["id"] for o in plan["allocations"] if o.get("role") == "norm"}
     sequence = defaultdict(int)
     serial = 0
     run.update(numeric_checked=False, numeric_valid=None, output_hex=None,
                host_ddr_read_bytes=0, host_read_ns=0, host_sample_ns=0,
-               kv_read_bytes=0, kv_write_bytes=0, failed_batch=None)
+               kv_read_bytes=0, kv_write_bytes=0, failed_batch=None,
+               norm_read_bytes=0, norm_reused_bytes=0)
     startup = run.pop("startup")
     if startup is not None:
         batches.append(startup)
@@ -98,6 +109,9 @@ def unpack(run):
         for entry in step.pop("batches"):
             tx = entry.pop("tx")
             if tx is not None:
+                loaded, reused = norm_traffic(entry, tx, position, run["norm_policy"] == "resident", norms)
+                run["norm_read_bytes"] += loaded
+                run["norm_reused_bytes"] += reused
                 if entry["tensor"] in ("Kcache", "Vcache"):
                     run["kv_read_bytes"] += tx["ddr_read_bytes"]
                     run["kv_write_bytes"] += tx["ddr_write_bytes"]

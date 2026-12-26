@@ -263,4 +263,59 @@ void decoder_schedule() {
     hw.pools.axi_bytes = 196608;
     CHECK(rejects({4, 128, 128, Strategy::pipeline, 2}, hw));
 }
+
+void norm_placement() {
+    const Prompt prefix{{2, 5, 7}, {1, 9}, {}, 0, {}};
+    for (auto precision : {Precision::f32, Precision::w8a8, Precision::w4a8}) {
+        const auto model = tiny("tiny-dense", precision);
+        Options o{4, 2, 5, Strategy::pipeline, 2, NormPolicy::distributed};
+        auto streamed = make_layout(model, o, {});
+        o.norms = NormPolicy::resident;
+        const auto kept = make_layout(model, o, {});
+        EQ(kept.norm_reserved_bytes, 2u * 128u);
+        EQ(kept.peak_axi - streamed.peak_axi, kept.norm_reserved_bytes);
+        EQ(kept.peak_dtcm, streamed.peak_dtcm);
+        Trial baseline(streamed, prefix, true), cached(kept, prefix, true);
+        same_trace(cached, Trial(kept, prefix, false));
+        EQ(baseline.steps[0].end_ns, cached.steps[0].end_ns);
+        for (Size i = 0; i < cached.steps.size(); ++i) {
+            const auto& a = baseline.steps[i];
+            const auto& b = cached.steps[i];
+            CHECK(a.logits == b.logits);
+            for (Size l = 0; l < model.layers; ++l)
+                CHECK(a.checkpoints[l].x == b.checkpoints[l].x);
+            Size loads = 0;
+            for (Size j = 0; j < b.program.batches.size(); ++j) {
+                const auto& batch = b.program.batches[j];
+                const auto& tag = b.program.marks[j].tensor;
+                if (tag.empty()) continue;
+                const auto& t = kept.tensor(tag);
+                if (t.role != Role::norm || batch.records[0].op != Op::load) continue;
+                EQ(batch.endpoint, kept.norm_owner(t));
+                EQ(batch.records[0].a[0], kept.local(kept.norm_slot(t)).address);
+                ++loads;
+            }
+            EQ(loads, i == 0 ? 5u : 0u);
+        }
+        // Losing the first gain's response poisons the session. A new
+        // session pays the initial transfer cost, regardless of old bytes.
+        Session broken(kept, {}, {}, true);
+        EQ(broken.start().status, Status::ok);
+        const auto gain = kept.local("resident_norm.0").address;
+        auto failure = broken.submit(2, "prefill", [=](Size, const LogicalBatch& b) -> ReplyFilter {
+            const auto& op = b.records[0];
+            if (op.op == Op::load && op.a[0] == gain)
+                return [](std::uint64_t, Bytes&) { return false; };
+            return {};
+        });
+        EQ(failure.schedule.status, Status::timeout);
+        CHECK(!broken.ready());
+        EQ(broken.past(), 0u);
+        Session fresh(kept, {}, {}, true);
+        EQ(fresh.start().status, Status::ok);
+        auto first = fresh.submit(2, "prefill");
+        EQ(first.end_ns, cached.steps[0].end_ns);
+        CHECK(first.logits == cached.steps[0].logits);
+    }
+}
 } // namespace test

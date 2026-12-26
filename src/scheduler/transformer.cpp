@@ -27,18 +27,18 @@ public:
         for (Size layer = 0; layer < model_.layers; ++layer) {
             mark_.layer = layer;
             const auto prefix = layer_name(layer, "");
-            norm(previous, prefix + "input_layernorm.weight", "u", "input_norm");
+            const auto qkv = normalized(previous, prefix + "input_layernorm.weight", "input_norm");
             const auto att = prefix + "self_attn.";
-            linear("u", att + "q_proj.weight", prefix + "q", "q_proj");
-            linear("u", att + "k_proj.weight", prefix + "k_raw", "k_proj");
-            linear("u", att + "v_proj.weight", prefix + "v", "v_proj");
+            linear(qkv, att + "q_proj.weight", prefix + "q", "q_proj");
+            linear(qkv, att + "k_proj.weight", prefix + "k_raw", "k_proj");
+            linear(qkv, att + "v_proj.weight", prefix + "v", "v_proj");
             attention(layer, prefix);
             linear(prefix + "heads", att + "o_proj.weight", "o", "o_proj");
             residual(previous, "o", prefix + "h", "attention_residual");
-            norm(prefix + "h", prefix + "post_attention_layernorm.weight", "u", "post_norm");
+            const auto ffn = normalized(prefix + "h", prefix + "post_attention_layernorm.weight", "post_norm");
             const auto mlp = prefix + "mlp.";
-            linear("u", mlp + "gate_proj.weight", "gate", "gate_proj");
-            linear("u", mlp + "up_proj.weight", "up", "up_proj");
+            linear(ffn, mlp + "gate_proj.weight", "gate", "gate_proj");
+            linear(ffn, mlp + "up_proj.weight", "up", "up_proj");
             product();
             linear("product", mlp + "down_proj.weight", "down", "down_proj");
             previous = prefix + "x";
@@ -56,9 +56,10 @@ private:
     // Each phase joins only the final batches of its participating nodes.
     // Serial experiments additionally chain participating nodes in order.
     // Window assignments and generations persist over token boundaries.
-    template<class Action> void phase(std::string_view stage, Size nodes, Action action) {
+    template<class Action> void phase(std::string_view stage, Size nodes, Action action, Size first = 0) {
         std::vector<Size> released;
-        for (node_ = 0; node_ < nodes; ++node_) {
+        for (Size rank = 0; rank < nodes; ++rank) {
+            node_ = first + rank;
             auto before = p_.batches.size();
             mark_ = {mark_.layer, std::string(stage), {}, {}, {}, 0};
             block_.reset();
@@ -143,15 +144,26 @@ private:
             } else write("input", "W");
         });
     }
+    std::string normalized(std::string_view x, std::string_view gain, std::string_view stage) {
+        const auto owner = layout_.norm_owner(tensor(gain));
+        const auto output = owner ? "u." + std::to_string(owner) : "u";
+        norm(x, gain, output, stage);
+        return output;
+    }
     void norm(std::string_view x, std::string_view gain, std::string_view out,
               std::string_view stage) {
+        const auto& weight = tensor(gain);
+        const auto slot = layout_.norm_slot(weight);
         phase(stage, 1, [&] {
             read(x, "X");
-            read(gain, "G");
-            compute({{Op::rmsnorm, {address("Y"), address("X"), address("G"),
+            // Only an already committed first position permits reuse. A
+            // failed session cannot resume, and RESET clears local validity.
+            if (!p_.position || layout_.options.norms != NormPolicy::resident)
+                read(gain, slot);
+            compute({{Op::rmsnorm, {address("Y"), address("X"), address(slot),
                                     1, model_.hidden, bits(model_.epsilon)}, 1}});
             write(out, "Y");
-        });
+        }, layout_.norm_owner(weight));
     }
     void residual(std::string_view x, std::string_view y, std::string_view out,
                   std::string_view stage) {

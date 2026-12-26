@@ -35,6 +35,12 @@ add_test(NAME p6.schedule_cli
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
             "${PROJECT_SOURCE_DIR}/configs/experiments" "Language.schedule")
 set_tests_properties(p6.schedule_cli PROPERTIES LABELS "p6" TIMEOUT 300)
+add_test(NAME p6.norm_placement COMMAND siant-tests norm_placement)
+add_test(NAME p6.norm_cli
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/language.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
+            "${PROJECT_SOURCE_DIR}/configs/experiments" "Language.norm")
+set_tests_properties(p6.norm_placement p6.norm_cli PROPERTIES LABELS "p6" TIMEOUT 180)
 foreach(group IN ITEMS gemm vector norm quantize attention llama_layout transformer_plan
                        tiny_zero tiny_dense session)
     add_test(NAME p4.${group} COMMAND siant-tests ${group})

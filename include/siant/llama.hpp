@@ -11,6 +11,7 @@ namespace siant::llama {
 using Size = std::uint32_t;
 enum class Precision { f32, w8a8, w4a8 };
 enum class Strategy { serial, row_sharded, batched, pipeline };
+enum class NormPolicy { stream, distributed, resident };
 enum class Type { f32, i8, i4 };
 enum class Role { matrix, scale, norm, rotation, cache, scratch };
 
@@ -29,6 +30,7 @@ Model smollm2(Precision precision);
 std::string layer_name(Size layer, std::string_view suffix);
 std::string_view name(Precision precision);
 std::string_view name(Strategy strategy);
+std::string_view name(NormPolicy policy);
 std::string_view name(Type type);
 std::string_view name(Role role);
 
@@ -36,6 +38,7 @@ struct Options {
     Size nodes = 4, block = 2, tile_rows = 16;
     Strategy strategy = Strategy::row_sharded;
     Size windows_per_node = 1;
+    NormPolicy norms = NormPolicy::stream;
     bool grouped() const { return strategy == Strategy::batched || strategy == Strategy::pipeline; }
     Size windows() const { return nodes * windows_per_node; }
 };
@@ -44,7 +47,7 @@ struct Tensor {
     Role role;
     Type type;
     Size rows, columns;
-    Size ordinal; // synthetic matrix order, shared with its optional scale
+    Size ordinal; // 1-based matrix/scale or 0-based normalization order
     SharedRegion region;
     Size stride() const { return region.size / rows; }
     SharedRegion slice(Size first, Size count) const;
@@ -62,9 +65,12 @@ struct Layout {
     std::map<std::string, std::size_t, std::less<>> indices;
     std::vector<Local> locals;
     Size peak_axi = 0, peak_dtcm = 0;
+    Size norm_reserved_bytes = 0;
     std::uint64_t image_bytes = 0, ddr_bytes = 0;
     const Tensor& tensor(std::string_view id) const;
     Region local(std::string_view id) const;
+    Size norm_owner(const Tensor& gain) const;
+    std::string norm_slot(const Tensor& gain) const;
     SharedRegion cache(bool key, Size layer, Size head, Size first, Size count) const;
 };
 Layout make_layout(Model model, Options options, const Hardware& hw);

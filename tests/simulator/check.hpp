@@ -52,4 +52,5 @@ void tiny_zero();
 void tiny_dense();
 void session();
 void decoder_schedule();
+void norm_placement();
 } // namespace test

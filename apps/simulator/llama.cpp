@@ -65,6 +65,9 @@ void allocations(const Layout& layout) {
         std::cout << obj.columns << "],\"scale\":";
         if (obj.type == Type::f32) std::cout << "null";
         else std::cout << '"' << obj.name << ".scale\"";
+        if (obj.role == Role::norm)
+            std::cout << ",\"owner_node\":" << layout.norm_owner(obj)
+                      << ",\"local_slot\":\"" << layout.norm_slot(obj) << "\"";
         std::cout << '}';
     }
     for (Size i = 0; i < layout.options.nodes; ++i) {
@@ -209,6 +212,8 @@ int run_llama(const Hardware& hw, Policy policy, bool numeric, Model model, Opti
               << ",\"window_count\":" << hw.storage.windows
               << ",\"window_bytes\":" << hw.storage.window_bytes
               << ",\"schedule\":\"" << name(options.strategy) << "\""
+              << ",\"norm_policy\":\"" << name(options.norms) << "\""
+              << ",\"norm_reserved_bytes_per_node\":" << layout.norm_reserved_bytes
               << ",\"ddr_allocated_bytes\":" << layout.ddr_bytes
               << ",\"kv_capacity_bytes\":" << 2ull * layout.tensor("Kcache").region.size
               << ",\"nodes\":[";
