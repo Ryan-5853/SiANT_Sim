@@ -4,10 +4,12 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Cluster, Problem } from './cluster.mjs';
+import { Arbiter } from './debug/arbiter.mjs';
 
 const routes = new Map([
   ['/', 'index.html'], ['/style.css', 'style.css'], ['/app.mjs', 'app.mjs'],
   ['/state.mjs', 'state.mjs'], ['/icons.svg', 'icons.svg'],
+  ['/terminal.mjs', 'terminal.mjs'], ['/terminal.css', 'terminal.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
 
@@ -44,6 +46,7 @@ async function body(req) {
 }
 
 export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
+  const router = new Arbiter(cluster);
   async function handle(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -65,12 +68,26 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
       if (target) return json(res, cluster.get(target[1]));
     }
     const refresh = /^\/api\/v1\/targets\/([\w-]+)\/refresh$/.exec(path);
-    if (req.method === 'POST' && refresh) {
+    const session = /^\/api\/v1\/sessions\/([\w-]+)(?:\/(messages|renew))?$/.exec(path);
+    if ((req.method === 'POST' && (refresh || session || path === '/api/v1/sessions')) ||
+        (req.method === 'DELETE' && session && !session[2])) {
       const data = await body(req);
       if (data.mode !== 'mock' || data.inventory_revision !== cluster.revision) {
         throw new Problem(409, 'REVISION', '模拟模式或清单版本不符，请更新快照');
       }
-      return json(res, cluster.refresh(refresh[1]));
+      if (refresh) return json(res, router.refresh(refresh[1]));
+      if (!session) {
+        if (data.queue !== false) throw new Problem(400, 'NO_QUEUE', '交互终端仅支持立即申请');
+        return json(res, router.acquire(data.target_id, data.role), 201);
+      }
+      if (data.session_id !== session[1]) {
+        throw new Problem(409, 'STALE_SESSION', '请求路径与会话不一致');
+      }
+      const binding = { session_id: session[1], generation: data.generation, target_id: data.target_id };
+      const token = /^Bearer ([\w-]+)$/.exec(req.headers.authorization)?.[1];
+      if (session[2] === 'messages') return json(res, router.exchange(binding, token, data));
+      if (session[2] === 'renew') return json(res, router.renew(binding, token));
+      if (req.method === 'DELETE') return json(res, router.release(binding, token));
     }
     throw new Problem(404, 'NOT_FOUND', '此接口不可用');
   }
@@ -103,7 +120,19 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
       for (const event of events) ws.send(JSON.stringify(event));
       ws.send(JSON.stringify({ event_type: 'ready', service_id: cluster.serviceId,
         cursor: String(cluster.cursor), server_time_ms: cluster.clock() }));
-      ws.on('message', () => ws.close(1008));
+      ws.on('message', (bytes, binary) => {
+        if (binary) return ws.close(1008);
+        try {
+          const input = JSON.parse(bytes.toString());
+          if (input.action !== 'subscribe') return ws.close(1008);
+          const response = router.subscribe(input, input.token, input.after);
+          ws.binding = { session_id: input.session_id, generation: input.generation, target_id: input.target_id };
+          ws.send(JSON.stringify(response));
+        } catch {
+          ws.binding = null;
+          ws.send(JSON.stringify({ event_type: 'terminal.denied' }));
+        }
+      });
     });
   });
   const broadcast = event => {
@@ -114,20 +143,36 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
     }
   };
   cluster.on('event', broadcast);
+  router.on('frame', frame => {
+    for (const ws of sockets.clients) {
+      const binding = ws.binding;
+      if (!binding || frame.session_id !== binding.session_id ||
+          frame.generation !== binding.generation || frame.target_id !== binding.target_id) continue;
+      if (ws.bufferedAmount > 256 * 1024) ws.close(1013, 'slow consumer');
+      else if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
+    }
+  });
 
-  let timer;
+  let timer, poll;
   return {
-    server, cluster,
+    server, cluster, router,
     async start(port = 8787) {
       await new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(port, '127.0.0.1', resolve);
       });
-      if (tickMs) timer = setInterval(() => cluster.hostTick(), tickMs);
+      if (tickMs) {
+        timer = setInterval(() => cluster.hostTick(), tickMs);
+        poll = setInterval(() => {
+          try { router.tick(); }
+          catch (error) { console.error('MockRouter', error.message); }
+        }, 250);
+      }
       return `http://127.0.0.1:${server.address().port}`;
     },
     async stop() {
       clearInterval(timer);
+      clearInterval(poll);
       cluster.off('event', broadcast);
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();

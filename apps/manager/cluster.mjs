@@ -15,7 +15,7 @@ const fixture = [
   // id, board, slot, node, role, source, state, build observed at boot
   ['sim-a', 'B01', 'U1', 0, 'console', 'host', 'RUNNING', 'cmd.042'],
   ['sim-b', 'B01', 'U2', 1, 'console', 'host', 'READY', 'cmd.042'],
-  ['sim-c', 'B02', 'U1', 2, 'siant', 'host', 'READY', 'cmd.041'],
+  ['sim-c', 'B02', 'U1', 2, 'siant', 'report', 'READY', 'cmd.041'],
   ['sim-d', 'B03', 'U1', 3, 'unknown', 'report', 'READY', null],
   ['sim-e', 'B04', 'U1', 4, 'siant', 'host', 'FAULT', 'cmd.042'],
 ];
@@ -41,6 +41,7 @@ export class Cluster extends EventEmitter {
         this.boards.push(board);
       }
       board.target_ids.push(id);
+      const safeProbe = id === 'sim-c';
       const target = {
         target_id: id, mode: 'mock', board_id, mcu_slot, node_id,
         name: `MCU ${String(node_id).padStart(2, '0')}`, endpoint: node_id,
@@ -48,11 +49,14 @@ export class Cluster extends EventEmitter {
         mapping_revision: this.revision, uart_role, router_id: 'mock-01',
         expected_uid: `DEMO-UID-${id.slice(-1).toUpperCase()}`,
         planned_build: 'cmd.042', maintenance: false, revision: '0', fields: {},
-        refresh: source === 'host' ? 'host' : null,
-        refresh_reason: source === 'host' ? null : '串口用途未知，未声明安全探测能力',
+        safe_probe: safeProbe,
+        refresh: safeProbe ? 'report' : source === 'host' ? 'host' : null,
+        refresh_reason: id === 'sim-d' ? '串口用途未知，未声明安全探测能力' : null,
+        terminal_reason: id === 'sim-e' ? 'Host 持有命令链路，未移交控制权' :
+          id === 'sim-d' ? '串口用途未知，禁止写入' : null,
       };
       this.targets.set(id, target);
-      const at = clock() - (source === 'report' ? 96000 : 0);
+      const at = clock() - (id === 'sim-d' ? 96000 : 0);
       this.observe(id, source, {
         state, communication: 'online',
         ...(id === 'sim-a' ? { task: 'GEMV', progress: 16 } : {}),

@@ -64,3 +64,50 @@ test('WebSocket resumes from a snapshot, preserves event revisions and signals g
   assert.equal((await events('different', '0'))[0].event_type, 'gap');
   await assert.rejects(events(start.service_id, '1', 'http://example.invalid'));
 });
+
+test('two simultaneous API clients cannot share a writer, mutate bindings or read a private stream', async t => {
+  const { request, base, cluster } = await setup(t);
+  const initial = { mode: 'mock', inventory_revision: cluster.revision, role: 'console', queue: false };
+  const outcomes = await Promise.all(['sim-a', 'sim-b'].map(target_id => request('/sessions', { ...initial, target_id })));
+  assert.deepEqual(outcomes.map(r => r.status).sort(), [201, 409]);
+  const current = await outcomes.find(r => r.status === 201).json();
+  const binding = { session_id: current.session_id, generation: current.generation, target_id: current.target_id };
+  const sessionPath = '/api/v1/sessions/' + current.session_id;
+  const operation = (action, token, fields = {}) => fetch(base + sessionPath + action, {
+    method: action ? 'POST' : 'DELETE',
+    headers: { 'Content-Type': 'application/json', Origin: base, Authorization: 'Bearer ' + token },
+    body: JSON.stringify({ ...initial, ...binding, ...fields }),
+  });
+  const message = { length: 1, format: 'hex', hex: '7f', client_message_id: 'one' };
+  assert.equal((await operation('/messages', 'unknown', message)).status, 403);
+  assert.equal((await operation('/messages', current.token, { ...message, session_id: 'old' })).status, 409);
+  assert.equal((await operation('/messages', current.token, { ...message, generation: '0' })).status, 409);
+  assert.equal((await operation('/messages', current.token, { ...message, target_id: 'sim-d' })).status, 409);
+  assert.equal((await operation('', 'unknown')).status, 403);
+  assert.equal((await operation('/renew', current.token)).status, 200);
+  assert.equal((await operation('/messages', current.token, message)).status, 200);
+  assert.equal((await (await operation('/messages', current.token, message)).json()).duplicate, true);
+
+  const subscribe = token => new Promise((resolve, reject) => {
+    const url = base.replace('http:', 'ws:') + '/api/v1/events?' +
+      new URLSearchParams({ service_id: cluster.serviceId, cursor: String(cluster.cursor) });
+    const ws = new WebSocket(url, { origin: base });
+    ws.on('error', reject);
+    ws.on('message', raw => {
+      const data = JSON.parse(raw);
+      if (data.event_type === 'ready') {
+        ws.send(JSON.stringify({ ...binding, action: 'subscribe', token, after: 0 }));
+      } else {
+        ws.close();
+        resolve(data);
+      }
+    });
+  });
+  const unauthorized = await subscribe('unknown');
+  assert.deepEqual(unauthorized, { event_type: 'terminal.denied' });
+  const privateLog = await subscribe(current.token);
+  assert.deepEqual(privateLog.frames.map(f => f.direction), ['tx', 'rx']);
+  assert.equal((await operation('', current.token)).status, 200);
+  assert.equal((await operation('/messages', current.token, message)).status, 409);
+  assert.equal((await operation('', current.token)).status, 409);
+});
