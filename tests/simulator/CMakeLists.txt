@@ -33,6 +33,15 @@ if(SIANT_MODEL_DIR AND SIANT_REFERENCE_PYTHON)
         LABELS "p6;model-assets" TIMEOUT 2400 RUN_SERIAL TRUE)
 endif()
 
+set(SIANT_PAIRED_SWEEP_DIR "" CACHE PATH "Optional 53-point paired sweep evidence")
+set(SIANT_PAIRED_BASELINE_DIR "" CACHE PATH "Optional original 43-point extended decoder sweep")
+if(SIANT_PAIRED_SWEEP_DIR AND SIANT_PAIRED_BASELINE_DIR)
+    add_test(NAME p6.paired_scan_evidence
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/paired_scan.py"
+                "${SIANT_PAIRED_SWEEP_DIR}" "${SIANT_PAIRED_BASELINE_DIR}" "Sweep.evidence")
+    set_tests_properties(p6.paired_scan_evidence PROPERTIES LABELS "p6;model-assets" TIMEOUT 300)
+endif()
+
 add_executable(siant-qwen-test qwen.cpp)
 add_executable(siant-qwen-device-test qwen_device.cpp)
 target_link_libraries(siant-qwen-device-test PRIVATE siant_qwen_device)

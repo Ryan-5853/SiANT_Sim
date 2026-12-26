@@ -18,6 +18,12 @@ SIMULATOR = Path(sys.argv.pop(1)).resolve()
 IMAGES = Path(sys.argv.pop(1)).resolve()
 
 
+def expected():
+    with (Path(__file__).with_name("paired_w8_reference.csv")).open(
+            encoding="utf-8", newline="") as fd:
+        return list(csv.DictReader(fd))
+
+
 class Sweep(unittest.TestCase):
     def matrix(self):
         self.assertEqual(len(sweep.ORIGINAL), 43)
@@ -50,6 +56,17 @@ class Sweep(unittest.TestCase):
         self.assertTrue(all(p.window_bytes == 32768 for p in paired
                             if p.nodes == 2 and p.norm == "resident"))
         self.assertEqual(len([p for p in points if p.key in sweep.ORIGINAL]), 20)
+        fixed = expected()
+        self.assertEqual([row["key"] for row in fixed], [p.key for p in points])
+        for point, row in zip(points, fixed, strict=True):
+            self.assertEqual((point.schedule, point.norm), (row["schedule"], row["norm"]))
+            self.assertEqual((point.nodes, point.windows, point.window_bytes, point.baud,
+                              point.data, point.ddr),
+                             tuple(int(row[k]) for k in ("nodes", "windows", "window_bytes",
+                                                         "baud", "data_Bps", "ddr_peak_Bps")))
+            self.assertRegex(row["ledger_sha256"], r"^[0-9a-f]{64}$")
+            self.assertLess(int(row["ttft_ns"]), int(row["sim_time_ns"]))
+            self.assertLessEqual(int(row["peak_axi_bytes"]), 256 * 1024)
         with self.assertRaises(ValueError):
             sweep.plan("unknown")
 
@@ -67,6 +84,23 @@ class Sweep(unittest.TestCase):
             self.command(target, "--audit", code=2)
             self.command(target, "--scope", "extended", code=2)
             self.assertFalse(target.exists())
+
+    def evidence(self):
+        # This test takes the 53- and 43-design directories instead of
+        # simulator and model arguments. Both sources stay read-only.
+        directory, old = SIMULATOR, IMAGES
+        self.command(directory, "--audit", "--baseline", old)
+        data = json.loads((directory / "paired.json").read_text(encoding="utf-8"))
+        self.assertEqual((data["designs"], data["pairs"], data["legacy_verified"]), (53, 24, 43))
+        self.assertEqual(data["numeric_elements"], 53 * 8 * 147072)
+        self.assertEqual(len(data["legacy_matched"]), 20)
+        self.assertFalse(data["measured_hardware"])
+        with (directory / "metrics.csv").open(encoding="utf-8", newline="") as src:
+            rows = list(csv.DictReader(src))
+        for fixed, row, index in zip(expected(), rows, data["results"], strict=True):
+            self.assertEqual(index["key"], row["key"])
+            row["ledger_sha256"] = index["ledger_sha256"]
+            self.assertEqual({key: row[key] for key in fixed}, fixed)
 
     def assets(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="paired scan ") as tmp:

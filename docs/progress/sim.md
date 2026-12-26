@@ -231,3 +231,39 @@ build/qwen/bin/siant-qwen-layer --stack "$Q/qwen-decoder-w8a8-v1" --execution po
 - 每精度比较 4,255,744 个值，含全部 1,986,560 个 logits。F32 对 Transformers 5.4.0 CPU eager 的容差为 `1e-4 + 1e-3 * abs(reference)`，无超限，最大绝对误差 0.0001039505，误差与容差比最大 0.467677。量化路径按完整激活向量计算动态 I8 尺度，整型点积后依次乘权重和激活尺度，I4 偶数列在低半字节，共享词表始终用 I8。W8A8 和 W4A8 对各自有序 CPU 量化参考的 17,022,976 B 及 1,496 个尺度各自完全相同。F32 与 W8A8 的逐位置 top1 都是 `[220,11,440,506,1788,14034,13,561]`，W4A8 为 `[69153,3202,440,220,2526,14034,13,561]`。量化实现一致性与相对 F32 的质量变化需分别评价。
 - 正常 8 位置 `--execution position` 的 `external_tensor_bytes` 按权重实际读取、嵌入取行、双版本状态和历史、KV 读写及回滚清零计算，排除宿主检查点、加载验证和邻接激活临时向量。F32、W8A8、W4A8 分别为 24,402,782,208、6,378,033,184、4,387,573,792 B。每步循环投影的权重片上限 65,536 B，含行尺度和输入输出的单核操作数峰值分别为 73,760、68,244、68,388 B。宿主仍能持有整个当前层，不能把该指标当作全局片上峰值。
 - Release 配置中含全部可选 Qwen 快照的 12 项测试通过。C11 内核独立原生测试和 ASan/UBSan 通过。Cortex-M7 硬浮点交叉编译仅检查目标文件，O2 下代码段 3,416 B，数据和 BSS 为 0，最大单函数静态栈 112 B，未包含调用链及 libm。
+
+## P6 成对调度的 53 点复测
+
+`df1e29a` 新增 `tools/experiments/paired_sweep.py`，复用原始 43 点扫描器的实验构造、逐帧记录与独立数值验算，原有设计和结果不变。复现时用已有的 `tools/reference/requirements.txt` 环境，`PY` 代表该解释器，`OLD` 代表原始 `design_sweep.py --scope extended` 的完整目录。复核已有结果仅需系统 Python。两个目录均保留每个设计的摘要和参考检查，新建目录时使用另一个名称。
+
+```sh
+"$PY" -B tools/experiments/paired_sweep.py --simulator build/release/bin/siant-sim \
+  --images out/models/93efa2f097d5 --baseline "$OLD" --scope extended --jobs 2 \
+  --output runs/p6-paired-sweep-01
+python3 -B tools/experiments/paired_sweep.py --audit --baseline "$OLD" --output runs/p6-paired-sweep-01
+cmake -S . -B build/release -DBUILD_TESTING=ON \
+  -DSIANT_REFERENCE_PYTHON="$PY" -DSIANT_MODEL_DIR="$PWD/out/models/93efa2f097d5" \
+  -DSIANT_PAIRED_SWEEP_DIR="$PWD/runs/p6-paired-sweep-01" -DSIANT_PAIRED_BASELINE_DIR="$OLD"
+cmake --build build/release --parallel 4 --target siant-sim
+ctest --test-dir build/release -R p6.paired_scan --output-on-failure --no-tests=error
+```
+
+实际模拟器为 `08df00c58e3c` 的 Linux Release 构建，按完整的 5 个提示词 ID 加 3 个生成 ID 计算 8 个位置，4 个输出 ID 为 `[260,3575,282,260]`。24 对仅改变调度和实验 ID，另有 5 个八节点 pipeline 横向对照。全部 53 点的 62,358,528 个有序 binary32 参考值零差异。20 个旧实验同名点重跑的时序、流量、帧摘要全部相同。默认只保留验算摘要，若需逐帧重放须在运行时加 `--keep-ledgers`。
+
+| 节点和调度 | 窗口数 | 传输配置 | 增益 | 首个输出 ns | 持续 token/s |
+|---|---:|---|---|---:|---:|
+| 四节点 pipeline | 8 | 默认 | stream | 9,274,669,995 | 0.538620 |
+| 四节点 paired | 8 | 默认 | stream | 7,529,910,390 | 0.663233 |
+| 四节点 paired | 8 | 默认 | resident | 7,433,479,882 | 0.674009 |
+| 八节点 pipeline | 8 | 默认 | stream | 7,396,090,850 | 0.675274 |
+| 八节点 pipeline | 16 | 默认 | stream | 7,195,597,525 | 0.694068 |
+| 四节点 paired | 8 | 仅命令 6 Mbaud | stream | 5,831,430,290 | 0.856113 |
+| 四节点 pipeline | 8 | 宽带 | resident | 4,748,250,329 | 1.054741 |
+| 四节点 paired | 8 | 宽带 | resident | 3,856,165,328 | 1.299241 |
+| 八节点 pipeline | 16 | 宽带 | resident | 3,674,682,579 | 1.363538 |
+
+默认传输为 3 Mbaud 命令口、64 MB/s 数据和 320 MB/s 共享 DDR。表中宽带只在 6 Mbaud、128 MB/s 数据和 640 MB/s DDR 联合成立时有意义，所列每扇窗口均为 64 KiB。四节点 paired 最快配置每节点预留 258,944 B AXI，只有 3,200 B 余量。八节点的更高速率占用了双倍节点和窗口，须单列为容量对照。所有速率基于合成成本，未验证电气、时钟、能耗和实板可行性。
+
+- 对应 24 个同参数 pipeline，paired 持续吞吐提升 12.19%–30.99%。默认四节点八位置少发 25,080 个 MCU 请求，少用 37,056 批。数据通道单独提升至 256 MB/s 时相对收益最大。仅增闲置窗口并未提速。
+- paired 仅接受二或四节点且每节点两扇窗口。二节点若用默认 64 KiB 窗口再让每节点常驻 31 个归一化增益，AXI 超过 256 KiB，已用真实入口检查拒绝路径。二节点的三种增益对照都用 32 KiB 窗口，resident 的峰值为 227,840 B。
+- 测试用的 [53 点参考表](../../tests/simulator/paired_w8_reference.csv) 保留参数、帧摘要和关键计数。`p6.paired_scan` 核设计矩阵，`p6.paired_scan_assets` 用真实权重执行两组并检查拒绝与篡改，`p6.paired_scan_evidence` 复核原 43 点和新 53 点的完整证据目录。新报告含 `metrics.csv`、`comparisons.csv`、`paired.json`，本次 paired.json 的 SHA-256 为 `c1bef6172c2533b4334406d3c9e588df9de6c959b15eb3d9a9462236830b53cc`。不同生成目录或构建版本会改变元数据哈希，表内数值及帧摘要可直接复测。
