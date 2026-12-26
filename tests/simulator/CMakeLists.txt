@@ -1,6 +1,6 @@
 add_executable(siant-endpoint-test endpoint_driver.cpp)
 target_link_libraries(siant-endpoint-test PRIVATE siant_core)
-add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp)
+add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp data.cpp dma.cpp)
 target_link_libraries(siant-tests PRIVATE siant_core)
 foreach(group IN ITEMS memory isolation wire sequence batch control clock retry)
     add_test(NAME p1.${group} COMMAND siant-tests ${group})
@@ -13,3 +13,12 @@ foreach(group IN ITEMS fill replay)
                 "${PROJECT_SOURCE_DIR}/configs/experiments/p1-fill.json" "Cli.${group}")
     set_tests_properties(p1.${group} PROPERTIES LABELS p1 TIMEOUT 90)
 endforeach()
+foreach(group IN ITEMS storage windows dot dma commit)
+    add_test(NAME p2.${group} COMMAND siant-tests ${group})
+    set_tests_properties(p2.${group} PROPERTIES LABELS p2)
+endforeach()
+add_test(NAME p2.gemv
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gemv.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
+            "${PROJECT_SOURCE_DIR}/configs/experiments/p2-gemv.json")
+set_tests_properties(p2.gemv PROPERTIES LABELS p2 TIMEOUT 90)

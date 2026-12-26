@@ -1,6 +1,6 @@
 #pragma once
 
-#include "siant/memory.hpp"
+#include "siant/fabric.hpp"
 
 namespace siant {
 enum class Action { drop, reply, dispatch, merged };
@@ -15,6 +15,9 @@ class Endpoint {
 public:
     explicit Endpoint(std::uint8_t id = 0, Pools pools = {}, bool numeric = true,
                       std::uint16_t limit = max_records);
+    Endpoint(Windows& windows, std::uint8_t id = 0, Pools pools = {}, bool numeric = true,
+             std::uint16_t limit = max_records);
+    explicit Endpoint(Fabric& fabric, std::uint8_t owner = 0);
 
     Reception receive(View raw);
     bool busy() const { return index_ < batch_.size(); }
@@ -22,6 +25,11 @@ public:
     std::uint16_t index() const { return index_; }
     // Empty until the final instruction or an execution failure.
     Bytes complete(Check execution = {});
+    bool is_fabric() const { return fabric_ != nullptr; }
+    bool waiting() const;
+    bool events_empty() const;
+    Check begin_transfer();
+    Bytes end_transfer(Check execution = {});
 
     Memory& memory() { return memory_; }
     const Memory& memory() const { return memory_; }
@@ -34,7 +42,9 @@ public:
 
 private:
     Result report() const;
+    Check fields(const Instruction& inst) const;
     Result preflight(const FrameView& frame) const;
+    Bytes retire();
     Bytes finish(Result result);
 
     std::uint8_t id_;
@@ -43,7 +53,19 @@ private:
     State state_ = State::idle;
     std::uint32_t epoch_ = 0, next_seq_ = 0;
     std::uint64_t completed_ = 0, link_errors_ = 0;
-    std::array<bool, 8> slots_{};
+    struct EventSlot {
+        bool occupied = false, ready = false;
+        Region line{};
+        std::uint16_t origin = 0;
+    };
+    struct Transfer {
+        Instruction instruction;
+        std::uint16_t origin;
+    };
+    Windows* windows_ = nullptr;
+    Fabric* fabric_ = nullptr;
+    std::array<EventSlot, 8> slots_{};
+    std::optional<Transfer> inflight_;
     Route route_{};
     Bytes accepted_, cached_;
     std::vector<Instruction> batch_;

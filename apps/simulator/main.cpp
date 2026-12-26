@@ -1,4 +1,4 @@
-#include "siant/runtime.hpp"
+#include "experiment.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -6,7 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 
-namespace {
+namespace simulation {
 using namespace siant;
 
 template<class T>
@@ -34,20 +34,32 @@ struct FillPlan {
     }
 };
 
-void write_events(const Transaction& tx) {
+void write_events(const Transaction& tx, Time offset, std::size_t batch) {
     bool first = true;
     for (const auto& ev : tx.events) {
         if (!first) std::cout << ',';
         first = false;
-        std::cout << "{\"time_ns\":" << ev.time_ns
+        std::cout << "{\"time_ns\":" << plus_ns(offset, ev.time_ns)
                   << ",\"type\":\"" << ev.type << "\",\"resource\":\"" << ev.resource
-                  << "\",\"ready_ns\":" << ev.slot.ready << ",\"start_ns\":" << ev.slot.start
-                  << ",\"end_ns\":" << ev.slot.end << ",\"attempt\":" << ev.attempt
+                  << "\",\"ready_ns\":" << plus_ns(offset, ev.slot.ready) << ",\"start_ns\":" << plus_ns(offset, ev.slot.start)
+                  << ",\"end_ns\":" << plus_ns(offset, ev.slot.end) << ",\"attempt\":" << ev.attempt
                   << ",\"endpoint\":" << +tx.route.endpoint << ",\"epoch\":" << tx.route.epoch
-                  << ",\"seq\":" << tx.route.seq << ",\"batch\":" << tx.route.seq
+                  << ",\"seq\":" << tx.route.seq << ",\"batch\":" << batch
                   << ",\"instruction\":";
         if (ev.instruction == no_index) std::cout << "null";
-        else std::cout << ev.instruction;
+        else {
+            std::cout << ev.instruction;
+            const auto inst = inspect_frame(tx.request).value().instruction(ev.instruction);
+            const bool dma = is_dma(inst.op);
+            if (dma || inst.op == Op::prefetch || inst.op == Op::flush ||
+                inst.op == Op::reserve || inst.op == Op::drop) {
+                const auto n = dma ? inst.a[3] : inst.op == Op::reserve ? inst.a[2] : inst.a[4];
+                std::cout << ",\"window\":" << inst.a[dma ? 1 : 0]
+                          << ",\"generation\":" << inst.a[dma ? 2 : 1]
+                          << ",\"bytes\":" << n
+                          << ",\"transaction\":\"" << batch << '.' << ev.instruction << '"';
+            }
+        }
         std::cout << ",\"cycles\":" << ev.cycles << ",\"valid_bytes\":" << ev.valid_bytes
                   << ",\"reason\":\"" << (ev.type == "timeout" ? "TIMEOUT" : "")
                   << "\"}";
@@ -97,8 +109,10 @@ int simulate(const Hardware& hw, Policy policy, bool numeric) {
               << ",\"response_bytes\":" << tx.response_bytes
               << ",\"command_bytes\":" << tx.request_bytes + tx.response_bytes
               << ",\"instructions\":" << tx.instructions
-              << ",\"data_read_bytes\":0,\"data_write_bytes\":0"
-              << ",\"ddr_read_bytes\":0,\"ddr_write_bytes\":0"
+              << ",\"data_read_bytes\":" << tx.data_read_bytes
+              << ",\"data_write_bytes\":" << tx.data_write_bytes
+              << ",\"ddr_read_bytes\":" << tx.ddr_read_bytes
+              << ",\"ddr_write_bytes\":" << tx.ddr_write_bytes
               << ",\"done\":" << (tx.reply ? tx.reply->completed : 0)
               << ",\"failed_index\":";
     if (tx.reply && tx.reply->failed != no_index) std::cout << tx.reply->failed;
@@ -118,15 +132,16 @@ int simulate(const Hardware& hw, Policy policy, bool numeric) {
     if (checked) std::cout << '"' << hex(bytes) << '"';
     else std::cout << "null";
     std::cout << ",\"events\":[";
-    write_events(tx);
+    write_events(tx, 0, tx.route.seq);
     std::cout << "]}\n";
     return !success ? 3 : !valid ? 4 : 0;
 }
-} // namespace
+} // namespace simulation
 
 int main(int argc, char** argv) {
+    using namespace simulation;
     try {
-        if (argc != 13) throw std::invalid_argument("invoke siant-sim --help for usage");
+        if (argc != 13 && argc != 25) throw std::invalid_argument("invoke siant-sim --help for usage");
         const std::string_view mode = argv[1];
         if (mode != "full" && mode != "timing" && mode != "functional")
             throw std::invalid_argument("unsupported execution mode");
@@ -139,11 +154,25 @@ int main(int argc, char** argv) {
         hardware.records = number<std::uint16_t>(argv[8]);
         const Policy policy{number<Time>(argv[9]), number<std::uint32_t>(argv[10]),
                             number<unsigned>(argv[11]) != 0};
-        if (std::string_view(argv[12]) != "fill32")
-            throw std::invalid_argument("unsupported workload");
-        return simulate(hardware, policy, mode != "timing");
+        const std::string_view workload = argv[12];
+        if (workload == "fill32" && argc == 13) return simulate(hardware, policy, mode != "timing");
+        if (workload != "gemv-2x3" || argc != 25)
+            throw std::invalid_argument("unsupported workload or incomplete hardware profile");
+        hardware.storage = {number<std::uint64_t>(argv[13]), number<std::uint32_t>(argv[14]),
+                            number<std::uint32_t>(argv[15])};
+        const auto lane = [&](int i) {
+            return Lane{number<std::uint32_t>(argv[i]), number<Time>(argv[i + 1]),
+                        number<Time>(argv[i + 2])};
+        };
+        hardware.data = lane(16);
+        hardware.ddr = lane(19);
+        hardware.control = lane(22);
+        return run_gemv(hardware, policy, mode != "timing");
     } catch (const std::invalid_argument& error) {
         std::cerr << error.what() << '\n';
+        return 2;
+    } catch (const std::overflow_error& error) {
+        std::cerr << "hardware or timeout outside virtual clock range: " << error.what() << '\n';
         return 2;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

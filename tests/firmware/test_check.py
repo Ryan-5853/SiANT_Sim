@@ -1,6 +1,7 @@
 """Run the CLI as its consumers do, including from a foreign working directory."""
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -49,6 +50,15 @@ class Check(unittest.TestCase):
             return error
         finally:
             self.files[key.split(".")[0]].write_bytes(original)
+
+    def test_documented_shell_syntax(self):
+        for name in ("docs/progress/firmware.md", "firmware/h723/README.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            blocks = re.findall(r"^`{3}sh\n(.*?)^`{3}$", text, flags=re.M | re.S)
+            self.assertTrue(blocks)
+            for block in blocks:
+                parsed = subprocess.run(["sh", "-n"], input=block, capture_output=True, text=True)
+                self.assertEqual(parsed.returncode, 0, f"{name} {parsed.stderr}")
 
     def test_reference_export(self):
         folder = self.work / "empty output"
@@ -130,6 +140,14 @@ class Check(unittest.TestCase):
         self.reject("board.clock.pll1.n", 110, "UNSUPPORTED")
         self.reject("board.clock.boost", True, "UNSUPPORTED")
         self.reject("board.clock.flash_latency", 0, "UNSUPPORTED")
+
+    def test_baud_near_divider_midpoint(self):
+        self.change("board.command.baud", 4706000)
+        self.change("board.command.max_error_ppm", 19500)
+        # The closer integer divisor 25 has a larger actual baud error (19975 ppm).
+        uart = self.run_cli()["resources"]["uart"]
+        self.assertEqual((uart["brr"], uart["actual_baud"], uart["error_ppm_ceil"]), (26, 4615385, 19256))
+        self.reject("board.command.max_error_ppm", 19255, "BAUD")
 
     def test_partitions(self):
         for i in range(4):

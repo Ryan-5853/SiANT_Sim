@@ -59,7 +59,7 @@ static void clock_start(void)
     /* LDO selection is performed before SRAM writes by Reset_Handler. */
     wait_mask(&PWR(0x04), BIT(13), BIT(13), 3);
     PWR(0x18) &= ~(3u << 14); /* H72x VOS0 */
-    wait_mask(&PWR(0x18), BIT(13), BIT(13), 4);
+    wait_mask(&PWR(0x18), (3u << 14) | BIT(13), BIT(13), 4);
     /* RM0468 Table 16: VOS0, AXI 260 MHz needs 3 WS and delay 11b. */
     const uint32_t timing = (FLASH_WRHIGHFREQ << 4) | FLASH_LATENCY;
     FLASH_ACR = (FLASH_ACR & ~0x3fu) | timing;
@@ -77,6 +77,11 @@ static void clock_start(void)
     RCC(0x1c) = BIT(6) | BIT(10); /* APB1 and APB2 /2 */
     RCC(0x20) = BIT(6);           /* APB4 /2 */
     RCC(0x54) = (RCC(0x54) & ~7u) | UART_SELECTOR;
+    /* Reject an unapplied bus divider before switching to the fast clock. */
+    wait_mask(&RCC(0x18), 0xf7fu, BIT(3) | BIT(6), 15);
+    wait_mask(&RCC(0x1c), 0x770u, BIT(6) | BIT(10), 16);
+    wait_mask(&RCC(0x20), 0x70u, BIT(6), 17);
+    wait_mask(&RCC(0x54), 7u, UART_SELECTOR, 18);
     RCC(0x10) = (RCC(0x10) & ~7u) | 3u;
     wait_mask(&RCC(0x10), 7u << 3, 3u << 3, 8);
     BARRIER();
@@ -178,6 +183,7 @@ void board_init(void)
     UART(0x08) = BIT(7) | BIT(6) | 1u; /* DMAT, DMAR, EIE */
     UART(0x2c) = 0;
     UART(0x0c) = UART_BRR;
+    wait_mask(&UART(0x0c), 0xffffu, UART_BRR, 19);
     setup_dma(RX_STREAM, RX_REQUEST, rx_buffer, 1);
     setup_dma(TX_STREAM, TX_REQUEST, tx_buffer, 0);
     enable_irq(RX_IRQ, RX_PRIORITY);

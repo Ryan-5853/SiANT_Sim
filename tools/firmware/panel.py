@@ -1,0 +1,67 @@
+"""Read-only, fixed-sample interface for the native H723 resource panel."""
+from copy import deepcopy
+from pathlib import Path
+
+from config import Invalid, choose, fields, inputs, parse_json
+from h723 import PINS, resolve
+from project import identity
+
+SAMPLE = Path(__file__).resolve().parents[2] / "configs/targets/node0.json"
+# Public field -> fixed path within the board, selectable values.
+CONTROLS = {
+    "rx_stream": (("dma", "rx", "stream"), tuple(range(8))),
+    "tx_stream": (("dma", "tx", "stream"), tuple(range(8))),
+    "rx_pin": (("command", "rx", "pin"), PINS["rx"]),
+    "tx_pin": (("command", "tx", "pin"), PINS["tx"]),
+    "uart_source": (("clock", "uart_source"), ("PLL2_Q", "PCLK1")),
+    "baud": (("command", "baud"), (115200, 921600, 1000000, 3000000)),
+    "timeout_ms": (("command", "timeout_ms"), (20, 50, 100)),
+}
+
+
+def differences(before, after, field=""):
+    if type(before) is dict and type(after) is dict:
+        for key in sorted(before.keys() | after.keys()):
+            name = field + "." + key if field else key
+            yield from differences(before.get(key), after.get(key), name)
+    elif before != after:
+        yield dict(field=field, before=before, after=after)
+
+
+def preview(stream):
+    raw = stream.read(8193)
+    if len(raw) > 8192:
+        raise Invalid("SIZE", "preview", "配置预览最多 8192 B")
+    request = parse_json(raw, "preview", "stdin")
+    fields(request, "preview", "schema_version sample settings")
+    choose(request["schema_version"], "schema_version", 1)
+    choose(request["sample"], "sample", "h723-lab")
+    selected = request["settings"]
+    if type(selected) is not dict:
+        raise Invalid("TYPE", "settings", "需要 JSON 对象")
+    for name in selected:
+        if name not in CONTROLS:
+            raise Invalid("UNKNOWN", "settings." + name, "不支持该配置项")
+    data = inputs(SAMPLE)
+    board = data["board"]
+    choose(board["board_id"], "board.board_id", "h723-lab")
+    baseline = resolve(deepcopy(data))
+    original, settings, choices = {}, {}, {}
+    for name, (path, options) in CONTROLS.items():
+        item = board
+        for key in path[:-1]:
+            item = item[key]
+        field = "board." + ".".join(path)
+        original[name] = item[path[-1]]
+        value = selected.get(name, original[name])
+        choose(value, field, *options, code="PIN" if name.endswith("_pin") else "UNSUPPORTED")
+        item[path[-1]] = settings[name] = value
+        choices[name] = list(options)
+
+    report = resolve(data)
+    fingerprint, _ = identity(report)
+    report.update(sample=request["sample"], choices=choices, settings=settings,
+                  changes=list(differences(original, settings)),
+                  resource_changes=list(differences(baseline["resources"], report["resources"])),
+                  input_sha256=fingerprint, deployable=False, hardware_verified=False)
+    return report

@@ -37,7 +37,11 @@ def serial(command, clock):
     timeout = number(command["timeout_ms"], path + ".timeout_ms", 1, 60000)
     number(command["irq_priority"], path + ".irq_priority", 0, 15)
     kernel = clock["uart_hz"]
-    brr = min(65535, max(16, (kernel + baud // 2) // baud))
+    # Nearest integer BRR need not minimize baud error, which scales as 1/BRR.
+    lower = min(65535, max(16, kernel // baud))
+    upper = min(65535, lower + 1)
+    brr = (upper if abs(kernel - upper * baud) * lower < abs(kernel - lower * baud) * upper
+           else lower)
     # Compare exact fractions. The displayed ppm value is rounded up.
     delta, wanted = abs(kernel - baud * brr) * 1000000, baud * brr
     ppm = (delta + wanted - 1) // wanted
@@ -191,7 +195,10 @@ def dma(board, memory):
 
 
 def check(target_path):
-    resolved = inputs(target_path)
+    return resolve(inputs(target_path))
+
+
+def resolve(resolved):
     board, fw, target = (resolved[key] for key in ("board", "firmware", "target"))
     clock = clocks(board["clock"])
     uart = serial(board["command"], clock)

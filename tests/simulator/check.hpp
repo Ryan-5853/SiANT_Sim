@@ -32,4 +32,9 @@ void batch();
 void control();
 void clock();
 void retry();
+void storage();
+void windows();
+void dot();
+void dma();
+void commit();
 } // namespace test

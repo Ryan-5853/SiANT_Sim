@@ -20,18 +20,24 @@ Memory::Memory(Pools pools, bool numeric) : pools_(pools), numeric_(numeric) {
         throw std::invalid_argument("pool exceeds STM32H723 memory budget");
 }
 
-Check Memory::allocate(Region r) {
-    if (!fits(r, axi, pools_.axi_bytes) && !fits(r, dtcm, pools_.dtcm_bytes))
+Check Memory::allocate(Region r, std::uint32_t alignment) {
+    if (alignment != 1 && alignment != 4 && alignment != 32)
+        return {Status::align, alignment};
+    if (r.address % alignment) return {Status::align, alignment};
+    if (!r.size || r.size > UINT32_MAX - (alignment - 1)) return {Status::range, r.address};
+    Region occupied{r.address, (r.size + alignment - 1) & ~(alignment - 1)};
+    if (!fits(occupied, axi, pools_.axi_bytes) && !fits(occupied, dtcm, pools_.dtcm_bytes))
         return {Status::range, r.address};
     const auto next = objects_.lower_bound(r.address);
-    if (next != objects_.end() && contains(r, next->first))
+    if (next != objects_.end() && contains(occupied, next->first))
         return {Status::hazard, next->first};
     if (next != objects_.begin()) {
         const auto prev = std::prev(next);
-        if (r.address - prev->first < prev->second.valid.size())
+        if (r.address - prev->first < prev->second.reserved)
             return {Status::hazard, r.address};
     }
-    objects_.emplace(r.address, Object{Bytes(numeric_ ? r.size : 0), std::vector<bool>(r.size)});
+    objects_.emplace(r.address, Object{Bytes(numeric_ ? r.size : 0),
+                                       std::vector<bool>(r.size), occupied.size});
     return {};
 }
 
@@ -43,12 +49,46 @@ Memory::Objects::const_iterator Memory::find(Region r) const {
 }
 
 Check Memory::writable(Region r) const {
-    return find(r) == objects_.end() ? Check{Status::range, r.address} : Check{};
+    if (find(r) == objects_.end()) return {Status::range, r.address};
+    for (auto held : locks_)
+        if (overlaps(held, r)) return {Status::hazard, std::max(r.address, held.address)};
+    return {};
+}
+
+Check Memory::dma_range(Region r) const {
+    if ((r.address >> 24) != 1) return {Status::range, r.address};
+    if (r.address % 32) return {Status::align, 32};
+    if (auto c = writable(r); !c) return c;
+    const auto it = find(r);
+    if (!fits(cache_lines(r), it->first, it->second.reserved)) return {Status::range, r.address};
+    return {};
+}
+
+Check Memory::lock(Region r) {
+    if (auto c = dma_range(r); !c) return c;
+    locks_.push_back(cache_lines(r));
+    return {};
+}
+
+void Memory::unlock(Region r) {
+    if (std::erase(locks_, cache_lines(r)) != 1)
+        throw std::logic_error("DMA does not own this cache line");
+}
+
+Check Memory::write(Region r, View bytes) {
+    if (auto c = writable(r); !c) return c;
+    if (numeric_) {
+        if (bytes.size() != r.size) return {Status::range, r.address};
+        auto it = std::prev(objects_.upper_bound(r.address));
+        std::copy(bytes.begin(), bytes.end(), it->second.data.begin() + (r.address - it->first));
+    }
+    set_valid(r, true);
+    return {};
 }
 
 Check Memory::readable(Region r, std::span<const Region> pending) const {
+    if (auto c = writable(r); !c) return c;
     const auto it = find(r);
-    if (it == objects_.end()) return {Status::range, r.address};
     for (std::uint32_t i = 0; i < r.size; ++i) {
         const auto addr = r.address + i;
         if (it->second.valid[addr - it->first]) continue;
@@ -93,6 +133,7 @@ Check Memory::copy(std::uint32_t dest, Region src) {
 }
 
 void Memory::reset() {
+    locks_.clear();
     for (auto& [_, obj] : objects_) std::fill(obj.valid.begin(), obj.valid.end(), false);
 }
 

@@ -92,6 +92,33 @@ class OfflineBuild(unittest.TestCase):
             name = "siant-command." + suffix
             self.assertEqual(log["sha256"][name], verified["sha256"][name])
 
+    def test_preview_export_rebuild(self):
+        request = dict(schema_version=1, sample="h723-lab",
+                       settings=dict(rx_stream=7, tx_stream=4, tx_pin="PB10", rx_pin="PC11",
+                                     uart_source="PCLK1", baud=115200, timeout_ms=50))
+        process = subprocess.run([CLI, "preview"], input=json.dumps(request), cwd=self.work,
+                                 capture_output=True, text=True, timeout=10, check=True)
+        preview = json.loads(process.stdout)
+        # Only the test owns these paths. The panel command does not write to them.
+        for key, path in (("board", self.board), ("target", self.target),
+                          ("firmware", self.work / "firmware/command.json")):
+            path.write_text(json.dumps(preview["resolved"][key]), encoding="utf-8")
+        result = self.run_cli("build", "from-panel")
+        self.assertEqual(result["resources"], preview["resources"])
+        self.assertEqual(result["hardware"], preview["hardware"])
+        self.assertEqual(result["build"]["build_id"], preview["input_sha256"])
+        self.assertFalse(result["build"]["deployable"])
+        detached = self.work / "detached project"
+        shutil.copytree(self.work / "from-panel/project", detached)
+        build = self.work / "detached-build"
+        for cmd in (["cmake", "-S", detached, "-B", build, "-G", "Ninja"],
+                    ["cmake", "--build", build]):
+            subprocess.run(cmd, cwd=self.work, capture_output=True, check=True, timeout=90)
+        inspected = inspect_image(detached, build)
+        for ext in ("bin", "hex"):
+            name = "siant-command." + ext
+            self.assertEqual(inspected["sha256"][name], result["build"]["sha256"][name])
+
     def test_stream_reroute(self):
         first = self.run_cli("build", "base")
         board = read(self.board)
@@ -160,6 +187,42 @@ class OfflineBuild(unittest.TestCase):
         self.assertIn("intentional-build-failure", error["message"])
         self.assertFalse((self.work / "failed").exists())
         self.assertEqual(before, (self.work / "baseline/artifacts/siant-command.bin").read_bytes())
+
+    def test_generated_identity_and_startup_symbols(self):
+        self.run_cli("build", "integrity")
+        project = self.work / "integrity/project"
+        output = self.work / "integrity/artifacts"
+        manifest = project / "manifest.json"
+        original = manifest.read_bytes()
+        for name, key, value in (("capabilities.json", "deployable", True),
+                                 ("capabilities.json", "hardware_verified", True),
+                                 ("resources.json", "clock", {"cpu_hz": 1}),
+                                 ("resolved.json", "target", {"node_id": 9})):
+            with self.subTest(name=name, key=key):
+                path = project / name
+                old_data = path.read_bytes()
+                data, expected = read(path), read(manifest)
+                data[key] = value
+                path.write_text(json.dumps(data))
+                expected["source_sha256"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                manifest.write_text(json.dumps(expected))
+                with self.assertRaises(ImageError):
+                    inspect_image(project, output)
+                path.write_bytes(old_data)
+                manifest.write_bytes(original)
+        incomplete = read(manifest)
+        del incomplete["source_sha256"]["config.h"]
+        manifest.write_text(json.dumps(incomplete))
+        with self.assertRaises(ImageError):
+            inspect_image(project, output)
+        manifest.write_bytes(original)
+        linker_map = output / "siant-command.map"
+        map_data = linker_map.read_bytes()
+        linker_map.write_bytes(map_data.replace(b"_eitcm =", b"_wrong ="))
+        with self.assertRaises(ImageError):
+            inspect_image(project, output)
+        linker_map.write_bytes(map_data)
+        self.assertTrue(inspect_image(project, output)["verified"])
 
     def test_corruption(self):
         self.run_cli("build", "good")

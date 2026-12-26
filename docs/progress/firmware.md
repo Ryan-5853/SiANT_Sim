@@ -7,7 +7,7 @@ Linux 上直接执行以下命令。准备 Python 3.10+ 即可做配置检查。
 ```sh
 tools/firmware/siant-fw check --target configs/targets/node0.json --output out/check-node0
 cmake -S tests/firmware -B build/fw-tests
-ctest --test-dir build/fw-tests --output-on-failure
+ctest --test-dir build/fw-tests -L fw-config --output-on-failure
 python3 tests/firmware/test_check.py -v
 ```
 
@@ -66,7 +66,64 @@ ctest --test-dir build/fw-tests -V
 | 测试 | 结果 |
 |---|---|
 | Debug 的 firmware.check、firmware.runtime | CTest 2/2 通过。包括 11 项 CLI 用例和一套 C 运行时测试，覆盖固定字节、非法序列、池边界、原子预检、正确 COPY、重放、拆粘包、坏 CRC 后重同步、计时器回绕。 |
-| Release 加 firmware.build | CTest 3/3 通过。交叉构建组 6 项，包含复制到干净位置删除原样例和输出后独立复建，BIN、HEX 一致；RX Stream0 改为 7 后日志和向量不再绑定旧处理器；另测 PB10、分区 11、节点 31、O2、调换收发缓冲位置，坏镜像、手改工程、缺工具和故意编译失败。 |
+| Release 加 firmware.build | CTest 3/3 通过。交叉构建组 6 项，包含复制到干净位置删除原样例和输出后独立复建，BIN、HEX 一致。RX Stream0 改为 7 后日志和向量不再绑定旧处理器。另测 PB10、分区 11、节点 31、O2、调换收发缓冲位置，坏镜像、手改工程、缺工具和故意编译失败。 |
 | node0 的一次 Release 构建 | BIN 4376 B，SHA-256 为 `8da024d5757da21f19bedff839ac7e8bdcd99d61ae0c1ac72e851e50362a5510`。基址 0x08000000、入口 0x080002CD、初始栈顶 0x20020000、诊断地址 0x20018020。ITCM 代码 16 B，数据 8 B，BSS 3376 B，位图 45056 B，接收环 2048 B，发送预留 64 B。镜像落在第 0 扇区，未执行任何擦写。 |
 
-下一步只在离线工具替身中实施 FW3 预检、绑定、分区与异常验证。真实部署还需要用户指定板型、供电与接线、选项字节、身份、可写区域和独立授权。未验证 MCU 上电、SWD 读回、UART 通信、真实耗时或任何硬件效果。
+## FW3 仅离线模拟
+
+[模拟执行器](../../tools/firmware/mock_stage.py) 只接受已登记的五个演示目标。合成制品是内存中的不可执行文本描述，摘要包含目标、节点、样例配置和版本。它不能装载实际镜像，不读取探针、串口、外设或本机目标映射。管理服务通过固定入口逐阶段调用，负责资源仲裁、用户权限、任务持久化、取消、去重和断线恢复。执行器没有独立路由、锁、持久状态或对外网络监听。
+
+### 最小离线预检
+
+```sh
+tools/firmware/siant-fw mock-stage <<'JSON'
+{
+  "schema_version": 1,
+  "simulated": true,
+  "phase": "preflight",
+  "target": {
+    "target_id": "sim-a",
+    "node_id": 0,
+    "part": "STM32H723ZET6",
+    "board_revision": "A",
+    "expected_uid": "DEMO-UID-A",
+    "actual_uid": null,
+    "generation": 0
+  },
+  "artifact": null,
+  "previous": null,
+  "fault": null
+}
+JSON
+python3 tests/firmware/test_mock_stage.py -v
+```
+
+每次传一个不超过 65536 B 的 UTF-8 JSON 对象，不传路径或工具参数。结果里的 `simulated=true`、`hardware_verified=false` 和 `artifact.deployable=false` 始终保留。语法与请求结构错误退出 2，正常完成模拟调用退出 0。业务成败看 stdout 的 `ok`、`code` 和 `evidence`。具体调用样例见[测试](../../tests/firmware/test_mock_stage.py)。
+
+预检通过后，管理服务须在同一独占会话内给出 `actual_uid` 和正整数 `generation`，保留预检产生的 `artifact`，并将上一成功结果的 `evidence` 原样放到 `previous`。每次比对演示身份、选路代次、前序证据和配置摘要。调用纯函数时仅在内存重建上一阶段的模拟状态，输入不具有真实身份认证或授权效力。服务重启不应拿这份证据自动恢复或重放未决写入。
+
+| phase | 成功证据 | 失败例 |
+|---|---|---|
+| preflight | 只核对已登记目标、板型、模拟构建、摘要和整扇区覆盖，标记待绑定 | BUILD_FAILED、BAD_DIGEST、RESERVED_SECTOR、OUT_OF_RANGE |
+| identity | 显式模拟探针唯一命中，核对 UID、料号、板卡修订、容量、TCM/AXI 分区和 Boost | PROBE_AMBIGUOUS、PROBE_MISSING、UID_MISMATCH、PART_MISMATCH |
+| writing | 仅向隔离字节数组复制文本，记录模拟修改范围 | WRITE_FAILED、WRITE_TIMEOUT。结果不明时需要复核 |
+| verify | 重新计算模拟读回摘要并比对 | VERIFY_FAILED |
+| reset | 只确认模拟复位 | RESET_FAILED |
+| startup | 独立记录模拟启动及观察到的构建 ID | STARTUP_TIMEOUT、BUILD_MISMATCH |
+| self_test | 模拟 REPORT 容量、32 B FILL/COPY 读回、重复计数、坏 CRC 丢弃和下一帧 | REPORT_MISMATCH、SELF_TEST_FAILED、REPLAY_FAILED、CRC_FAILED |
+
+模拟工具和 ELF 校验共用整扇区计算。静态测试覆盖 Flash 首尾、跨扇区、同扇区内不重叠但可能被擦除的受保护字节、错代、改配置、跳阶段及失败后继续请求。模拟功能检查只使用固定向量和内存替身。可移植 C 端点的实际逻辑另由 firmware.runtime 及主线互操作测试验证。
+
+### 最新离线回归
+
+`c68191e` 以 Python 3.10.12 在 Linux 通过独立 Debug 3/3 和 Release 4/4 组 CTest，失败和跳过均为 0。Debug 默认不做交叉编译，Release 显式开启。共含 11 项配置、6 项交叉编译、8 项模拟阶段测试以及 C 运行时测试。模拟组覆盖全部 5 个演示目标和 22 种故障注入。加入新 CLI 和共享的分区保护逻辑后生成输入摘要改变，重建 node0 的 BIN 仍为 4376 B，SHA-256 为 `0dc25c8c503be010d8ad5a7dbe5be74fe999734f86557a671330e0b1fdd5d5b1`。
+
+同一版本在根目录执行下列命令，17/17 CTest 通过，包含 integration.lab、integration.board 和 integration.isa。此处主动关闭 WebUI 组，浏览器和后台作业由网页线另验。
+
+```sh
+cmake -S . -B build/fw-integrated -G Ninja -DCMAKE_BUILD_TYPE=Release -DSIANT_FW_BUILD_TESTS=ON -DSIANT_TEST_FIRMWARE=ON -DSIANT_TEST_WEBUI=OFF
+cmake --build build/fw-integrated -j2
+ctest --test-dir build/fw-integrated --output-on-failure
+```
+
+下一步仍是 FW3 的真实目标适配与独立硬件验收。前提是用户指定板型、供电与接线、选项字节、身份、可写区域、路由协议和明确部署授权。未验证 MCU 上电、SWD 读回、UART 通信、真实耗时或任何硬件效果。FW4 的 CubeMX 及配置面板和 FW5 数据通路尚未接入。

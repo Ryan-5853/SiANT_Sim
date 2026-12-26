@@ -7,6 +7,25 @@ import struct
 import sys
 
 
+# All generated inputs of this narrow profile must be accounted for.
+PROJECT_FILES = frozenset((
+    "CMakeLists.txt", "README.md", "arm-none-eabi.cmake", "board.c", "board.h",
+    "command.c", "command.h", "config.h", "h723.ld", "main.c", "startup.S",
+    "stream.c", "stream.h", "verify.py", "vectors.json", "resolved.json",
+    "resources.json", "hardware.json", "capabilities.json",
+))
+
+
+def build_identity(inputs, report):
+    """Bind all exported resources and capabilities to the ID compiled into Flash."""
+    capabilities = dict(report["capabilities"])
+    capabilities.pop("build_id", None)
+    fields = dict(files=inputs, capabilities=capabilities, resolved=report["resolved"],
+                  resources=report["resources"], hardware=report["hardware"])
+    text = json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 class ImageError(ValueError):
     pass
 
@@ -116,16 +135,27 @@ def inspect_image(project, folder):
         return _inspect(project, folder)
     except ImageError:
         raise
-    except (IndexError, KeyError, ValueError, TypeError, OSError, struct.error) as exc:
+    except (AttributeError, IndexError, KeyError, ValueError, TypeError, OSError, RecursionError, struct.error) as exc:
         raise ImageError(str(exc)) from exc
 
 
 def _inspect(project, folder):
     manifest = json.loads((project / "manifest.json").read_text(encoding="utf-8"))
+    require(type(manifest["schema_version"]) is int and manifest["schema_version"] == 1,
+            "unsupported project manifest")
+    require(PROJECT_FILES == manifest["source_sha256"].keys(), "incomplete project manifest")
     for name, expected in manifest["source_sha256"].items():
-        require(Path(name).name == name and digest(project / name) == expected, f"source changed: {name}")
-    resources = json.loads((project / "resources.json").read_text(encoding="utf-8"))
-    capabilities = json.loads((project / "capabilities.json").read_text(encoding="utf-8"))
+        path = project / name
+        require(path.is_file() and not path.is_symlink() and digest(path) == expected, f"source changed: {name}")
+    report = {name: json.loads((project / (name + ".json")).read_text(encoding="utf-8"))
+              for name in ("resolved", "hardware", "resources", "capabilities")}
+    resources, capabilities = report["resources"], report["capabilities"]
+    require(capabilities["deployable"] is False and capabilities["hardware_verified"] is False
+            and capabilities["synthetic"] is True and report["resolved"]["board"]["synthetic"] is True
+            and capabilities["status"] == "planned" and capabilities["profile"] == "command",
+            "project must remain a synthetic, offline command profile")
+    require(build_identity(manifest["input_sha256"], report) == manifest["build_id"],
+            "resource or configuration identity mismatch")
     flash, mem, dma = (resources[k] for k in ("flash", "memory", "dma"))
     base, limit = flash["origin"], flash["origin"] + flash["bytes"]
     require(base == 0x08000000 and base < limit <= base + 524288, "invalid application Flash")
@@ -168,6 +198,16 @@ def _inspect(project, folder):
     require(sym["_estack"] == 0x20020000 and sym["_stack_bottom"] == stack, "stack symbols")
     require(sym["_axi_end"] == axi_end, "AXI physical boundary")
     require("fw_request" in sym and "fw_crc32" in sym and "fw_stream_take" in sym, "missing command runtime")
+    for name in ("itcm", "data"):
+        section = sections["." + name]
+        require(sym["_" + name] == section["base"] and
+                sym["_e" + name] == section["base"] + section["bytes"] and
+                (section["base"] | section["bytes"] | sym["_s" + name]) % 8 == 0,
+                "invalid startup copy range: " + name)
+    for name in ("_itcm", "_eitcm", "_sitcm", "_data", "_edata", "_sdata", "_stack_bottom",
+                 "_estack", "_axi_end", "siant_diagnostic"):
+        match = re.search(r"^\s*(0x[0-9a-f]+)\s+" + name + r"\b", linkmap, re.M)
+        require(match and int(match.group(1), 16) == sym[name], "MAP symbol mismatch: " + name)
     require(capabilities["build_id"] == manifest["build_id"], "configuration identity mismatch")
     require(capabilities["pools"] == pools, "pool manifest mismatch")
 
@@ -223,6 +263,10 @@ def _inspect(project, folder):
     handlers = {1: "Reset_Handler", 15: "SysTick_Handler", 55: "USART3_IRQHandler"}
     for desc in dma.values():
         handlers[16 + desc["irq_number"]] = f"DMA1_Stream{desc['stream']}_IRQHandler"
+    for index, name in handlers.items():
+        text = sections[".itcm" if index == 15 else ".text"]
+        require(text["base"] <= (sym[name] & ~1) < text["base"] + text["bytes"],
+                f"handler outside executable code: {name}")
     for i in range(1, len(vectors)):
         expected = 0 if i in (7, 8, 9, 10, 13) else sym[handlers.get(i, "Default_Handler")] | 1
         require(vectors[i] == expected, f"vector {i} differs from resources")

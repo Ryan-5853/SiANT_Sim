@@ -8,7 +8,7 @@ import subprocess
 import zlib
 
 from config import Invalid, encode, export
-from verify import inspect_image, digest, ImageError
+from verify import PROJECT_FILES, build_identity, inspect_image, digest, ImageError
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[1] / "firmware"
@@ -47,8 +47,7 @@ def sources():
 
 def identity(report):
     hashes = {p.name: digest(p) for p in sources()}
-    selected = dict(files=hashes, resolved=report["resolved"], capabilities=report["capabilities"])
-    return hashlib.sha256(encode(selected).encode()).hexdigest(), hashes
+    return build_identity(hashes, report), hashes
 
 
 def protect_project(destination, build_id):
@@ -63,9 +62,7 @@ def protect_project(destination, build_id):
         previous = json.loads(manifest_path.read_text(encoding="utf-8"))
         if previous["build_id"] != build_id:
             changes.append("输入摘要不同")
-        known = set(RUNTIME) | {f.removesuffix(".in") for f in TEMPLATES}
-        known.update(("config.h", "verify.py", "vectors.json", "resolved.json",
-                      "resources.json", "hardware.json", "capabilities.json"))
+        known = PROJECT_FILES
         for name in sorted(known):
             path = project / name
             if path.is_symlink() or not path.is_file():
