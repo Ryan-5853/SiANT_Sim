@@ -375,6 +375,14 @@ Linux 实测两种 RX 的 BIN、HEX 与正式命令基线一致。终止管理�
 
 Linux 136 项网页及 7 项 CTest 通过。运行 `node --test tests/webui/report-polls.test.mjs` 和 `node --test --test-name-pattern='REPORT reachability' tests/webui/browser.test.mjs` 可重放关键情形。桌面与手机截图分别为 `tests/webui/test-results/report-offline.png` 和 `report-offline-mobile.png`。
 
+## FW4 · RAM 自检与链接对齐
+
+`--cubemx-report "$RAM_BUNDLE"` 支持 `kind=cubemx-ram-boot` 总报告及其 `hal-ram-rx0`、`hal-ram-rx2` 子目录。两路镜像均需有对应的命令报告摘要、M7 内核核验证据、自检掩码 3、UART 延后启用标志、操作数损坏检查和固定结果。页面展示模拟内存收发、分段、提交、重放以及 9、10 两个 F32 数值和原始位模式。单份已链接报告不会替代模拟启动证据。RAM 变体仅供读取，不能用作网页重建或部署的输入。
+
+在命令工程详情中展开“命令运行时”可查看栈、堆、DTCM 余量及 Flash 和 DTCM 对齐占位。旧档缺少占位字段时标为旧估算。新版核对各固定池、段结束地址、栈堆区间与总量。普通命令工程的 DTCM 余量为 11936 B（已扣 12 B 对齐占位），RAM 自检工程为 11424 B（已扣 4 B）。结果为离线链接检查，不能证明实板可用空间。
+
+`SIANT_WEBUI_RAM="$RAM_BUNDLE" SIANT_WEBUI_ALIGNMENT="$COMMAND_BUNDLE" node --test --test-name-pattern=CubeMX tests/webui/{browser,cubemx,rebuild}.test.mjs` 可核对正式归档。Linux 139 项网页测试和 7 项 CTest 通过。截图为 `tests/webui/test-results/cubemx-ram.png` 与 `cubemx-ram-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

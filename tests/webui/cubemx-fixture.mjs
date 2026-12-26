@@ -72,23 +72,42 @@ export function cubeRecord(directory, rx = 0) {
 
 export const cubeFixture = t => cubeRecord(fixture(t).directory);
 
-export function cubeBundle(t, verified = false) {
+export function cubeBundle(t, verified = false, ram = false) {
   const root = fixture(t).directory;
   const boot = {
-    schema_version: 1, kind: 'cubemx-command-boot', hardware_verified: false, deployed: false,
+    schema_version: 1, kind: ram ? 'cubemx-ram-boot' : 'cubemx-command-boot', hardware_verified: false, deployed: false,
     deployable: false, scope: 'synthetic_mmio', failures_checked: ['icache','rx0_overflow','rx2_tx_timeout'],
     ...(verified ? { cpu_model: 'Cortex-M7', cpu_model_verified: true, double_probe: 'vcvt.f64.f32' } : {}),
     images: [0,2].map(i => {
-      const folder = cubeRecord(root + '/hal-command-rx' + i, i).directory;
+      const item = cubeRecord(root + (ram ? '/hal-ram-rx' : '/hal-command-rx') + i, i);
+      if (ram) {
+        item.command.driver = 'h723ze-cubemx-hal-ram-v1';
+        item.command.ram_boot_check = true;
+        Object.assign(item.command.build, { flash_bytes: 34980, bin_bytes: 34980, flash_padding_bytes: 4,
+          ram_data_bss_bytes: 428956 });
+        Object.assign(item.command.build.runtime, {
+          fixed_segments: {
+            '.axi_pool': { base: 0x24000000, bytes: 262144 }, '.dtcm_pool': { base: 0x20000000, bytes: 98304 },
+            '.valid': { base: 0x24040000, bytes: 45056 }, '.dma_rx': { base: 0x30004000, bytes: 2048 },
+            '.dma_tx': { base: 0x30004800, bytes: 64 },
+          },
+          dtcm_free_after_stack_heap: 11424, dtcm_data_bss_end: 0x20019160, dtcm_padding_bytes: 4,
+          dtcm_stack_bytes: 16384, dtcm_heap_bytes: 512,
+        });
+      }
+      const folder = item.write();
       return {
         name: 'rx' + i, sha256: hash('bin-' + i),
         ...(verified ? { cpu_model: 10 } : {}),
         command_report_sha256: hash(readFileSync(folder + '/command-report.json')),
-        scope: 'synthetic_mmio', frames: 87, turns: 2, ticks: 20, self_test: 1,
+        scope: 'synthetic_mmio', frames: 87, turns: 2, ticks: 20, self_test: ram ? 3 : 1,
+        ...(ram ? { boot_ram: { error: 0, received: 36, transmitted: 8, segments: 8, commits: 3,
+          replayed: 1, result_bits: [1091567616, 1092616192], io_deferred: true } } : {}),
         hardware_verified: false, deployable: false,
       };
     }),
   };
+  if (ram) boot.failures_checked.push('rx0_ram_operand_corruption', 'rx2_ram_operand_corruption');
   function write() {
     writeFileSync(root + '/runtime_boot.json', JSON.stringify(boot));
     return root;

@@ -850,6 +850,27 @@ test('target history links archived deployment, observation receipts and termina
   assert.equal(cluster.cursor, cursor);
 });
 
+test('CubeMX RAM evidence remains read-only with F32 results and DTCM alignment', async t => {
+  const cubeReport = process.env.SIANT_WEBUI_RAM || cubeBundle(t, true, true).directory;
+  const { page } = await open(t, 1440, 970, undefined, '', { cubeReport });
+  await page.locator('#open-configuration').click();
+  await page.locator('#cube-tab').click();
+  await page.locator('.cube-ram').waitFor();
+  assert.equal(await page.locator('.rebuild').count(), 0);
+  assert.match(await page.locator('.cube-ram').innerText(), /9（0x41100000）、10（0x41200000）/);
+  const runtime = page.locator('.cube-section').filter({ hasText: '命令运行时' });
+  await runtime.locator('summary').click();
+  assert.match(await runtime.innerText(), /11,424 B · 已扣对齐占位/);
+  assert.match(await runtime.innerText(), /Flash 4 B · DTCM 4 B/);
+  await page.locator('#configuration').evaluate(el => el.scrollTop = 0);
+  await capture(page, 'cubemx-ram');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.cube-choices button').last().click();
+  await page.locator('.cube-ram').filter({ hasText: '自检通过' }).waitFor();
+  assert.equal(await page.locator('#configuration').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  await capture(page, 'cubemx-ram-mobile');
+});
+
 test('CubeMX M7 model evidence remains separate from hardware verification', async t => {
   const cubeReport = process.env.SIANT_WEBUI_M7 || cubeBundle(t, true).directory;
   const { page } = await open(t, 1440, 970, undefined, '', { cubeReport });

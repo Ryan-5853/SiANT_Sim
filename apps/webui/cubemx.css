@@ -10,6 +10,9 @@
 .cube-report code { padding: 10px; background: #172e50; color: #ecf5ff; border-radius: 6px; overflow-wrap: anywhere; }
 .cube-origin { background: #edf4ff; border-radius: 8px; padding: 12px 14px; }
 .cube-origin p { margin-top: 3px; color: #335983; }
+.cube-ram { background: #eff9f7; border: 1px solid #d2ebe6; padding: 12px; border-radius: 8px; display: grid; gap: 6px; }
+.cube-ram strong { color: #046253; }
+.cube-ram p { font-size: 12px; color: #376869; }
 .cube-origin[data-match=exact] { background: #e5f8f3; }
 .cube-origin[data-match=different], .cube-caution { background: #fff4de; }
 .cube-caution { color: #845314; border-radius: 6px; padding: 8px 12px; }

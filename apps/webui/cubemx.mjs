@@ -87,6 +87,7 @@ const faultName = {
   partition: '分区', boost: '升频', dcache: '数据缓存', icache: '指令缓存', mpu: 'MPU', supply: '供电',
   vos_timeout: 'VOS 超时', hse_timeout: 'HSE 超时', overflow: '溢出', tx_timeout: '发送超时',
   uart_overrun: '串口接收溢出', rx_transfer_error: 'RX 传输错误', tx_transfer_error: 'TX 传输错误',
+  ram_operand_corruption: 'RAM 操作数损坏',
 };
 function bootSection(boot) {
   const labels = entries => entries.map(key => faultName[key]).join('、') || '无记录';
@@ -96,6 +97,28 @@ function bootSection(boot) {
     ['共同故障检查', labels(boot.faults)],
     ['本路故障检查', labels(boot.stream_faults)],
   ]), el('p', '本结果来自 synthetic_mmio 的模拟外设。未连接物理串口，不代表真实芯片时钟或启动表现。'));
+}
+
+function ramEvidence(boot) {
+  const card = el('div', null, 'cube-ram');
+  card.append(el('strong', 'UART 启用前的 RAM 自检 · 只读归档'));
+  const ram = boot?.boot_ram;
+  if (!ram) card.append(el('p', '镜像含自检代码，缺少模拟启动记录，无法确认自检结果。'));
+  else {
+    const values = ram.result_bits.map(word => {
+      const bytes = new DataView(new ArrayBuffer(4));
+      bytes.setUint32(0, word);
+      return bytes.getFloat32(0) + '（' + address(word) + '）';
+    });
+    card.append(el('p', 'Cortex-M7 模拟内核 · 自检通过 · 验证了串口延后启用和操作数损坏故障。'),
+      facts([
+        ['RAM 收发', `接收 ${ram.received} B · 发送 ${ram.transmitted} B`],
+        ['传输与提交', `${ram.segments} 段 · ${ram.commits} 次提交 · ${ram.replayed} 次重放`],
+        ['F32 结果', values.join('、')],
+      ]));
+  }
+  card.append(el('p', '仅核对固定样例，未验证物理数据口或实板内存。此工程不提供网页重建。'));
+  return card;
 }
 
 export function cubeEvidence(data, candidate, rebuild) {
@@ -117,6 +140,7 @@ export function cubeEvidence(data, candidate, rebuild) {
   card.append(identity(data, candidate));
   if (rebuild) card.append(rebuild.select(data), el('strong', '原有归档 · RX' + s.rx_stream));
   card.append(status);
+  if (command?.ram_boot_check) card.append(ramEvidence(data.boot));
   if (command && !linked) card.append(el('p', '编译报告缺少与资源文件的摘要绑定，未采用其链接结果。', 'cube-caution'));
   if (!data.source_complete) {
     card.append(el('p', 'SysTick 时基源码缺项。不能确认命令运行时可启动。', 'cube-caution'));
@@ -136,7 +160,13 @@ export function cubeEvidence(data, candidate, rebuild) {
       ['目标', '命令节点 0 · ' + command.ops.join(' / ')],
       ['Flash', num(command.flash_bytes) + ' B'],
       ['RAM 数据与 BSS', num(command.ram_data_bss_bytes) + ' B'],
-      ['栈堆后 DTCM 余量', num(command.dtcm_free_after_stack_heap) + ' B'],
+      ['栈堆后 DTCM 余量', num(command.dtcm_free_after_stack_heap) + ' B' +
+        (command.alignment_checked ? ' · 已扣对齐占位' : ' · 旧估算，缺少对齐占位记录')],
+      ...(command.alignment_checked ? [
+        ['对齐占位', `Flash ${command.flash_padding_bytes} B · DTCM ${command.dtcm_padding_bytes} B`],
+        ['DTCM 栈与堆', `栈 ${num(command.dtcm_stack_bytes)} B · 堆 ${num(command.dtcm_heap_bytes)} B`],
+        ['数据与 BSS 末址', address(command.dtcm_data_bss_end)],
+      ] : []),
       ['命令入口', address(command.command_entry)],
       ['诊断地址', address(command.diagnostic_address)],
       ['中断向量', 'SysTick、USART3 与两个 DMA 流已在报告中核对'],
@@ -151,6 +181,7 @@ export function cubeEvidence(data, candidate, rebuild) {
   ];
   if (linked) hashes.push(['链接报告', data.command_sha256], ['构建标识', command.build_id],
     ['ELF', command.elf_sha256], ['BIN', command.bin_sha256]);
+  if (linked && command.hex_sha256) hashes.push(['HEX', command.hex_sha256]);
   if (data.boot) hashes.push(['模拟启动报告', data.boot.report_sha256]);
   card.append(section('摘要与构建标识', facts(hashes),
     el('p', '各报告的 SHA-256 由本机服务计算。输入与产物摘要取自报告，网页未读取 ELF 或镜像。')));

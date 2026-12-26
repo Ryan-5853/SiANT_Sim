@@ -113,6 +113,58 @@ test('CubeMX boot attributes M7 only when the probe and both image models agree'
   }
 });
 
+test('CubeMX legacy and aligned memory reports distinguish linker padding and reject inconsistent totals', t => {
+  const f = cubeFixture(t);
+  const b = f.command.build;
+  Object.assign(b.runtime, { dtcm_data_bss_end: 0x20018f60, dtcm_heap_bytes: 512, dtcm_stack_bytes: 16384 });
+  assert.equal(loadCubeReport(f.write()).command.alignment_checked, false);
+  b.runtime.dtcm_padding_bytes = 12;
+  assert.throws(() => loadCubeReport(f.write()), /alignment/);
+  const path = process.env.SIANT_WEBUI_ALIGNMENT;
+  if (path) {
+    for (const r of loadCubeReport(path).reports) {
+      assert.equal(r.command.alignment_checked, true);
+      assert.equal(r.command.dtcm_padding_bytes, 12);
+      assert.equal(r.command.flash_padding_bytes, 0);
+      assert.equal(r.command.dtcm_free_after_stack_heap, 11936);
+    }
+  }
+});
+
+test('CubeMX RAM pre-UART boot requires paired model and operand checks and never enables rebuilding', t => {
+  for (const path of [cubeBundle(t, true, true).directory, process.env.SIANT_WEBUI_RAM].filter(Boolean)) {
+    for (const r of loadCubeReport(path).reports) {
+      assert.equal(r.command.driver, 'h723ze-cubemx-hal-ram-v1');
+      assert.equal(r.command.ram_boot_check, true);
+      assert.equal(r.command.dtcm_free_after_stack_heap, 11424);
+      assert.equal(r.command.dtcm_padding_bytes, 4);
+      assert.equal(r.command.flash_padding_bytes, 4);
+      assert.equal(r.boot.kind, 'cubemx-ram-boot');
+      assert.equal(r.boot.self_test, 3);
+      assert.deepEqual(r.boot.boot_ram.result_bits, [0x41100000,0x41200000]);
+      assert.ok(r.boot.stream_faults.includes('ram_operand_corruption'));
+      assert.equal(r.hardware_verified, false);
+    }
+    assert.throws(() => createManager({ cubeReport: path, cubeRunner() {} }), /完整链接摘要/);
+  }
+  for (const change of [
+    b => b.images[1].self_test = 1,
+    b => b.images[0].boot_ram.result_bits[0]++,
+    b => b.images[0].boot_ram.received++,
+    b => b.images[1].boot_ram.io_deferred = false,
+    b => b.failures_checked.pop(),
+  ]) {
+    const f = cubeBundle(t, true, true);
+    change(f.boot);
+    assert.throws(() => loadCubeReport(f.write()), /runtime_boot/);
+  }
+  const legacy = cubeBundle(t, false, true);
+  assert.throws(() => loadCubeReport(legacy.directory), /ram_model/);
+  const other = cubeBundle(t, true);
+  other.boot.images[1].boot_ram = {};
+  assert.throws(() => loadCubeReport(other.write()), /runtime_boot.ram/);
+});
+
 test('CubeMX endpoint is an immutable startup snapshot without path, generator or probe commands', async t => {
   const f = cubeBundle(t);
   const service = createManager({ tickMs: 0, cubeReport: f.directory });

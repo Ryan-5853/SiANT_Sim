@@ -99,17 +99,49 @@ function resources(report) {
   };
 }
 
+function memoryLayout(build, runtime) {
+  if (!Object.hasOwn(build, 'flash_padding_bytes') && !Object.hasOwn(runtime, 'dtcm_padding_bytes')) {
+    return { alignment_checked: false };
+  }
+  // Pinned H723 LAB layout. Derive the heap start from the free interval and
+  // reconcile .data/.bss + heap/stack with the linked DTCM and AXI/DMA pools.
+  const fixedPools = {
+    '.axi_pool': { base: 0x24000000, bytes: 262144 }, '.dtcm_pool': { base: 0x20000000, bytes: 98304 },
+    '.valid': { base: 0x24040000, bytes: 45056 }, '.dma_rx': { base: 0x30004000, bytes: 2048 },
+    '.dma_tx': { base: 0x30004800, bytes: 64 },
+  };
+  const start = 0x20018000, top = 0x20020000;
+  const reserved = Object.values(fixedPools).reduce((total, pool) => total + pool.bytes, 0);
+  const bytes = build.ram_data_bss_bytes - reserved;
+  const padding = runtime.dtcm_padding_bytes;
+  const free = runtime.dtcm_free_after_stack_heap;
+  const end = runtime.dtcm_data_bss_end;
+  const stack = runtime.dtcm_stack_bytes, heap = runtime.dtcm_heap_bytes;
+  requireReport(isDeepStrictEqual(runtime.fixed_segments, fixedPools) &&
+    stack === 16384 && heap === 512 && bytes >= stack + heap && nonnegative(padding) &&
+    start + bytes + padding + free === top && positive(end) && end >= start + bytes - stack - heap &&
+    end <= top - stack - heap - free && runtime.diagnostic_address >= start && runtime.diagnostic_address < end &&
+    nonnegative(build.flash_padding_bytes) && build.flash_padding_bytes < build.flash_bytes &&
+    build.bin_bytes === build.flash_bytes, 'command.alignment');
+  return {
+    alignment_checked: true, dtcm_padding_bytes: padding, flash_padding_bytes: build.flash_padding_bytes,
+    dtcm_data_bss_end: end, dtcm_stack_bytes: stack, dtcm_heap_bytes: heap,
+  };
+}
+
 function command(report, evidence, owner) {
   // Older command reports cannot bind to the byte-exact resource check.
   if (!Object.hasOwn(report, 'cubemx_evidence_sha256')) return { status: 'unbound' };
   const build = report.build;
   const runtime = build?.runtime;
+  const ram = report.driver === 'h723ze-cubemx-hal-ram-v1';
   const s = owner.settings;
   requireReport(report.cubemx_evidence_sha256 === owner.evidence_sha256 &&
     report.schema_version === 1 && commandScope(report) && report.generator_verified === true &&
     report.flashed === false && report.data_port === false && report.inference === false &&
     report.profile === 'command' && report.status === 'linked_only' && report.command_runtime_linked === true &&
-    report.driver === 'h723ze-cubemx-hal-v1' && report.board === 'h723-lab' && report.node_id === 0 &&
+    (ram ? report.ram_boot_check === true : report.driver === 'h723ze-cubemx-hal-v1' &&
+      !Object.hasOwn(report, 'ram_boot_check')) && report.board === 'h723-lab' && report.node_id === 0 &&
     report.chip === owner.part && report.cube === owner.cube && report.firmware === owner.firmware &&
     report.rx_stream === s.rx_stream && report.tx_stream === s.tx_stream && [0,2].includes(s.rx_stream) &&
     s.tx_stream === 1 && s.rx_pin === 'PD9' && s.tx_pin === 'PD8' && s.baud === 3000000 &&
@@ -133,7 +165,10 @@ function command(report, evidence, owner) {
     vectors_sha256: report.vectors_sha256,
   };
   requireReport(Object.values(fingerprints).every(v => v === undefined || sha(v)), 'command.hash');
+  const layout = memoryLayout(build, runtime);
+  requireReport(!ram || layout.alignment_checked, 'command.ram');
   return { status: 'linked_only', build_id: report.build_id, ops, flashed: false, ...fingerprints,
+    ...layout, driver: report.driver, ram_boot_check: ram,
     clean_rebuild_match: isDeepStrictEqual(report.clean_rebuild_match, ['bin','hex']),
     elf_sha256: build.sha256['SiANT_H723ZE.elf'], bin_sha256: build.sha256['SiANT_H723ZE.bin'],
     flash_bytes: build.flash_bytes,
@@ -160,8 +195,10 @@ function bundle(dir) {
   const hashes = new Map();
   const log = readJSON(dir, bootLog, 32 * 1024, hashes);
   const names = ['rx0','rx2'];
-  const allowed = new Set([...faults, ...names.flatMap(n => errors.map(e => n + '_' + e))]);
-  requireReport(log.schema_version === 1 && log.kind === 'cubemx-command-boot' &&
+  const ram = log.kind === 'cubemx-ram-boot';
+  const failureTypes = ram ? [...errors, 'ram_operand_corruption'] : errors;
+  const allowed = new Set([...faults, ...names.flatMap(n => failureTypes.map(e => n + '_' + e))]);
+  requireReport(log.schema_version === 1 && (ram || log.kind === 'cubemx-command-boot') &&
     log.scope === 'synthetic_mmio' && commandScope(log) && log.deployed === false &&
     bounded(log.images, 2) && log.images.length === 2 &&
     bounded(log.failures_checked, allowed.size) && log.failures_checked.every(k => allowed.delete(k)), 'runtime_boot');
@@ -173,16 +210,25 @@ function bundle(dir) {
   requireReport(!verified || (log.cpu_model === 'Cortex-M7' && log.cpu_model_verified === true &&
     log.double_probe === 'vcvt.f64.f32' && log.images.every(item => item?.cpu_model === 10)),
   'runtime_boot.cpu_model');
+  requireReport(!ram || verified, 'runtime_boot.ram_model');
   const reports = names.map((name, n) => {
     const item = log.images.find(image => image.name === name);
-    const result = inChild(dir, 'hal-command-' + name, readResources);
+    const result = inChild(dir, (ram ? 'hal-ram-' : 'hal-command-') + name, readResources);
     requireReport(result.command?.status === 'linked_only' && result.settings.rx_stream === n * 2 &&
       item?.scope === log.scope && commandScope(item) && item.command_report_sha256 === result.command_sha256 &&
       item.sha256 === result.command.bin_sha256 && positive(item.frames) && positive(item.turns) &&
-      positive(item.ticks) && item.self_test === 1, 'runtime_boot.image');
+      positive(item.ticks) && item.self_test === (ram ? 3 : 1) &&
+      result.command.ram_boot_check === ram, 'runtime_boot.image');
     const specific = log.failures_checked.filter(k => k.startsWith(name + '_')).map(k => k.slice(4));
+    // Fixed pre-UART fixture in hal_model.py. A normal command-only boot
+    // cannot inherit RAM validation or CPU execution evidence from this run.
+    const proof = { error: 0, received: 36, transmitted: 8, segments: 8, commits: 3, replayed: 1,
+      result_bits: [0x41100000, 0x41200000], io_deferred: true };
+    requireReport(ram ? isDeepStrictEqual(item.boot_ram, proof) &&
+      specific.includes('ram_operand_corruption') : !Object.hasOwn(item, 'boot_ram'), 'runtime_boot.ram');
     result.boot = {
       report_sha256: hashes.get(bootLog), scope: log.scope, frames: item.frames, turns: item.turns,
+      kind: log.kind, boot_ram: ram ? proof : null,
       cpu_model_verified: verified, cpu_model: verified ? log.cpu_model : null,
       double_probe: verified ? log.double_probe : null,
       ticks: item.ticks, self_test: item.self_test, faults: log.failures_checked.filter(k => faults.includes(k)),

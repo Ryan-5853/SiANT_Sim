@@ -20,6 +20,7 @@ const stable = ['vendor_tree_sha256', 'identity_sha256', 'vectors_sha256', 'buil
 export function eligibleBaseline(report) {
   const stream = report?.settings?.rx_stream;
   return report?.available && report.command?.status === 'linked_only' &&
+    report.command.driver === 'h723ze-cubemx-hal-v1' && report.command.ram_boot_check === false &&
     [0,2].includes(stream) && same(report.settings, expectedSettings(stream)) &&
     report.cube === '6.18.1' && report.firmware === 'STM32Cube FW_H7 V1.13.1' &&
     report.source_complete && report.native_differences === 0 && report.command.clean_rebuild_match &&
