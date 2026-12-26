@@ -1,0 +1,138 @@
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+
+export class Problem extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+// The demo inventory is intentionally separate from firmware registry IDs.
+// Board slot, logical endpoint and router key have different namespaces.
+const fixture = [
+  // id, board, slot, node, role, source, state, build observed at boot
+  ['sim-a', 'B01', 'U1', 0, 'console', 'host', 'RUNNING', 'cmd.042'],
+  ['sim-b', 'B01', 'U2', 1, 'console', 'host', 'READY', 'cmd.042'],
+  ['sim-c', 'B02', 'U1', 2, 'siant', 'host', 'READY', 'cmd.041'],
+  ['sim-d', 'B03', 'U1', 3, 'unknown', 'report', 'READY', null],
+  ['sim-e', 'B04', 'U1', 4, 'siant', 'host', 'FAULT', 'cmd.042'],
+];
+
+export class Cluster extends EventEmitter {
+  serviceId = randomUUID();
+  revision = 'demo-v1';
+  cursor = 0n;
+  history = [];
+  targets = new Map();
+  boards = [];
+  routers = [];
+  sample = 0;
+
+  constructor({ clock = Date.now, historySize = 128 } = {}) {
+    super();
+    this.clock = clock;
+    this.historySize = historySize;
+    for (const [id, board_id, mcu_slot, node_id, uart_role, source, state, build] of fixture) {
+      let board = this.boards.find(b => b.board_id === board_id);
+      if (!board) {
+        board = { board_id, name: `计算板 ${board_id.slice(1)}`, target_ids: [] };
+        this.boards.push(board);
+      }
+      board.target_ids.push(id);
+      const target = {
+        target_id: id, mode: 'mock', board_id, mcu_slot, node_id,
+        name: `MCU ${String(node_id).padStart(2, '0')}`, endpoint: node_id,
+        board_revision: 'A', part: 'STM32H723ZET6', profile: 'command',
+        mapping_revision: this.revision, uart_role, router_id: 'mock-01',
+        expected_uid: `DEMO-UID-${id.slice(-1).toUpperCase()}`,
+        planned_build: 'cmd.042', maintenance: false, revision: '0', fields: {},
+        refresh: source === 'host' ? 'host' : null,
+        refresh_reason: source === 'host' ? null : '串口用途未知，未声明安全探测能力',
+      };
+      this.targets.set(id, target);
+      const at = clock() - (source === 'report' ? 96000 : 0);
+      this.observe(id, source, {
+        state, communication: 'online',
+        ...(id === 'sim-a' ? { task: 'GEMV', progress: 16 } : {}),
+        ...(id === 'sim-e' ? { fault: 'HAZARD · 源区未初始化' } : {}),
+        ...(source === 'report' ? { axi: 262144, dtcm: 98304, epoch: 1, next_seq: 2 } : {}),
+      }, at, false);
+      // These are separate diagnostic observations. A REPORT cannot supply them.
+      if (build) this.observe(id, 'diagnostic', {
+        running_build: build, last_written: build, self_check: '命令节点自检通过',
+      }, at - 48000, false);
+    }
+  }
+
+  get(id) {
+    const target = this.targets.get(id);
+    if (!target) throw new Problem(404, 'NO_TARGET', '模拟清单中没有此目标');
+    return target;
+  }
+
+  observe(id, source, values, received_at_ms = this.clock(), publish = true) {
+    const target = this.get(id);
+    const revision = String(BigInt(target.revision) + 1n);
+    const ttl_ms = { host: 6000, diagnostic: 3600000, report: 18000 }[source];
+    const units = { axi: 'B', dtcm: 'B', progress: '%', next_seq: 'count', epoch: 'count' };
+    for (const [key, value] of Object.entries(values)) {
+      target.fields[key] = {
+        target_id: id, value, source, received_at_ms, device_time_ms: null,
+        revision, unit: units[key] ?? null, ttl_ms,
+      };
+    }
+    target.revision = revision;
+    if (publish) this.publish('device.observed', id, target);
+  }
+
+  hostTick(onlyId) {
+    if (!onlyId || onlyId === 'sim-a') this.sample++;
+    for (const target of this.targets.values()) {
+      if (onlyId && onlyId !== target.target_id) continue;
+      if (target.refresh !== 'host') continue;
+      const values = {};
+      for (const [name, field] of Object.entries(target.fields)) {
+        if (field.source === 'host') values[name] = field.value;
+      }
+      if (target.target_id === 'sim-a') values.progress = (16 + this.sample * 3) % 101;
+      this.observe(target.target_id, 'host', values);
+    }
+  }
+
+  refresh(id) {
+    const target = this.get(id);
+    if (target.refresh !== 'host') throw new Problem(409, 'UNSAFE_QUERY', target.refresh_reason);
+    this.hostTick(id);
+    return { request_id: randomUUID(), queued: false, reason: '模拟 Host 已返回观测' };
+  }
+
+  publish(event_type, target_id, object) {
+    const event = {
+      service_id: this.serviceId, cursor: String(++this.cursor), event_type,
+      target_id, observed_at_ms: this.clock(), revision: object.revision,
+      payload: structuredClone(object),
+    };
+    this.history.push(event);
+    if (this.history.length > this.historySize) this.history.shift();
+    this.emit('event', event);
+  }
+
+  // A decimal cursor never crosses the JS Number boundary, including after replay.
+  replay(id, cursor) {
+    if (id !== this.serviceId || !/^(0|[1-9][0-9]{0,19})$/.test(cursor)) return null;
+    const after = BigInt(cursor);
+    if (after > this.cursor || after < this.cursor - BigInt(this.history.length)) return null;
+    return this.history.filter(event => BigInt(event.cursor) > after);
+  }
+
+  snapshot() {
+    return structuredClone({
+      service_id: this.serviceId, cursor: String(this.cursor), mode: 'mock',
+      server_time_ms: this.clock(), inventory_revision: this.revision,
+      cluster_id: 'LAB-01', boards: this.boards, targets: [...this.targets.values()],
+      routers: this.routers, jobs: [],
+    });
+  }
+}

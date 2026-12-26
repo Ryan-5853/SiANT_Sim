@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>集群总览 · SiANT 模拟管理台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <aside id="side" aria-label="设备导航">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <g fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M34 12 20 4 6 12v16l14 8 14-8V18L20 10l-8 5v9l8 5 8-5v-3l-11-6"/>
+        </g>
+      </svg>
+      <span>SiANT</span><small>SIM</small>
+      <button id="close-side" class="mobile" aria-label="关闭导航"><svg class="icon"><use href="/icons.svg#close"/></svg></button>
+    </div>
+    <button class="nav-current" id="overview"><svg class="icon"><use href="/icons.svg#pulse"/></svg>集群总览</button>
+    <div class="tree-heading">设备树 <span id="inventory-count"></span></div>
+    <nav id="tree"></nav>
+    <div class="side-foot"><svg class="icon"><use href="/icons.svg#box"/></svg><div>模拟环境 · LAB-01<small>未连接真实设备</small></div></div>
+  </aside>
+  <button id="scrim" class="mobile" aria-label="收起导航" hidden></button>
+  <header>
+    <button id="open-side" class="mobile" aria-label="展开设备树"><svg class="icon"><use href="/icons.svg#menu"/></svg></button>
+    <div class="crumb"><svg class="icon"><use href="/icons.svg#tree"/></svg> LAB-01 <span>/</span> 计算集群</div>
+    <div class="mobile mobile-logo">SiANT</div>
+    <div class="sim"><svg class="icon"><use href="/icons.svg#box"/></svg>模拟数据</div>
+    <div id="connection" role="status">连接中</div>
+  </header>
+
+  <main>
+    <div class="page-heading">
+      <div><h1>集群总览</h1><p id="caption">正在获取设备清单…</p></div>
+      <button id="snapshot" class="button"><svg class="icon"><use href="/icons.svg#reload"/></svg>更新快照</button>
+    </div>
+    <p id="warning" role="alert" hidden></p>
+
+    <div id="dashboard" hidden>
+      <div id="metrics" class="panel" aria-label="节点状态筛选"></div>
+      <section class="panel devices">
+        <div class="toolbar">
+          <h2>节点状态 <span id="matches"></span></h2>
+          <label class="search"><svg class="icon"><use href="/icons.svg#search"/></svg>
+            <input type="search" id="query" aria-label="搜索设备" placeholder="搜索板卡或 MCU">
+          </label>
+          <select aria-label="筛选节点" id="filter">
+            <option value="all">全部状态</option><option value="RUNNING">运行中</option>
+            <option value="READY">就绪</option><option value="FAULT">故障</option>
+            <option value="STALE">数据过期</option><option value="UNKNOWN">无数据</option>
+            <option value="version">固件待更新</option>
+          </select>
+        </div>
+        <div id="selection" hidden>
+          <span></span><button id="clear-selection" class="text">清空已选</button>
+        </div>
+        <table>
+          <thead><tr>
+            <th><input id="select-all" type="checkbox" aria-label="选择全部可见节点"></th>
+            <th>目标节点</th><th>设备状态</th><th>当前任务 / 故障</th><th>运行固件</th>
+            <th>状态来源</th><th>最近观测</th><th aria-label="查看详情"></th>
+          </tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="empty" hidden>没有符合条件的节点。<button id="clear-filter" class="text">重置筛选</button></div>
+      </section>
+
+      <section id="detail" class="panel">
+        <div class="toolbar">
+          <h2><svg class="icon"><use href="/icons.svg#chip"/></svg><span id="detail-name"></span></h2>
+          <button id="raw" class="text"><svg class="icon"><use href="/icons.svg#code"/></svg>原始观测</button>
+          <button id="refresh" class="button"><svg class="icon"><use href="/icons.svg#reload"/></svg>刷新状态</button>
+        </div>
+        <div id="properties"></div>
+        <div id="reason"></div>
+      </section>
+    </div>
+    <footer>SiANT-Sim · 模拟管理台 <span id="cursor"></span></footer>
+  </main>
+  <dialog id="data-dialog">
+    <div class="toolbar"><h2>原始观测</h2><form method="dialog"><button class="button" aria-label="关闭原始观测">关闭</button></form></div>
+    <pre></pre>
+  </dialog>
+  <div id="notice" role="status" hidden></div>
+</body>
+</html>
