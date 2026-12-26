@@ -25,19 +25,24 @@ Session::Session(const Layout& layout, Hardware hardware, Policy policy, bool nu
     for (const auto& endpoint : owned_) endpoints_.push_back(endpoint.get());
 }
 
-Startup Session::start() {
+Startup Session::start(const std::function<void(const Transaction&)>& observe) {
     if (started_) throw std::logic_error("cannot restart a live or failed session");
     started_ = true;
     for (bool reset : {false, true}) {
         for (auto* ep : endpoints_) {
             Runtime link(*ep, hw_, policy_);
             auto tx = reset ? link.reset(1) : link.probe();
+            if (observe) observe(tx);
             if (tx.status != Status::ok)
                 return {tx.status, reset ? "reset" : "probe", std::move(tx)};
         }
     }
     ready_ = true;
     return {Status::ok, "workload", {}};
+}
+
+View Session::committed(SharedRegion region) const {
+    return ready_ ? fabric_.ddr().observe(region) : View{};
 }
 
 bool Session::valid_cache(bool key, Size layer, Size head, Size position) const {

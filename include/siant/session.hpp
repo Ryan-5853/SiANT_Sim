@@ -33,7 +33,10 @@ public:
             const std::filesystem::path& image = {});
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
-    Startup start();
+    // Optional verification taps for the host-side protocol replay harness.
+    // They expose committed bytes only and never bypass MCU memory checks.
+    Startup start(const std::function<void(const Transaction&)>& observe = {});
+    View committed(SharedRegion region) const;
     Step submit(Size token, std::string_view phase, const ReplyInjection& inject = {});
     Size past() const { return past_; }
     bool valid_cache(bool key, Size layer, Size head, Size position) const;

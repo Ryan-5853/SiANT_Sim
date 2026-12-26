@@ -1,6 +1,13 @@
 add_executable(siant-endpoint-test endpoint_driver.cpp)
 target_link_libraries(siant-endpoint-test PRIVATE siant_core)
 
+add_executable(siant-export-replay-engine export_replay.cpp)
+target_link_libraries(siant-export-replay-engine PRIVATE siant_core)
+configure_file(export_replay.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-export-replay"
+    FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                     WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
+add_custom_target(siant-export-replay DEPENDS siant-export-replay-engine)
+
 add_executable(siant-qwen-test qwen.cpp)
 target_link_libraries(siant-qwen-test PRIVATE siant_qwen_experiment)
 foreach(case IN ITEMS recurrence transaction full)
