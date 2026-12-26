@@ -6,6 +6,10 @@ find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 add_test(NAME firmware.check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_check.py" -v)
 set_tests_properties(firmware.check PROPERTIES LABELS "firmware;offline;fw-config" TIMEOUT 90)
 
+add_test(NAME firmware.command_plan COMMAND "${Python3_EXECUTABLE}" -B
+         "${CMAKE_CURRENT_SOURCE_DIR}/test_review.py" PlanTests -v)
+set_tests_properties(firmware.command_plan PROPERTIES LABELS "firmware;offline;fw-config" TIMEOUT 30)
+
 set(runtime_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../firmware/runtime")
 add_library(siant_fw_command STATIC "${runtime_dir}/command.c" "${runtime_dir}/stream.c")
 target_include_directories(siant_fw_command PUBLIC "${runtime_dir}")
@@ -95,6 +99,9 @@ if(SIANT_FW_TINY_TAPES)
 endif()
 set(SIANT_FW_UNICORN_WHEEL "" CACHE FILEPATH "Pinned Unicorn 2.1.4 CPython Linux x86-64 wheel")
 if(SIANT_FW_UNICORN_WHEEL)
+  add_test(NAME firmware.review COMMAND "${Python3_EXECUTABLE}" -B
+           "${CMAKE_CURRENT_SOURCE_DIR}/test_review.py" --wheel "${SIANT_FW_UNICORN_WHEEL}" ReviewTests -v)
+  set_tests_properties(firmware.review PROPERTIES LABELS "firmware;offline;fw-build;fw-boot" TIMEOUT 300)
   add_test(NAME firmware.boot_model COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_boot.py"
            "${SIANT_FW_UNICORN_WHEEL}")
   set_tests_properties(firmware.boot_model PROPERTIES LABELS "firmware;offline;fw-build;fw-boot" TIMEOUT 180)

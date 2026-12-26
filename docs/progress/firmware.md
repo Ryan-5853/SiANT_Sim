@@ -2,7 +2,7 @@
 
 ## 当前可复现范围
 
-Linux 已验证 H723 合成 command 板、独立交叉构建、离线演练、原生预览和 CubeMX 生成资源。独立计算端点在宿主 C、QEMU 与 Unicorn 的 Cortex-M7 模型中验证。下文给出[预览导出与独立复建](#预览导出与独立复建)、[内存占用](#原生镜像的内存占用和余量)、[逐指令检查](#逐指令执行记录与失败位置)和[接收环边界](#原生-uart-接收环与数据搬运并发)。历史提交的体积与摘要保留在对应验收记录中。未接板、未执行下载、未验证真实运行，不提供真实部署入口。
+Linux 已验证 H723 合成 command 板、独立交叉构建、离线演练、原生预览和 CubeMX 生成资源。独立计算端点在宿主 C、QEMU 与 Unicorn 的 Cortex-M7 模型中验证。下文给出[预览导出与独立复建](#预览导出与独立复建)、[命令工程复核](#命令工程的-m7-复核)、[内存占用](#原生镜像的内存占用和余量)、[逐指令检查](#逐指令执行记录与失败位置)和[接收环边界](#原生-uart-接收环与数据搬运并发)。历史提交的体积与摘要保留在对应验收记录中。未接板、未执行下载、未验证真实运行，不提供真实部署入口。
 
 ## FW1 合成命令板
 
@@ -284,6 +284,55 @@ printf 'Output directory %s\n' "$run"
 演练在预检后核对合成 UID、芯片和分区，在进程内字节数组模拟擦写并重读摘要。启动阶段只检查数组中的初始栈、复位入口和构建标识，`startup_observed=false`。自检使用宿主 `cc` 编译本地生成的 C 解释器，验证 IDLE/READY 探测、RESET、FILL、COPY、重传、坏 CRC 丢弃与下一帧恢复。它不执行 Arm 指令。选择其他节点后，测试帧和缓冲区容量由相应配置生成。所有阶段都不访问真实目标或调试工具。
 
 `rehearse --fault` 接受 `UID_MISMATCH`、`RESERVED_SECTOR`、`VERIFY_FAILED`、`RESET_FAILED`、`STARTUP_TIMEOUT`、`BUILD_MISMATCH` 或 `SELF_TEST_FAILED`。故障止于对应阶段，保留已完成证据，演练失败时 stdout 返回 JSON 且进程退出码为 4。非法参数和包结构错误在进入演练前拒绝，错误写入 stderr。该入口仅供本机调用，WebUI 管理流程继续使用不含可执行镜像的 `mock-stage`，合成身份不构成实物绑定。
+
+### 命令工程的 M7 复核
+
+[review.py](../../tools/firmware/review.py) 对本机生成的原生 `command` 或 `build-selftest` 包执行独立重建、冷启动和命令计划检查。需要完整的仓库、GNU Arm 工具链、Linux x86-64、可创建隔离命名空间的 bwrap 和[固定版本的 Unicorn 包](#用真实-h723-bin-做-cpu-级离线回归)。检查不依赖 CubeMX。请从独立于待查包的受信检出运行，明确给出目标、板型和固件配置，保留原相对引用。只从包中读取固定清单，使用新建参考工程的 ELF 符号和 BIN，CPU 进程不能联网或打开真实设备。
+
+```sh
+set -eu
+work=$(mktemp -d)
+fw=tools/firmware/siant-fw
+target=configs/targets/node0.json
+wheel="$PWD/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+"$fw" build --target "$target" --output "$work/bundle" > "$work/build.json"
+python3 -B - "$work/bundle/project/vectors.json" > "$work/plan.jsonl" <<'PY'
+import json
+from pathlib import Path
+import sys
+for item in json.loads(Path(sys.argv[1]).read_bytes())["samples"]:
+    print(json.dumps(dict(label=item["op"], command=item["request"], expected=item["response"])))
+PY
+review_cpu() {
+    python3 -B tools/firmware/review.py --wheel "$wheel" --target "$target" "$@"
+}
+review_cpu --input "$work/bundle" --plan "$work/plan.jsonl" --output "$work/review" > "$work/summary.json"
+cmp "$work/summary.json" "$work/review/review.json"
+review_cpu --input "$work/bundle" --plan "$work/plan.jsonl" --record "$work/review/evidence.json"
+"$fw" build-selftest --target "$target" --output "$work/loop" > "$work/build-loop.json"
+review_cpu --selftest --input "$work/loop" --output "$work/loop-review"
+printf 'Output directory %s\n' "$work"
+```
+
+每次复核都运行 10 步内置验收。冷态 REPORT 后发送 RESET、FILL、COPY，原帧重发，破坏 CRC，再发合法原帧。最后用 REPORT 看状态，在下一运行代 RESET 后重查 READY、序号 1、计数清零、有效位图清空。RESET 使旧字节失效，内存里的数据本身可以保留。每步按独立的 Python 参考检查响应、执行数、链路错误数、两池首 32 B 和全池 SHA-256。CPU 模型直接观察 AXI 和 DTCM，覆盖写入、拷贝与重发后的实际值。模拟的外设就绪、收发环和中断无法证明电气、时序或硅片行为。
+
+可选 `--plan` 将在第二个独立冷启动实例中执行。文件是 UTF-8 JSONL，每行恰有 `label`、`command`、`expected` 三个字符串。标签限 1 至 96 个可打印字符。命令和预期成功应答均为连续小写十六进制整帧。64 KiB 文件以内，1 至 64 行，每行至多 2048 B。只接受指定节点的 ISA 0.1 命令子集。允许从零代 REPORT 开始，须进入一个非零新代且留出下一代。检查连续序号、单帧 1 至 16 条指令、保留位、HALT 位置、初始化和重叠、逻辑地址及池上界。同一已接纳请求最多原样重发两次。FILL 计写入长度，COPY 计读写之和，合计至多 2 MiB。显式拒绝其他节点、Fabric 控制口、DDR 读写、带格式的算术和数据指令，开机 RAM 自检不会扩充命令接口。
+
+`review.json` 与标准输出相同。`firmware_revision` 取本次 FW1 完整标准输出的 SHA-256，`plan_digest` 取计划原始字节的 SHA-256，无计划时取固定验收的标签、请求和应答的规范 JSON 摘要。`requirements` 按场景给出输入帧数、指令、峰值批长、逻辑池所需长度及本地读写量。`evidence.json` 保留独立冷启动诊断、运行的构建标识、工具和各产物摘要以及逐步观测。该文件的 SHA-256 即 `evidence_sha256`。`--record` 只接收本工具的记录，重新编译、运行并逐字段比较，附加字段或布尔值冒充整数也会拒绝。重放一致只能说明同一输入得到了相同观测。
+
+`hardware_verified`、`deployable`、`host_release_allowed` 始终为假。`external_missing` 列出 CPU 模型无法证明的外部条件。真实目标需另有独立的身份绑定、路由独占与代次、Flash 读回、复位、启动与实机命令自检、路由释放和有时限的 Host 接纳证据。访问路由时遵循[调试路由约定](../DEBUG_ROUTER.md)。本工具不向管理服务提交申请，不产生可用凭证，不接受外部记录提升权限。
+
+`firmware.command_plan` 无需 Arm 工具链。配置 `SIANT_FW_UNICORN_WHEEL` 后的 `firmware.review` 还覆盖冷启动和真实 Arm 指令执行、两池末端的 16 条指令同批读写及重复请求、2 MiB 读写上界、节点 31 的 RX2 与两个 32 B 最小池，以及篡改记录和工程脚本。
+
+### 构建身份和镜像摘要
+
+从 `d82df08` 开始，`siant-fw` 增加 `doctor` 的参数校验和转发，实际环境检查由主线 `tools/boards/doctor.py` 提供。入口文件在工程源码摘要内，即使指令实现不变，重新生成也会嵌入新的标识。旧工程可按原来源独立复建。下表为 Linux Arm GCC 10.3.1、原始 `node0` 配置和 `-Os` 下实测的 BIN 大小及 SHA-256，其他配置请用自身 `artifacts/build.json`。
+
+| 来源 | 命令镜像，4736 B | 开机自检，18216 B |
+| --- | --- | --- |
+| `72dbacb` | `0fbdcfc52edb42b8ab2543dedbd1ed0630d64c2956c5da6371049e693e6c60ab` | `bcaeb7878923a1deb8da5ee6aed8f799431bd67dbd1a135cd5c29a74a7ff6568` |
+| `d82df08` | `1c2a6925318d2cc9b609f61a1118c60f88d58a5fa45ceeab31e794713c0212c9` | `c3653a5a6fed2183cd77d033cad566d9f8f0183206cfeaeed6591515bf65e296` |
+
 ## FW4 Linux CubeMX 实际生成结果
 
 `verify-cubemx` 是只读验收入口。输入为运行目录，需包含 `SiANT_H723ZE.ioc`、`defaults.ioc`、`mx.log`、`pinout.csv` 和 `SiANT_H723ZE/` 生成项目。将下面的 `MX_DB`、`MX_RUN` 和 `ST_ROOT` 分别设为 Linux CubeMX 6.18.1 安装树的 `db/`、运行目录以及前述 H7 与公开引脚库所在目录。
@@ -407,7 +456,7 @@ cmp "$work/rebuilt/siant-selftest.hex" "$work/package/artifacts/siant-selftest.h
 
 `boot_selftest.status=linked_only` 只表示自检代码已链接。运行结果预期由 `siant_diagnostic.self_test` 的低两位给出，位 0 对应初始化数据和 CRC，位 1 对应完整 RAM 回环。失败时进入故障处理并将 `0x20000 | error` 写入 fault，具体错误见 `firmware/selftest/ram_loop.h`。诊断结构偏移 96 起有八个小端 u32，依次为错误号、接收和发送字节、段数、提交数、重放数和两个结果位模式。正常预期为 `0, 36, 8, 8, 3, 1, 0x41100000, 0x41200000`。宿主测试遍历了 32 个节点号和容量、重叠反例。QEMU 在 MPS2 上执行了同一自检核心，读回 9 和 10，并通过后续全部 Tiny 重放。固件模拟部署入口只接受默认命令镜像，拒绝自检包混用。
 
-Linux Arm GCC 10.3.1 实测独立复建后的自检 BIN 与 HEX 各自逐字节一致。Intel HEX 导出显式填充向量表与后续 8 B 对齐代码之间的零字节，保留与 ELF 加载段的严格一致性检查。此版 `node0` 自检 BIN 为 18216 B，SHA-256 为 `bcaeb7878923a1deb8da5ee6aed8f799431bd67dbd1a135cd5c29a74a7ff6568`。默认命令 BIN 为 4736 B，SHA-256 为 `0fbdcfc52edb42b8ab2543dedbd1ed0630d64c2956c5da6371049e693e6c60ab`，构建标识为 `1f64c25a2efd9812c6a267ff68053bbc124e8066c945a45623004e2f2b6e2d51`。另验证 96 B AXI、32 B DTCM 的最小自检池、分区 11 及 -O2。
+Linux Arm GCC 10.3.1 实测独立复建后的自检 BIN 与 HEX 各自逐字节一致。Intel HEX 导出显式填充向量表与后续 8 B 对齐代码之间的零字节，保留与 ELF 加载段的严格一致性检查。入口增加 `doctor` 前的 `node0` 自检 BIN 为 18216 B，SHA-256 为 `bcaeb7878923a1deb8da5ee6aed8f799431bd67dbd1a135cd5c29a74a7ff6568`。默认命令 BIN 为 4736 B，SHA-256 为 `0fbdcfc52edb42b8ab2543dedbd1ed0630d64c2956c5da6371049e693e6c60ab`，构建标识为 `1f64c25a2efd9812c6a267ff68053bbc124e8066c945a45623004e2f2b6e2d51`。另验证 96 B AXI、32 B DTCM 的最小自检池、分区 11 及 -O2。
 
 ### 用真实 H723 BIN 做 CPU 级离线回归
 
