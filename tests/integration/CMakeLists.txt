@@ -1,0 +1,32 @@
+# Keep the simulator build independent of the MCU and browser toolchains.
+set(endpoint_drivers "$<TARGET_FILE:siant-endpoint-test>")
+set(simulator "${CMAKE_BINARY_DIR}/bin/siant-sim")
+set(suite "${CMAKE_CURRENT_SOURCE_DIR}")
+
+add_test(NAME integration.lab
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_lab.py" "${simulator}")
+set_tests_properties(integration.lab PROPERTIES LABELS "p1;integration" TIMEOUT 90)
+
+if(SIANT_TEST_FIRMWARE)
+    list(APPEND endpoint_drivers "$<TARGET_FILE:siant-fw-endpoint>")
+    add_test(NAME integration.board
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_board.py" "${simulator}")
+    set_tests_properties(integration.board PROPERTIES LABELS "fw-config;integration" TIMEOUT 90)
+endif()
+
+add_test(NAME integration.isa
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_endpoints.py" ${endpoint_drivers})
+set_tests_properties(integration.isa PROPERTIES LABELS "p1;integration" TIMEOUT 90)
+
+if(SIANT_TEST_WEBUI)
+    find_program(SIANT_NODE NAMES node REQUIRED)
+    find_program(SIANT_NPM NAMES npm REQUIRED)
+    add_test(NAME integration.report
+        COMMAND "${SIANT_NODE}" "${suite}/check_report.mjs" ${endpoint_drivers})
+    set_tests_properties(integration.report PROPERTIES LABELS "ui-state;integration" TIMEOUT 45)
+    add_test(NAME webui.offline
+        COMMAND "${SIANT_NPM}" test --prefix "${PROJECT_SOURCE_DIR}/apps/manager")
+    set_tests_properties(webui.offline PROPERTIES
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        LABELS "ui-state;ui-session;offline" TIMEOUT 180)
+endif()

@@ -22,9 +22,11 @@ add_executable(siant-sim-engine apps/simulator/main.cpp)
 target_link_libraries(siant-sim-engine PRIVATE siant_core)
 
 # The standard-library CLI and the native engine form a relocatable pair.
-execute_process(COMMAND git rev-parse --short=12 HEAD
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    OUTPUT_VARIABLE SIANT_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+    execute_process(COMMAND git rev-parse --short=12 HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE SIANT_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
 if(NOT SIANT_REVISION)
     set(SIANT_REVISION "unversioned")
 endif()
@@ -36,4 +38,10 @@ add_custom_target(siant-sim ALL DEPENDS siant-sim-engine)
 include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests/simulator)
+    option(SIANT_TEST_FIRMWARE "Build the offline firmware tests and host command driver" OFF)
+    option(SIANT_TEST_WEBUI "Enable manager and Chromium tests (install locked dependencies first)" OFF)
+    if(SIANT_TEST_FIRMWARE)
+        add_subdirectory(tests/firmware)
+    endif()
+    add_subdirectory(tests/integration)
 endif()
