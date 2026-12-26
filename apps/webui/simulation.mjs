@@ -1,0 +1,186 @@
+const $ = selector => document.querySelector(selector);
+const num = value => value == null ? '未知' : value.toLocaleString('en-US');
+const unit = (value, suffix) => value == null ? '未知' : num(value) + ' ' + suffix;
+const percent = value => value == null ? '未知' : (value * 100).toFixed(2) + '%';
+const millis = value => value == null ? '未知' : (value / 1e6).toFixed(3) + ' ms';
+const modeName = { timing: 'Timing', full: 'Full', functional: 'Functional' };
+const scheduleName = { pipeline: '流水线调度', serial: '串行调度' };
+
+function el(tag, cls, content) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (content != null) node.textContent = content;
+  return node;
+}
+
+function field(label, value, note, cls) {
+  const box = el('div', cls);
+  box.append(el('span', null, label), el('b', null, value));
+  if (note) box.append(el('small', null, note));
+  return box;
+}
+
+function overview(r) {
+  const panel = el('section', 'panel run-overview');
+  const title = el('div', 'run-title');
+  const flags = [modeName[r.mode], scheduleName[r.schedule], unit(r.node_count, '个虚拟节点')];
+  if (r.rows != null && r.columns != null) flags.push(`${r.rows} × ${r.columns}`);
+  const summary = el('div', 'run-meta');
+  summary.append(el('h2', 'mono', r.id), el('span', 'mono', r.workload));
+  const success = r.status === 'OK';
+  const badge = el('strong', success ? 'run-ok' : 'run-error', success ? '运行完成 · OK' : r.status);
+  title.append(summary, badge);
+  if (r.repetition != null) flags.push(`第 ${r.repetition} 次执行`);
+  const meta = el('p', 'run-flags');
+  for (const value of flags.filter(Boolean)) meta.append(el('span', '', value));
+  panel.append(title, meta);
+  if (!success) {
+    const detail = [r.failed_batch != null && '批次 ' + r.failed_batch,
+      r.failed_index != null && '指令索引 ' + r.failed_index].filter(Boolean);
+    panel.append(el('p', 'run-failure', '运行未成功，以下为已记录的数据。' + detail.join(' · ')));
+  }
+  const stats = el('div', 'run-stats');
+  stats.append(field('虚拟耗时', millis(r.sim_time_ns), unit(r.sim_time_ns, 'ns'), 'run-clock'));
+  if (r.mode === 'timing') {
+    stats.append(field('Timing 模式', '仅时序', '未执行数值校验'));
+  } else {
+    const verified = r.numeric_checked && r.numeric_valid != null;
+    const status = verified ? (r.numeric_valid ? '通过' : '未通过') : r.numeric_checked === false ? '未校验' : '未知';
+    stats.append(field('数值校验', status, modeName[r.mode] + ' 模式',
+      verified ? (r.numeric_valid ? 'run-valid' : 'run-invalid') : null));
+  }
+  stats.append(field('乘加次数', num(r.macs),
+    r.macs_per_second == null ? '吞吐未知' : (r.macs_per_second / 1e6).toFixed(2) + ' MMAC/s'));
+  stats.append(field('窗口占用率', percent(r.window_occupancy_fraction),
+    r.window_count == null || r.window_bytes == null ? '窗口配置未知' :
+      `${num(r.window_count)} × ${unit(r.window_bytes / 1024, 'KiB')}`));
+  panel.append(stats);
+  return panel;
+}
+
+function meter(label, ratio, duration, cls) {
+  const cell = el('div', 'run-meter ' + cls);
+  const caption = el('div');
+  caption.append(el('span', '', label), el('b', '', percent(ratio)));
+  const track = el('div', 'run-track');
+  if (ratio != null) {
+    const bar = el('progress');
+    bar.value = ratio;
+    bar.max = 1;
+    bar.setAttribute('aria-label', label + '占用率');
+    track.append(bar);
+  }
+  cell.append(caption, track, el('small', '', millis(duration)));
+  cell.title = unit(duration, 'ns');
+  return cell;
+}
+
+function nodeLine(n) {
+  const line = el('details', 'run-node');
+  const row = el('summary');
+  const name = el('div', 'run-name');
+  const range = n.rows != null && n.first_row != null && n.rows > 0
+    ? `行 ${n.first_row}–${n.first_row + n.rows - 1}` : '行范围未知';
+  name.append(el('b', '', '节点 ' + n.node), el('small', '', range));
+  const wait = field('等待 DMA', millis(n.wait_ns), null, 'run-wait');
+  wait.title = unit(n.wait_ns, 'ns');
+  const overlap = field('计算与 DMA 重叠', millis(n.overlap_ns), null, 'run-overlap');
+  overlap.title = unit(n.overlap_ns, 'ns');
+  const cue = el('span', 'run-expand', '详情');
+  row.append(name, meter('CPU', n.cpu_utilization, n.cpu_busy_ns, 'cpu'),
+    meter('DMA', n.dma_utilization, n.dma_busy_ns, 'dma'), wait, overlap, cue);
+  const extra = el('div', 'run-extra');
+  extra.append(field('乘加次数', num(n.macs)), field('指令数', num(n.instructions)),
+    field('计算忙时', unit(n.compute_busy_ns, 'ns')), field('DMA 重叠占比', percent(n.overlap_fraction)),
+    field('读取', unit(n.data_read_bytes, 'B')), field('写入', unit(n.data_write_bytes, 'B')),
+    field('AXI 峰值', unit(n.peak_axi_bytes, 'B')), field('DTCM 峰值', unit(n.peak_dtcm_bytes, 'B')));
+  line.append(row, extra);
+  return line;
+}
+
+function nodes(r) {
+  const panel = el('section', 'panel run-nodes');
+  panel.id = 'sim-nodes';
+  const header = el('div', 'run-heading');
+  header.append(el('h2', '', '节点占用与等待'), el('span', '', unit(r.node_count, '个虚拟节点')));
+  panel.append(header);
+  if (r.nodes.length) {
+    for (let i = 0; i < r.node_count; i++) {
+      panel.append(nodeLine(r.nodes.find(n => n.node === i) ?? { node: i }));
+    }
+    panel.append(el('p', 'run-note', '占用率按虚拟耗时计算。CPU 和 DMA 可并行，等待时间与 DMA 忙时可以重叠。'));
+  } else {
+    panel.append(el('p', 'run-note', '此报告未提供分节点统计。CPU、DMA 占用和等待时间未知。'));
+  }
+  return panel;
+}
+
+function resourcePanel(title, rows, note) {
+  const panel = el('section', 'panel run-resources');
+  panel.append(el('h2', '', title));
+  for (const [label, value, second] of rows) {
+    const line = el('div');
+    line.append(el('span', '', label), el('b', '', value));
+    if (second != null) line.append(el('b', '', second));
+    panel.append(line);
+  }
+  panel.append(el('p', 'run-note', note));
+  return panel;
+}
+
+function resources(r) {
+  const group = el('div', 'run-bottom');
+  group.id = 'sim-traffic';
+  const bytes = amount => unit(amount, 'B');
+  const traffic = resourcePanel('流量', [
+    ['通道', '读取 / 请求', '写入 / 应答'],
+    ['数据链路', bytes(r.data_read_bytes), bytes(r.data_write_bytes)],
+    ['DDR', bytes(r.ddr_read_bytes), bytes(r.ddr_write_bytes)],
+    ['帧字节', bytes(r.request_bytes), bytes(r.response_bytes)],
+    ['帧数量', unit(r.request_frames, '帧'), unit(r.response_frames, '帧')],
+  ], `MCU 命令共 ${bytes(r.command_bytes)} · 控制通道共 ${bytes(r.control_bytes)}`);
+  const shared = resourcePanel('共享资源', [
+    ['资源', '占用率', '等待时间'],
+    ['DDR', percent(r.ddr_utilization), millis(r.ddr_wait_ns)],
+    ['控制通道', percent(r.control_utilization), millis(r.control_wait_ns)],
+  ], '未知表示报告未提供该项，零值保留原始含义。');
+  const throughput = field('DDR 吞吐', r.ddr_Bps == null ? '未知' : (r.ddr_Bps / 1e6).toFixed(2) + ' MB/s');
+  const instructions = field('总指令数', num(r.instructions));
+  shared.lastElementChild.before(throughput, instructions);
+  group.append(traffic, shared);
+  return group;
+}
+
+export async function showSimulation(api, current) {
+  const report = $('#simulation-report');
+  const connection = $('#connection');
+  const reload = $('#read-report');
+  reload.disabled = true;
+  connection.classList.remove('connected');
+  connection.textContent = '读取中';
+  $('#simulation-nav').hidden = true;
+  report.replaceChildren();
+  try {
+    const data = await api('/simulation');
+    if (!current()) return;
+    if (data.available) {
+      report.append(overview(data), nodes(data), resources(data));
+      $('#simulation-nav').hidden = false;
+    } else {
+      const empty = el('section', 'panel run-empty');
+      empty.append(el('h2', '', '尚未载入仿真结果'),
+        el('p', '', '请在启动管理服务时指定已有的 siant-sim 结果目录。'),
+        el('code', '', 'node apps/manager/server.mjs --simulation <结果目录>'),
+        el('p', '', '服务只读取 manifest.json 和 result.json。切换实验需重启服务。'));
+      report.append(empty);
+    }
+    connection.classList.add('connected');
+    connection.textContent = '读取成功';
+  } catch {
+    if (!current()) return;
+    connection.textContent = '读取失败';
+    report.replaceChildren(el('p', 'panel run-empty', '无法获取仿真摘要，请检查管理服务后重试。'));
+  } finally {
+    if (current()) reload.disabled = false;
+  }
+}
