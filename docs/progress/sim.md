@@ -129,3 +129,29 @@ P4 除沿用 P3 的三个程序文件外，同目录还需 `siant_language.py` �
 - Tiny Zero 输入 [2,5,7]，输出 [7,7]，最终 past=4。最后一个采样值尚未回灌，不能计入 KV。Tiny Dense 额外强制输入 [1,9]，最终 past=5，KV 读 3,840 B、写 1,280 B。三个精度的五个位置取最大值所得 ID 均为 [27,5,7,1,9]。
 - 切成单节点 5 行块、历史长 1，与四节点 16 行块、历史长 2 相比，Dense 各层检查点及 logits 均逐位相同。强制丢失第二位置末阶段的首个输出 FLUSH 应答，重发后总共三帧、只执行一次写入，past 保持 1。各层新 KV 作废，历史行保留，失败会话禁止继续，另建会话可重建前缀。
 - 上表使用人工合成成本，未测量实板或能耗。P4 只使用合成矩阵。P5 须绑定真实映像并独立比较逐层输出和量化质量。
+
+## P5 SmolLM2-135M 实模
+
+原生流式输出在 `e0cab82`，EOS 重放在 `ced1c9a`，实模入口和批次归档在 `4942384`，配置及实模回归在 `b71130f`。执行入口和 P4 相同，另需随 bin 目录保留 `siant_image.py` 与 `siant_decoder.py`。下列示例要求本地已经备好三种精度的锁定映像。测试框架只在明确给出 `SIANT_MODEL_DIR` 时登记实模组。没有映像时仅能验证配置和部分布局。
+
+```sh
+cmake -S . -B build/p5-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+  -DSIANT_MODEL_DIR="$PWD/out/models/93efa2f097d5"
+cmake --build build/p5-release --parallel 4
+ctest --test-dir build/p5-release --output-on-failure --no-tests=error
+build/p5-release/bin/siant-sim --experiment configs/experiments/p5-smollm2-w8a8.json --output runs/p5-forced
+build/p5-release/bin/siant-sim --experiment configs/experiments/p5-smollm2-greedy.json --output runs/p5-greedy
+```
+
+- 当前模型采用 revision `93efa2f097d58c2a74874c7e644dbc9b0cee75a2` 的基础模型，`workload=decoder`，`model` 指向按实验文件定位的 manifest.json。载入前检查全部清单项、映像及分词器摘要，再逐张量比对原生分配。禁止用本机文件流代替容量不足的 DDR。F32、W8A8、W4A8 含全部工作区分别占 562,402,304、159,781,376、106,697,216 B。512 个位置的 K/V 共占 23,592,960 B。
+- 输入固定采用已分词 ID，未自动添加 BOS。强制输入的提示序列为 [504,3575,282,4649,314]，追加 [7042,30]。独立生成使用同一提示、空追加序列、四次 greedy，EOS 为 0。各位置跑完 30 层，读取全量 49,152 个 logits。计时包括共享 DDR 上每位置的 196,608 B Host 读取，采样开销暂设为 0。模型准备、分词、探测、复位不计。计时重放需要原始生成序列，若命中 EOS 则在该位置结束。
+- `plan.json` 索引分配和各步批次范围，`batches.jsonl` 逐行存计划、真实请求应答及服务区间。每次重复独立建会话和批次文件。详细轨迹默认关闭，开启时流式归并各节点事件，以真实时刻和原队列步号定序。`summary.json` 与 `validation-summary.json` 可独立读取。`validation.json` 保留完整实模检查点，原始运行不声称已做数值参考验证，独立比对结果另行归档。
+- 在 Linux Release 下按上述方式配置三套映像，CTest 50/50 通过，含 P5 5 项，无失败、跳过。单位置 W8A8 的 Full 与带轨迹 Timing 的 27,126 批完全相同。共检查 185,958 条原始事件和 101,530 条 Chrome 记录，各类服务区间之和与摘要吻合。探测 1 ns 超时无提交，DDR 比实际需求小 1 B 时在启动前拒绝。
+
+| 四节点精度 | 七位置强制输入 ns | 四次生成总时长 ns | 首个输出 ns | 持续输出 token/s | 四个输出 ID |
+|---|---:|---:|---:|---:|---|
+| F32 | 40,337,961,918 | 46,102,199,882 | 28,810,759,940 | 0.173496 | [260,3575,282,260] |
+| W8A8 | 17,085,487,099 | 19,527,942,946 | 12,201,849,355 | 0.409495 | [260,3575,282,260] |
+| W4A8 | 16,444,915,489 | 18,795,861,106 | 11,744,298,205 | 0.425438 | [3807,281,260,1798] |
+
+上述数字来自 lab-4 合成成本，只表示所列已加载设备路径。三份生成结果与实际 ID 重放的 902,232 批逐字节一致。协调线用独立顺序 binary32 参考逐一比较七位置全部检查点和 logits，每精度 1,029,504 个元素，三套均无偏差。该结果验证各自实现，只能用同前缀跨精度比较评估量化质量。
