@@ -8,7 +8,7 @@ import sys
 import zlib
 
 sys.path.insert(0, "/package")
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_MEM_READ, UC_HOOK_CODE, UC_PROT_READ, UC_PROT_EXEC
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_MEM_READ, UC_HOOK_CODE, UC_PROT_READ, UC_PROT_EXEC
 from unicorn.arm_const import UC_CPU_ARM_CORTEX_M7, UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_PRIMASK
 
 FLASH = 0x08000000
@@ -21,6 +21,28 @@ RCC = 0x58024400
 END = FLASH + 0x7fffc
 
 
+def make_m7():
+    # In Unicorn 2.1.4 UC_MODE_MCLASS overrides an explicit M7 with M33
+    # at CPU initialization. Select M7 directly, verify after first mapping.
+    m = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+    m.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M7)
+    m.mem_map(FLASH, 524288, UC_PROT_READ | UC_PROT_EXEC)
+    if m.ctl_get_cpu_model() != UC_CPU_ARM_CORTEX_M7:
+        raise RuntimeError("Expected the Cortex-M7 CPU model")
+    return m
+
+
+def check_double():
+    """Detect an accidental single-precision CPU even when a command image uses no F64."""
+    from unicorn.arm_const import UC_ARM_REG_S0, UC_ARM_REG_D0
+    m = make_m7()
+    m.mem_write(FLASH, bytes.fromhex("b7eec00a"))  # vcvt.f64.f32 d0, s0 from the Q8 kernel
+    m.reg_write(UC_ARM_REG_S0, 0x3fc00000)  # 1.5f
+    m.emu_start(FLASH | 1, FLASH + 4, timeout=500000, count=2)
+    if m.reg_read(UC_ARM_REG_PC) != FLASH + 4 or m.reg_read(UC_ARM_REG_D0) != 0x3ff8000000000000:
+        raise RuntimeError("Cortex-M7 VCVT.F64.F32 self-check failed")
+
+
 class Board:
     def __init__(self, name):
         self.name = name
@@ -29,11 +51,9 @@ class Board:
         self.diagnostic = self.sym["siant_diagnostic"]
         self.resource = self.spec["resources"]
         self.rx, self.tx = (self.resource["dma"][d] for d in ("rx", "tx"))
-        self.m = m = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
-        m.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M7)
+        self.m = m = make_m7()
         binary = Path(f"/fixtures/{name}.bin").read_bytes()
         assert sha256(binary).hexdigest() == self.spec["sha256"]
-        m.mem_map(FLASH, 524288, UC_PROT_READ | UC_PROT_EXEC)
         m.mem_write(FLASH, binary)
         memory = self.resource["memory"]
         for base, size in ((0, memory["itcm_bytes"]), (AXI, memory["pools"]["axi"]["region_bytes"]),
@@ -242,7 +262,7 @@ class Board:
         assert struct.unpack_from("<3I", reply, 28) == (3, 1, 5)
         assert self.exchange(self.packet(2, 0, 2))[4] == 0x81
         assert self.words()[5:] == (0, 0)
-        print(json.dumps(dict(name=self.name, sha256=self.spec["sha256"], frames=self.frames,
+        print(json.dumps(dict(name=self.name, cpu_model=self.m.ctl_get_cpu_model(), sha256=self.spec["sha256"], frames=self.frames,
                               turns=self.turns, ticks=self.ticks, self_test=self.words()[4],
                               scope="synthetic_mmio", hardware_verified=False, deployable=False)))
 
@@ -309,6 +329,7 @@ def failures():
 
 
 if __name__ == "__main__":
+    check_double()
     for case in ("command", "loop", "remapped"):
         Board(case).exercise()
     failures()

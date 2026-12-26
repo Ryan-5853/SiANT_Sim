@@ -54,8 +54,10 @@ def build(work, name, action, target):
     (fixtures / (name + ".json")).write_text(json.dumps(data))
 
 
-def run_isolated(wheel, fixtures, entry=None, *, capture=False):
+def run_isolated(wheel, fixtures, entry=None, *, capture=False, timeout=60):
     """Run an in-tree test model in an isolated child. All MMIO is synthetic."""
+    if type(timeout) is not int or timeout < 1 or timeout > 600:
+        raise ValueError("Isolation timeout must be 1..600 seconds")
     model = HERE / "m7/boot_model.py"
     entry = Path(entry).resolve() if entry is not None else model
     if not entry.is_relative_to(ROOT) or entry.suffix != ".py":
@@ -69,7 +71,7 @@ def run_isolated(wheel, fixtures, entry=None, *, capture=False):
                 "--ro-bind", model, "/boot_model.py", "--ro-bind", entry, "/entry.py",
                 "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--chdir", "/tmp",
                 "/usr/bin/python3", "-I", "-B", "-S", "/entry.py"]
-        return subprocess.run(args, check=True, stdin=subprocess.DEVNULL, timeout=60,
+        return subprocess.run(args, check=True, stdin=subprocess.DEVNULL, timeout=timeout,
                               stdout=subprocess.PIPE if capture else None).stdout
 
 
