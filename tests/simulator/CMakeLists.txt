@@ -28,6 +28,8 @@ endforeach()
 add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp data.cpp dma.cpp
     quantized.cpp cluster.cpp plan.cpp gemm.cpp vector.cpp attention.cpp llama_layout.cpp session.cpp)
 target_link_libraries(siant-tests PRIVATE siant_core)
+add_test(NAME p6.decoder_schedule COMMAND siant-tests decoder_schedule)
+set_tests_properties(p6.decoder_schedule PROPERTIES LABELS "p6" TIMEOUT 240)
 foreach(group IN ITEMS gemm vector norm quantize attention llama_layout transformer_plan
                        tiny_zero tiny_dense session)
     add_test(NAME p4.${group} COMMAND siant-tests ${group})

@@ -191,4 +191,76 @@ void session() {
         CHECK(invalid);
     }
 }
+
+void decoder_schedule() {
+    const Prompt prefix{{2, 5, 7}, {1, 9}, {}, 0, {}};
+    for (auto precision : {Precision::f32, Precision::w8a8, Precision::w4a8}) {
+        const auto model = tiny("tiny-dense", precision);
+        Trial baseline(make_layout(model, {4, 2, 5}, {}), prefix, true);
+        auto compare = [&](const Trial& trial) {
+            EQ(trial.steps.size(), baseline.steps.size());
+            for (Size i = 0; i < trial.steps.size(); ++i) {
+                const auto& a = baseline.steps[i];
+                const auto& b = trial.steps[i];
+                CHECK(a.logits == b.logits);
+                for (Size l = 0; l < model.layers; ++l) {
+                    const auto& x = a.checkpoints[l];
+                    const auto& y = b.checkpoints[l];
+                    CHECK(x.q == y.q && x.q_rope == y.q_rope && x.k == y.k && x.v == y.v);
+                    CHECK(x.heads == y.heads && x.h == y.h && x.x == y.x);
+                }
+            }
+        };
+        Trial serial(make_layout(model, {4, 2, 5, Strategy::serial}, {}), prefix, true);
+        compare(serial);
+        CHECK(serial.run.elapsed > baseline.run.elapsed);
+        for (auto windows : {1u, 2u}) {
+            auto sync = make_layout(model, {4, 2, 5, Strategy::batched, windows}, {});
+            auto async = make_layout(model, {4, 2, 5, Strategy::pipeline, windows}, {});
+            Trial batched(sync, prefix, true), piped(async, prefix, true);
+            compare(batched);
+            compare(piped);
+            same_trace(piped, Trial(async, prefix, false));
+            CHECK(piped.steps.front().program.batches.size() < baseline.steps.front().program.batches.size());
+            Size started = 0, waited = 0, second = 0;
+            for (const auto& step : piped.steps) {
+                for (const auto& batch : step.program.batches) {
+                    bool busy = false;
+                    for (const auto& inst : batch.records) {
+                        if (inst.op == Op::prefetch && inst.a[0] >= 4) ++second;
+                        if (inst.op == Op::load_async) {
+                            EQ(inst.a[4], 1u);
+                            CHECK(!busy);
+                            busy = true;
+                            ++started;
+                        } else if (inst.op == Op::wait) {
+                            EQ(inst.a[0], 1u);
+                            CHECK(busy);
+                            busy = false;
+                            ++waited;
+                        }
+                    }
+                    CHECK(!busy);
+                }
+            }
+            CHECK(started > 0);
+            EQ(waited, started);
+            EQ(second != 0, windows == 2);
+        }
+    }
+    auto rejects = [](Options options, Hardware hw) {
+        try { (void)make_layout(smollm2(Precision::w4a8), options, hw); }
+        catch (const std::invalid_argument&) { return true; }
+        return false;
+    };
+    CHECK(rejects({8, 128, 128, Strategy::pipeline, 2}, {}));
+    CHECK(rejects({4, 128, 128, Strategy::serial, 2}, {}));
+    Hardware hw;
+    hw.records = 4;
+    CHECK(rejects({4, 128, 128, Strategy::pipeline, 2}, hw));
+    hw.records = 5;
+    CHECK(!rejects({4, 128, 128, Strategy::pipeline, 2}, hw));
+    hw.pools.axi_bytes = 196608;
+    CHECK(rejects({4, 128, 128, Strategy::pipeline, 2}, hw));
+}
 } // namespace test

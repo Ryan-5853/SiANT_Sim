@@ -54,15 +54,18 @@ private:
     Size address(std::string_view id) const { return layout_.local(id).address; }
 
     // Each phase joins only the final batches of its participating nodes.
-    // The node-local chain permits a single window to be used in either
-    // direction. Slot numbers and generations persist over token boundaries.
+    // Serial experiments additionally chain participating nodes in order.
+    // Window assignments and generations persist over token boundaries.
     template<class Action> void phase(std::string_view stage, Size nodes, Action action) {
         std::vector<Size> released;
         for (node_ = 0; node_ < nodes; ++node_) {
             auto before = p_.batches.size();
             mark_ = {mark_.layer, std::string(stage), {}, {}, {}, 0};
             block_.reset();
-            pending_ = barrier_;
+            if (layout_.options.strategy == Strategy::serial && !released.empty())
+                pending_ = {released.back()};
+            else
+                pending_ = barrier_;
             action();
             if (p_.batches.size() != before) released.push_back(pending_.at(0));
         }
@@ -84,7 +87,8 @@ private:
         }
     }
 
-    void transfer(const Tensor& object, SharedRegion r, std::string_view slot, bool write) {
+    Instruction prepare(const Tensor& object, SharedRegion r, std::string_view slot, bool write,
+                        Size bank = 0) {
         const auto local = layout_.local(slot);
         const auto& t = object.region;
         if (!r.size || r.address < t.address || r.size > t.size ||
@@ -92,18 +96,25 @@ private:
             r.size > hw_.storage.window_bytes || local.address % 32 || local.address >= dtcm ||
             (write && object.role != Role::cache && object.role != Role::scratch))
             throw std::invalid_argument("invalid DMA slice of " + object.name);
-        auto& generation = p_.generations.at(node_);
+        const auto window = node_ + bank * layout_.options.nodes;
+        auto& generation = p_.generations.at(window);
         if (generation == UINT32_MAX) throw std::invalid_argument("window generation exhausted");
         ++generation;
         const Size lo = static_cast<Size>(r.address), hi = static_cast<Size>(r.address >> 32);
-        if (!write) {
-            submit(true, {{Op::prefetch, {node_, generation, lo, hi, r.size}}}, object.name);
-            submit(false, {{Op::load, {local.address, node_, generation, r.size}}}, object.name);
-        } else {
-            submit(true, {{Op::reserve, {node_, generation, r.size}}}, object.name);
-            submit(false, {{Op::store, {local.address, node_, generation, r.size}}}, object.name);
-            submit(true, {{Op::flush, {node_, generation, lo, hi, r.size}}}, object.name);
-        }
+        if (write)
+            submit(true, {{Op::reserve, {window, generation, r.size}}}, object.name);
+        else
+            submit(true, {{Op::prefetch, {window, generation, lo, hi, r.size}}}, object.name);
+        return {write ? Op::store : Op::load, {local.address, window, generation, r.size}};
+    }
+    void flush(const Tensor& t, SharedRegion r, const Instruction& store) {
+        submit(true, {{Op::flush, {store.a[1], store.a[2], static_cast<Size>(r.address),
+                                   static_cast<Size>(r.address >> 32), r.size}}}, t.name);
+    }
+    void transfer(const Tensor& object, SharedRegion r, std::string_view slot, bool write) {
+        const auto dma = prepare(object, r, slot, write);
+        submit(false, {dma}, object.name);
+        if (write) flush(object, r, dma);
     }
     void read(std::string_view id, std::string_view slot) {
         const auto& t = tensor(id);
@@ -161,6 +172,105 @@ private:
         });
     }
 
+    using Records = std::vector<Instruction>;
+
+    Instruction quantize(Size k) const {
+        return {Op::quantize, {address("codes"), address("X"), address("U"), 1, k}, 2};
+    }
+
+    Records multiply(const Tensor& w, std::string_view slot, Size n, Size offset) const {
+        const Size k = w.columns, y = address("Y") + 4 * offset;
+        auto weights = address(slot);
+        if (!model_.quantized())
+            return {{Op::gemv, {y, weights, address("X"), n, k}, 1}};
+        Records ops;
+        if (w.type == Type::i4) {
+            ops.push_back({Op::unpack4, {address("decoded"), weights, n, k}, 4});
+            weights = address("decoded");
+        }
+        ops.push_back({Op::gemv, {y, weights, address("codes"), n, k}, 2});
+        ops.push_back({Op::dequantize, {y, y, address("S") + 4 * offset, 1, n, address("U")}, 3});
+        return ops;
+    }
+
+    void mark_rows(Size first, Size count, Size block) {
+        mark_.first_row = first;
+        mark_.rows = count;
+        block_ = block;
+    }
+
+    // An asynchronous event belongs to one MCU request. The matching WAIT
+    // is always in that request, even if the DMA finished during the GEMV.
+    void group(Records before, Instruction load, const Records& independent, const Tensor& w) {
+        const bool overlap = layout_.options.strategy == Strategy::pipeline && !independent.empty();
+        if (overlap) {
+            load.op = Op::load_async;
+            load.a[4] = 1;
+        }
+        before.push_back(load);
+        before.insert(before.end(), independent.begin(), independent.end());
+        if (overlap) before.push_back({Op::wait, {1}});
+        submit(false, std::move(before), w.name);
+    }
+
+    // Scale and output slices stay in real AXI allocations. A chunk can
+    // cover several weight tiles, but one STORE must still fit a window.
+    // W and W_next alternate. The compressed W4 path reuses a single DTCM
+    // decode buffer only after the previous GEMV has consumed it.
+    void grouped_linear(const Tensor& input, const Tensor& w, const Tensor& out,
+                        Size begin, Size end, Size tile) {
+        const auto capacity = std::min(hw_.storage.window_bytes, layout_.local("Y").size) / 4;
+        const bool two = layout_.options.windows_per_node == 2;
+        const bool quant = model_.quantized();
+        Size block = 0;
+        for (Size base = begin; base < end; base += capacity) {
+            const auto limit = std::min(end, base + capacity);
+            const auto count = limit - base;
+            Records before, independent;
+            mark_rows(base, count, block);
+            if (base == begin) {
+                if (two) before.push_back(prepare(input, input.region, "X", false));
+                else read(input.name, "X");
+                if (quant) independent.push_back(quantize(w.columns));
+            } else if (quant) {
+                const auto& s = tensor(w.name + ".scale");
+                if (two) before.push_back(prepare(s, slice(s, base, count), "S", false));
+                else scales(w, base, count);
+            }
+            const Size first = std::min(tile, count);
+            mark_rows(base, first, block);
+            const auto load = prepare(w, w.slice(base, first), "W", false, before.empty() ? 0 : 1);
+            group(std::move(before), load, independent, w);
+            if (base == begin && quant) {
+                mark_rows(base, count, block);
+                scales(w, base, count);
+            }
+
+            std::string_view active = "W", spare = "W_next";
+            for (Size row = base; row < limit; row += tile, ++block) {
+                const Size n = std::min(tile, limit - row), next = row + n;
+                auto ops = multiply(w, active, n, row - base);
+                if (next != limit) {
+                    const auto rows = std::min(tile, limit - next);
+                    mark_rows(next, rows, block + 1);
+                    auto following = prepare(w, w.slice(next, rows), spare, false);
+                    mark_rows(row, n, block);
+                    group({}, following, ops, w);
+                    std::swap(active, spare);
+                } else {
+                    const auto region = slice(out, base, count);
+                    mark_rows(base, count, block);
+                    auto store = prepare(out, region, "Y", true);
+                    ops.push_back(store);
+                    mark_rows(row, n, block);
+                    submit(false, std::move(ops), out.name);
+                    mark_rows(base, count, block);
+                    flush(out, region, store);
+                }
+            }
+        }
+    }
+
     void linear(std::string_view input, std::string_view weights, std::string_view output,
                 std::string_view stage) {
         const auto& w = tensor(weights);
@@ -178,31 +288,18 @@ private:
             if (begin == end) return;
             // Each participant sees the entire reduction dimension. Dynamic
             // quantization uses the full activation before slicing outputs.
-            read(input, "X");
-            if (model_.quantized()) {
-                compute({{Op::quantize, {address("codes"), address("X"), address("U"), 1, k}, 2}});
+            if (layout_.options.grouped()) {
+                grouped_linear(tensor(input), w, out, begin, end, tile);
+                return;
             }
+            read(input, "X");
+            if (model_.quantized()) compute({quantize(k)});
             for (Size row = begin; row < end; row += tile) {
                 const Size n = std::min(tile, end - row);
-                block_ = (row - begin) / tile;
-                mark_.first_row = row;
-                mark_.rows = n;
+                mark_rows(row, n, (row - begin) / tile);
                 transfer(w, w.slice(row, n), "W", false);
-                const auto y = address("Y");
-                if (!model_.quantized()) {
-                    compute({{Op::gemv, {y, address("W"), address("X"), n, k}, 1}});
-                } else {
-                    scales(w, row, n);
-                    auto local_weights = address("W");
-                    std::vector<Instruction> ops;
-                    if (w.type == Type::i4) {
-                        local_weights = address("decoded");
-                        ops.push_back({Op::unpack4, {local_weights, address("W"), n, k}, 4});
-                    }
-                    ops.push_back({Op::gemv, {y, local_weights, address("codes"), n, k}, 2});
-                    ops.push_back({Op::dequantize, {y, y, address("S"), 1, n, address("U")}, 3});
-                    compute(std::move(ops));
-                }
+                if (model_.quantized()) scales(w, row, n);
+                compute(multiply(w, "W", n, 0));
                 transfer(out, slice(out, row, n), "Y", true);
             }
         });
@@ -287,7 +384,7 @@ Program plan_step(const Layout& layout, const Hardware& hw, Size position, Size 
                   std::span<const Size> generations) {
     if (input_id >= layout.model.vocabulary || position >= layout.model.capacity)
         throw std::invalid_argument("token ID or position out of range");
-    if (generations.size() != layout.options.nodes || !hw.records || hw.records > max_records)
+    if (generations.size() != layout.options.windows() || !hw.records || hw.records > max_records)
         throw std::invalid_argument("invalid plan counters");
     Program program;
     program.input_id = input_id;

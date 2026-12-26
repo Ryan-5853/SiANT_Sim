@@ -11,7 +11,7 @@ namespace siant::llama {
 Session::Session(const Layout& layout, Hardware hardware, Policy policy, bool numeric,
                  const std::filesystem::path& image)
     : layout_(layout), hw_(hardware), policy_(policy), numeric_(numeric),
-      fabric_(hardware.storage, numeric), generations_(layout.options.nodes) {
+      fabric_(hardware.storage, numeric), generations_(layout.options.windows()) {
     initialize(layout_, fabric_.ddr(), numeric, image);
     for (Size i = 0; i < layout.options.nodes; ++i) {
         const auto id = static_cast<std::uint8_t>(i);

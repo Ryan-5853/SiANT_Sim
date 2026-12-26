@@ -112,6 +112,7 @@ private:
             output = std::max(output, rows);
         }
         bind("W", weights);
+        if (opt.grouped()) bind("W_next", weights);
         bind("X", full * 4);
         bind("G", full * 4);
         bind("Y", std::max(full, output) * 4);
@@ -122,7 +123,7 @@ private:
         bind("heads", group);
         bind("state", m.group() * (m.dim + 2) * 4, false);
         if (m.quantized()) {
-            bind("S", output * 4);
+            bind("S", (opt.grouped() ? std::max(full, output) : output) * 4);
             bind("codes", full, false);
             bind("U", 4, false);
         }
@@ -209,6 +210,15 @@ Model smollm2(Precision precision) {
 std::string layer_name(Size layer, std::string_view suffix) {
     return "model.layers." + std::to_string(layer) + "." + std::string(suffix);
 }
+std::string_view name(Strategy strategy) {
+    switch (strategy) {
+    case Strategy::serial: return "serial";
+    case Strategy::row_sharded: return "row-sharded";
+    case Strategy::batched: return "batched";
+    case Strategy::pipeline: return "pipeline";
+    }
+    throw std::invalid_argument("unsupported decoder strategy");
+}
 std::string_view name(Precision precision) {
     switch (precision) {
     case Precision::f32: return "f32";
@@ -267,9 +277,20 @@ Layout make_layout(Model model, Options options, const Hardware& hw) {
         model.kv_heads != spec.kv_heads || model.dim != spec.dim || model.vocabulary != spec.vocabulary ||
         model.capacity != spec.capacity || model.epsilon != spec.epsilon || model.theta != spec.theta)
         throw std::invalid_argument("model shape does not match a supported profile");
+    (void)name(options.strategy);
     if (!options.nodes || options.nodes > 8 || !options.block || options.block > model.capacity ||
-        !options.tile_rows || options.nodes > hw.storage.windows || !hw.records)
+        !options.tile_rows || !options.windows_per_node ||
+        options.windows_per_node > (options.grouped() ? 2u : 1u) ||
+        options.windows() > hw.storage.windows || !hw.records || hw.records > max_records)
         throw std::invalid_argument("invalid node, block, tile or window configuration");
+    if (options.grouped()) {
+        const Size gemv_records = model.precision == Precision::f32 ? 1 :
+                                  model.precision == Precision::w8a8 ? 2 : 3;
+        const Size required = gemv_records + (options.strategy == Strategy::pipeline ? 2 : 1);
+        if (hw.records < required)
+            throw std::invalid_argument("grouped projection requires max_records >= " +
+                                        std::to_string(required));
+    }
     Layout layout;
     layout.model = std::move(model);
     layout.options = options;

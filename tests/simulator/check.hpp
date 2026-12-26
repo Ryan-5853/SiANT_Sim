@@ -51,4 +51,5 @@ void transformer_plan();
 void tiny_zero();
 void tiny_dense();
 void session();
+void decoder_schedule();
 } // namespace test
