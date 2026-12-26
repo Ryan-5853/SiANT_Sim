@@ -1,9 +1,10 @@
 """Corrupt individual ARM and serial counters without needing ST sources, weights or an emulator."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 
-from check_arm_replay import byte_counts, compare
+from check_arm_replay import byte_counts, check_reference, compare
 from siant_image import require
 
 
@@ -35,6 +36,28 @@ def main():
         for malformed in ("00", frame(0, 0), frame(4, 1), frame(0, 17), frame(0, 1)[:-2],
                           "ffff"+frame(1, 1)[4:]):
             rejects(count, [malformed])
+
+        chunks = [bytes([n]) for n in (17, 43)]
+        digests = [hashlib.sha256(b*588288).hexdigest() for b in chunks]
+        ref = dict(positions=[dict(position=i, token=t, bytes=588288, top1=0, sha256=digests[i])
+                              for i, t in enumerate((504, 3575))],
+                   reference="siant-numpy-ordered-binary32-v1", hardware_verified=False,
+                   image_sha256="a"*64, checkpoints_sha256="b"*64, precision="f32")
+        real = dict(positions=2, image_sha256="a"*64, checkpoints_sha256="b"*64, precision="f32")
+        check_reference(real, ref)
+        for key, value in (("positions", 1), ("positions", True), ("checkpoints_sha256", "a"*64),
+                           ("image_sha256", "b"*64), ("precision", "w8a8")):
+            rejects(check_reference, dict(real, **{key: value}), ref)
+        rejects(check_reference, real, dict(ref, positions=ref["positions"][::-1]))
+        widths = ([2304]*2+[256]*6+[2304]*3)*30+[65536]*3
+        require(len(widths) == 333 and sum(widths) == 588288, "prefix widths")
+        tape = ["".join(json.dumps(dict(command=f"R 0 {n}", expected=(c*n).hex()))+"\n"
+                        for n in widths) for c in chunks]
+        path.write_text(tape[0]+tape[1])
+        require(byte_counts(path, ref)["received"] == 0, "checkpoints are not serial frames")
+        for corrupt in (tape[1]+tape[0], tape[0], tape[0]+tape[1]+tape[0]):
+            path.write_text(corrupt)
+            rejects(byte_counts, path, ref)
 
     info = dict(firmware="test_only", callbacks="foreground", hardware_verified=False, deployable=False,
                 physical_protocol=None, uart_rx_stream=None, drivers=dict(ospi="a"*64, mdma="b"*64),

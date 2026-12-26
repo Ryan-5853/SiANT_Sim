@@ -149,17 +149,33 @@ def add_cluster(fixture, capture):
                 out.write(data)
 
 
+def check_prefix(positions, meta):
+    if (type(positions) is not int or not 2 <= positions <= 7 or
+            meta.get("model_id") != "HuggingFaceTB/SmolLM2-135M" or
+            type(meta.get("positions")) is not int or meta["positions"] != positions or
+            meta.get("input_ids") != [504, 3575, 282, 4649, 314, 7042, 30][:positions]):
+        raise ValueError("Expected a matching forced SmolLM2 prefix of 2..7 positions")
+
+
 if __name__ == "__main__":
+    positions = None
+    if len(sys.argv) >= 6 and sys.argv[-2] == "--prefix":
+        positions = int(sys.argv.pop())
+        sys.argv.pop()
     uart = None
     if len(sys.argv) == 5 and sys.argv[4] in ("--uart", "--uart-rx2"):
         uart = 2 if sys.argv.pop() == "--uart-rx2" else 0
     if len(sys.argv) not in (2, 3, 4):
-        raise SystemExit("Usage: test_ospi.py ST_ROOT [UNICORN_WHEEL [CAPTURE_DIR|--self-check [--uart|--uart-rx2]]]")
+        raise SystemExit("Usage: test_ospi.py ST_ROOT [UNICORN_WHEEL [CAPTURE_DIR|--self-check [--uart|--uart-rx2] [--prefix 2..7]]]")
     with TemporaryDirectory(prefix="siant-h723-port-") as path:
         fixtures = build(Path(path), Path(sys.argv[1]).resolve(), uart)
         external = len(sys.argv) == 4 and sys.argv[3] != "--self-check"
         if len(sys.argv) == 4:
             add_cluster(fixtures, Path(sys.argv[3]) if external else None)
+        if positions is not None:
+            if not external:
+                raise ValueError("--prefix requires an external capture")
+            check_prefix(positions, json.loads((fixtures/"capture/metadata.json").read_bytes()))
         if len(sys.argv) > 2:
             run_isolated(Path(sys.argv[2]).resolve(), fixtures, HERE / "model.py",
-                         timeout=600 if external else 60)
+                         timeout=600 if external else 60, prefix_positions=positions if positions is not None else 1)

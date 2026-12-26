@@ -39,9 +39,9 @@ FIELDS = ("workload_batches", "seed_bytes", "load_bytes", "store_bytes", "dma_se
 TOTALS = ("frames", "commands", *FIELDS, "checkpoints", "checkpoint_bytes", "positions")
 
 
-def run(executable, args):
+def run(executable, args, *, timeout=600):
     result = subprocess.run([sys.executable, "-B", executable, *args], text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     require(result.returncode == 0, f"{executable.name}: {result.stderr[-1200:]} {result.stdout[-1400:]}")
     return result.stdout.encode("utf-8")
 

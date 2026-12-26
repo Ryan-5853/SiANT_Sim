@@ -54,7 +54,7 @@ def build(work, name, action, target):
     (fixtures / (name + ".json")).write_text(json.dumps(data))
 
 
-def run_isolated(wheel, fixtures, entry=None, *, capture=False, timeout=60):
+def run_isolated(wheel, fixtures, entry=None, *, capture=False, timeout=60, prefix_positions=1):
     """Run an in-tree test model in an isolated child. All MMIO is synthetic."""
     if type(timeout) is not int or timeout < 1 or timeout > 600:
         raise ValueError("Isolation timeout must be 1..600 seconds")
@@ -62,6 +62,12 @@ def run_isolated(wheel, fixtures, entry=None, *, capture=False, timeout=60):
     entry = Path(entry).resolve() if entry is not None else model
     if not entry.is_relative_to(ROOT) or entry.suffix != ".py":
         raise ValueError("Expected a repository test module")
+    if type(prefix_positions) is not int or not 1 <= prefix_positions <= 7:
+        raise ValueError("Expected 1..7 prefix positions")
+    if prefix_positions > 1:
+        if entry != HERE/"port/model.py":
+            raise ValueError("Only isolated external ARM replay accepts a prefix")
+        timeout *= prefix_positions
     with TemporaryDirectory(prefix="siant-unicorn-") as temp:
         package = Path(temp) / "package"
         extract(Path(wheel), package)
