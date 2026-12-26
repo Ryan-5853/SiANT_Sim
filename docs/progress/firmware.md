@@ -284,3 +284,19 @@ printf 'Output directory %s\n' "$run"
 演练在预检后核对合成 UID、芯片和分区，在进程内字节数组模拟擦写并重读摘要。启动阶段只检查数组中的初始栈、复位入口和构建标识，`startup_observed=false`。自检使用宿主 `cc` 编译本地生成的 C 解释器，验证 IDLE/READY 探测、RESET、FILL、COPY、重传、坏 CRC 丢弃与下一帧恢复。它不执行 Arm 指令。选择其他节点后，测试帧和缓冲区容量由相应配置生成。所有阶段都不访问真实目标或调试工具。
 
 `rehearse --fault` 接受 `UID_MISMATCH`、`RESERVED_SECTOR`、`VERIFY_FAILED`、`RESET_FAILED`、`STARTUP_TIMEOUT`、`BUILD_MISMATCH` 或 `SELF_TEST_FAILED`。故障止于对应阶段，保留已完成证据，演练失败时 stdout 返回 JSON 且进程退出码为 4。非法参数和包结构错误在进入演练前拒绝，错误写入 stderr。该入口仅供本机调用，WebUI 管理流程继续使用不含可执行镜像的 `mock-stage`，合成身份不构成实物绑定。
+## FW4 Linux CubeMX 实际生成结果
+
+`verify-cubemx` 是只读验收入口。输入为运行目录，需包含 `SiANT_H723ZE.ioc`、`defaults.ioc`、`mx.log`、`pinout.csv` 和 `SiANT_H723ZE/` 生成项目。将下面的 `MX_DB`、`MX_RUN` 和 `ST_ROOT` 分别设为 Linux CubeMX 6.18.1 安装树的 `db/`、运行目录以及前述 H7 与公开引脚库所在目录。
+
+```sh
+set -eu
+tools/firmware/siant-fw verify-cubemx --input "$MX_RUN" --vendor-root "$ST_ROOT" --cube-db "$MX_DB"
+cmake -S tests/firmware -B build/fw-cubemx -DSIANT_FW_BUILD_TESTS=ON \
+  -DSIANT_FW_ST_ROOT="$ST_ROOT" -DSIANT_FW_CUBE_DB="$MX_DB" -DSIANT_FW_CUBE_RUN="$MX_RUN"
+cmake --build build/fw-cubemx -j2
+ctest --test-dir build/fw-cubemx --output-on-failure -j4
+```
+
+真实生成日志、种子文件、展开配置和项目文件均在 Linux 本地，不打包进仓库。工具读取原始配置的 `RCC.PLLSource` 和工程的 `RCC.PLLSourceVirtual`，核实生成代码实际选择 HSE。`saveext` 另写出的 `RCC.PLLSource.Ext` 仅表示默认项。校验包含三份 .ioc 的有效配置、CMake 器件、引脚 CSV 的 144 个脚位、链接器物理区域、启动向量、唯一 USER CODE 2 挂接点、HAL 初始化顺序、USART3、DMA 与中断绑定。两份内置 DB.6.0.181 XML 分别锁定摘要后，按候选引脚核对 ST 公开 XML，另用固定 H7 包编译检查常量。未运行生成项目中的脚本。该静态检查只覆盖约定的生成形态，不能替代全程序语义验证。
+
+Linux 已验证三个独立运行目录。每组均通过 88 项 HAL 文本核对及 68 项 Arm 编译检查。`pll1` 报告 4 项已知差异，分别为 GPIO 上拉、速度、DMA 仲裁优先级及未启用的 PLL1 Q 分频。`matched` 与 `rx2` 都在这四项与模板一致，后者只把接收改至 Stream2，发射仍为 Stream1。各日志记有 6 条断网目录检索错误与 71 条警告。工具只对这一特定 ST 目录连接错误例外计数，拒绝其他错误、迁移提示和不完整结束。三个目录也分别通过了源码及导入字段损坏、CSV、日志异常测试。核验成功的 `generator_verified=true` 仅表示该次 Linux 生成的资源通过检查。SiANT 命令固件仍由原生工程独立构建，`native_runtime_linked=false`、`hardware_verified=false`、`deployable=false`。网页或单个文件的 `import-ioc` 始终不提供生成器验证结论。`preview-project` 可额外接收最后复核的 `expected_input_sha256`，不符即报 STALE_PREVIEW 并停止导出。

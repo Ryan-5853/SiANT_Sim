@@ -13,14 +13,23 @@ def main():
     parser = argparse.ArgumentParser(allow_abbrev=False, description="SiANT H723 合成命令板离线工具，不连接设备")
     parser.add_argument("action", choices=["check", "generate", "build", "mock-stage", "preview",
                                            "preview-project", "import-ioc", "verify-st",
-                                           "audit-build", "rehearse"])
+                                           "audit-build", "rehearse", "verify-cubemx"])
     parser.add_argument("--target", type=Path, help="目标 JSON")
     parser.add_argument("--output", type=Path, help="输出到新目录或空目录")
     parser.add_argument("--input", type=Path, help="本机 .ioc 文件或构建包目录，只读")
     parser.add_argument("--vendor-root", type=Path, help="本机固定版本 STM32CubeH7 与 pin-data 根目录")
     parser.add_argument("--fault", help="仅限离线演练的故障代码")
+    parser.add_argument("--cube-db", type=Path, help="本机 STM32CubeMX 6.18.1 的 db 子目录")
     args = parser.parse_args()
     try:
+        if args.action == "verify-cubemx":
+            from cubemx import verify_cube
+            if args.target or args.fault is not None:
+                raise Invalid("ARGUMENT", "verify-cubemx", "此核验只接受固定 Linux 工程布局")
+            sys.stdout.write(encode(verify_cube(args.input, args.vendor_root, args.cube_db, args.output)))
+            return 0
+        if args.cube_db is not None:
+            raise Invalid("ARGUMENT", "cube-db", "该操作不接收 CubeMX 数据库路径")
         if args.action in ("audit-build", "rehearse"):
             from rehearse import rehearse
             if args.vendor_root:

@@ -17,6 +17,23 @@ LOCKS = {
     "Mcu.Family": ("board.device.family", "STM32H7"),
     "Mcu.CPN": ("board.device.part", PARTS[1]),
     "Mcu.Package": ("board.device.package", "LQFP144"),
+    "PH0-OSC_IN.Mode": ("resources.clock.crystal_in", "HSE-External-Oscillator"),
+    "PH1-OSC_OUT.Mode": ("resources.clock.crystal_out", "HSE-External-Oscillator"),
+    "RCC.HSEState.Ext": ("resources.clock.hse_state", "RCC_HSE_ON"),
+    "RCC.PWR_Regulator_Voltage_Scale": ("board.clock.vos", "PWR_REGULATOR_VOLTAGE_SCALE0"),
+    "RCC.FLatency.Ext": ("board.clock.flash_latency", "FLASH_LATENCY_3"),
+    "RCC.D1CPRE.Ext": ("resources.clock.cpu_div", "RCC_SYSCLK_DIV1"),
+    "RCC.HPRE": ("board.clock.ahb_div", "RCC_HCLK_DIV2"),
+    "RCC.D1PPRE": ("resources.clock.apb3_div", "RCC_APB3_DIV2"),
+    "RCC.D2PPRE1": ("resources.clock.apb1_div", "RCC_APB1_DIV2"),
+    "RCC.D2PPRE2": ("resources.clock.apb2_div", "RCC_APB2_DIV2"),
+    "RCC.D3PPRE": ("resources.clock.apb4_div", "RCC_APB4_DIV2"),
+    "RCC.PLL1_VCI_Range": ("resources.clock.pll1_range", "RCC_PLL1VCIRANGE_2"),
+    "RCC.PLL2_VCI_Range": ("resources.clock.pll2_range", "RCC_PLL2VCIRANGE_2"),
+    "RCC.PLL1_VCO_SEL": ("resources.clock.pll1_vco", "RCC_PLL1VCOWIDE"),
+    "RCC.PLL2_VCO_SEL": ("resources.clock.pll2_vco", "RCC_PLL2VCOWIDE"),
+    "RCC.PLLFRACN.Ext": ("resources.clock.pll1_frac", 0),
+    "RCC.PLL2FRACN.Ext": ("resources.clock.pll2_frac", 0),
     "RCC.HSE_VALUE": ("board.clock.hse_hz", 25000000),
     "RCC.DIVM1": ("board.clock.pll1.m", 5),
     "RCC.DIVN1": ("board.clock.pll1.n", 104),
@@ -27,8 +44,23 @@ LOCKS = {
     "RCC.PLLFRACN": ("resources.clock.pll1_frac", 0),
     "RCC.PLL2FRACN": ("resources.clock.pll2_frac", 0),
     "RCC.SYSCLKSource": ("resources.clock.sysclk_source", "RCC_SYSCLKSOURCE_PLLCLK"),
+    "RCC.PLLSource": ("resources.clock.pll_source", "RCC_PLLSOURCE_HSE"),
     "RCC.PLLSourceVirtual": ("resources.clock.pll_source", "RCC_PLLSOURCE_HSE"),
-    "RCC.SupplySource": ("resources.clock.supply", "PWR_LDO_SUPPLY"),
+    "RCC.SupplySource": ("board.device.supply", "PWR_LDO_SUPPLY"),
+    "USART3.VirtualMode-Asynchronous": ("resources.uart.virtual_mode", "VM_ASYNC"),
+    "USART3.OverSampling.Ext": ("board.command.oversampling", "UART_OVERSAMPLING_16"),
+    "USART3.ClockPrescaler.Ext": ("board.command.prescaler", "PRESCALER_DIV1"),
+    "USART3.WordLength.Ext": ("resources.uart.word_length", "WORDLENGTH_8B"),
+    "USART3.StopBits.Ext": ("resources.uart.stop_bits", "STOPBITS_1"),
+    "USART3.Parity.Ext": ("resources.uart.parity", "PARITY_NONE"),
+    "USART3.HwFlowCtl.Ext": ("resources.uart.flow_control", "UART_HWCONTROL_NONE"),
+    "USART3.Mode.Ext": ("resources.uart.mode", "MODE_TX_RX"),
+    "USART3.FIFOMode.Ext": ("resources.uart.fifo", "FIFOMODE_DISABLE"),
+    "USART3.SwapParam.Ext": ("resources.uart.swap", "ADVFEATURE_SWAP_DISABLE"),
+    "USART3.TxPinLevelInvertParam.Ext": ("resources.uart.invert_tx", "ADVFEATURE_TXINV_DISABLE"),
+    "USART3.RxPinLevelInvertParam.Ext": ("resources.uart.invert_rx", "ADVFEATURE_RXINV_DISABLE"),
+    "USART3.DataInvertParam.Ext": ("resources.uart.invert_data", "ADVFEATURE_DATAINV_DISABLE"),
+    "USART3.MSBFirstParam.Ext": ("resources.uart.msb", "ADVFEATURE_MSBFIRST_DISABLE"),
     "USART3.WordLength": ("resources.uart.word_length", "UART_WORDLENGTH_8B"),
     "USART3.StopBits": ("resources.uart.stop_bits", "UART_STOPBITS_1"),
     "USART3.Parity": ("resources.uart.parity", "UART_PARITY_NONE"),
@@ -37,7 +69,8 @@ LOCKS = {
     "USART3.HwFlowCtl": ("resources.uart.flow_control", "UART_HWCONTROL_NONE"),
     "USART3.Mode": ("resources.uart.mode", "UART_MODE_TX_RX"),
 }
-FREQUENCIES = {"RCC.SYSCLKFreq_VALUE": "cpu_hz", "RCC.CpuClockFreq_Value": "cpu_hz",
+FREQUENCIES = {"RCC.D1CPREFreq_Value": "cpu_hz", "RCC.HCLK3ClockFreq_Value": "ahb_hz",
+               "RCC.AHB4Freq_Value": "ahb_hz", "RCC.SYSCLKFreq_VALUE": "cpu_hz", "RCC.CpuClockFreq_Value": "cpu_hz",
                "RCC.AHB12Freq_Value": "ahb_hz", "RCC.AXIClockFreq_Value": "axi_hz",
                "RCC.HCLKFreq_Value": "ahb_hz", "RCC.USART234578Freq_Value": "uart_hz",
                **{f"RCC.APB{i}Freq_Value": "apb_hz" for i in range(1, 5)}}
@@ -165,6 +198,7 @@ def inspect_ioc(raw):
                 record(key, "resources.pins." + pin, value)
             if value in ("USART3_RX", "USART3_TX"):
                 setting(key, value[-2:].lower() + "_pin", pin)
+                check(pin + ".Mode", "resources.uart.mode", "Asynchronous")
             elif value.startswith("USART3_"):
                 fail(key, "仅支持 USART3 全双工 RX/TX", "IOC_UNSUPPORTED")
         if key.startswith("Dma.") and key.endswith(".Instance"):
@@ -213,7 +247,13 @@ def inspect_ioc(raw):
             bits = data[key].replace(r"\:", ":").split(":")
             if bits[:3] != ["true", str(desc["priority"]), "0"]:
                 fail(key, "要求启用中断，抢占优先级 5，子优先级 0")
-            record(key, "resources.irq." + irq + ".priority", desc["priority"])
+            owner = "command" if irq == "USART3_IRQn" else next(
+                "dma." + d for d, dma in resources["dma"].items() if dma["irq"] == irq)
+            record(key, "board." + owner + ".irq_priority", desc["priority"])
+    for table, marker, count in ((pin_list, "Mcu.Pin", "Mcu.PinsNb"), (dma_list, "Dma.Request", "Dma.RequestsNb")):
+        if count in data:
+            if data[count] != str(len(table)) or any(marker + str(i) not in data for i in range(len(table))):
+                fail(count, "清单长度、编号或重复项不符")
     assumed = set(leaves(report["resolved"]["board"], "board")) - {m["field"] for m in mapped.values()}
     report["ioc"] = dict(sha256=sha256(raw).hexdigest(), bytes=len(raw), generator_verified=False,
                          mapped=sorted(mapped.values(), key=lambda m: m["line"]), assumed=sorted(assumed),
