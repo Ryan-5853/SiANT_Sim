@@ -1,0 +1,128 @@
+"""Asset-free configuration checks and opt-in tests using locked SmolLM2 inputs."""
+import filecmp
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BINARY = Path(sys.argv.pop(1)).resolve()
+CONFIGS = Path(sys.argv.pop(1)).resolve()
+ASSETS = Path(sys.argv.pop(1)).resolve()
+sys.path.insert(0, str(BINARY.parent))
+import siant_image
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class Decoder(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="真实 decoder ", dir=Path.cwd())
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.count = 0
+        self.ex = read(CONFIGS / "p5-smollm2-w8a8.json")
+        self.hw = read(CONFIGS / self.ex["hardware"])
+        self.ex.update(hardware="lab 4.json", model=str(ASSETS / "w8a8" / "manifest.json"))
+
+    def invoke(self, code, **options):
+        self.count += 1
+        self.folder = self.root / f"run {self.count}"
+        (self.root / "lab 4.json").write_text(json.dumps(self.hw))
+        (self.root / "experiment.json").write_text(json.dumps(dict(self.ex, **options)))
+        proc = subprocess.run([BINARY, "--experiment", "experiment.json", "--output", self.folder],
+                              cwd=self.root, text=True, capture_output=True, timeout=1500)
+        self.assertEqual(proc.returncode, code, proc.stderr)
+        run = read(self.folder / "result.json")
+        self.assertNotIn("Traceback", proc.stderr)
+        if code == 2:
+            self.assertEqual(run["status"], "CONFIG")
+            self.assertFalse((self.folder / "batches.jsonl").exists())
+            self.assertFalse((self.folder / "validation.json").exists())
+        else:
+            self.assertEqual(run["status"], "OK" if code == 0 else "TIMEOUT")
+            self.assertFalse(run["numeric_checked"])
+            self.assertIsNone(run["numeric_valid"])
+            self.assertNotIn("batches", run)
+            self.assertEqual(run["sim_time_ns"], read(self.folder / "summary.json")["sim_time_ns"])
+            self.assertNotIn(str(ASSETS), (self.folder / "manifest.json").read_text())
+        return run
+
+    def config(self):
+        self.ex["model"] = "missing/manifest.json"
+        self.assertIn("model:", self.invoke(2)["error"])
+        for key, value in (("model", False), ("prompt_ids", [49152]), ("forced_ids", [False]),
+                           ("context", 513), ("sampling", "beam"), ("tile_rows", 0),
+                           ("precision", "bf16"), ("eos_id", True), ("kv_block", -1)):
+            self.assertIn(key, self.invoke(2, **{key: value})["error"])
+        del self.ex["model"]
+        self.assertIn("missing model", self.invoke(2)["error"])
+        file = self.root / "bad manifest.json"
+        self.ex["model"] = file.name
+        spec = siant_image.manifest("w8a8", siant_image.DIGESTS["w8a8"])
+        file.write_text(json.dumps(spec))
+        self.assertIn("model:", self.invoke(2)["error"])
+        spec["tensors"][20]["offset"] += 32
+        file.write_text(json.dumps(spec))
+        self.assertIn("manifest.tensors", self.invoke(2)["error"])
+        file.write_text('{"schema_version":"0.1","schema_version":"0.1"}')
+        self.assertIn("duplicate", self.invoke(2)["error"])
+
+    def assets(self):
+        self.ex.update(prompt_ids=[504], forced_ids=[], max_new_tokens=1)
+        self.assertIn("precision", self.invoke(2, precision="w4a8")["error"])
+        available = self.hw["ddr"]["capacity_bytes"]
+        self.hw["ddr"]["capacity_bytes"] = 159781375
+        self.assertIn("short by 1 bytes", self.invoke(2)["error"])
+        self.hw["ddr"]["capacity_bytes"] = available
+        aborted = self.invoke(3, timeout_ns=1, max_retries=0)
+        self.assertEqual(aborted["stage"], "probe")
+        self.assertEqual(aborted["past"], 0)
+        self.assertEqual(read(self.folder / "validation.json")["steps"], [])
+        full = self.invoke(0, workload="smollm2-135m")
+        folder = self.folder
+        self.assertEqual(full["past"], 1)
+        self.assertEqual(full["batch_count"], full["submitted_batches"])
+        self.assertEqual(full["kv_read_bytes"], 46080)
+        self.assertEqual(full["kv_write_bytes"], 46080)
+        self.assertEqual(full["host_ddr_read_bytes"], 196608)
+        self.assertEqual(full["distinct_weight_bytes"], 135439104)
+        self.assertEqual(full["weight_read_bytes"], 135439104 + 576 + 4)
+        self.assertEqual(full["kv_valid_range"], [0, 1])
+        self.assertTrue(full["executed_numeric"])
+        report = read(folder / "validation.json")
+        step, = report["steps"]
+        self.assertEqual(len(step["layers"]), 30)
+        self.assertEqual(len(step["logits"]), 49152)
+        self.assertEqual(full["generated_ids"], [max(range(49152), key=step["logits"].__getitem__)])
+        timing = self.invoke(0, mode="timing", replay_ids=full["generated_ids"], trace=True)
+        self.assertFalse(timing["executed_numeric"])
+        self.assertEqual(timing["generated_ids"], [])
+        self.assertEqual(timing["replayed_ids"], full["generated_ids"])
+        for key in ("nodes", "sim_time_ns", "token_times_ns", "positions", "ddr_read_bytes",
+                    "ddr_write_bytes", "command_bytes", "control_bytes", "window_occupancy_fraction"):
+            self.assertEqual(full[key], timing[key])
+        self.assertTrue(filecmp.cmp(folder / "batches.jsonl", self.folder / "batches.jsonl",
+                                     shallow=False))
+        last = 0
+        with (self.folder / "events.jsonl").open() as stream:
+            for line in stream:
+                event = json.loads(line)
+                self.assertGreaterEqual(event["time_ns"], last)
+                last = event["time_ns"]
+        self.assertEqual(last, full["sim_time_ns"])
+        total = dict(data=0, cpu=0, ddr=0, control=0)
+        for e in read(self.folder / "trace.json")["traceEvents"]:
+            self.assertIs(type(e["pid"]), int)
+            self.assertIs(type(e["tid"]), int)
+            if e["ph"] == "X" and e["args"]["resource"] in total:
+                total[e["args"]["resource"]] += e["args"]["end_ns"] - e["args"]["start_ns"]
+        for resource in total:
+            self.assertEqual(total[resource], full[("dma" if resource == "data" else resource) + "_busy_ns"])
+
+
+if __name__ == "__main__":
+    unittest.main()

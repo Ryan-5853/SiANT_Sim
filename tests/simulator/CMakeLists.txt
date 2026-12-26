@@ -6,6 +6,18 @@ add_test(NAME p4.compute_bridge
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/compute_bridge.py"
             "$<TARGET_FILE:siant-compute-test>")
 set_tests_properties(p4.compute_bridge PROPERTIES LABELS p4 TIMEOUT 30)
+add_test(NAME p5.decoder_config
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/decoder.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim" "${PROJECT_SOURCE_DIR}/configs/experiments"
+            "missing" "Decoder.config")
+set_tests_properties(p5.decoder_config PROPERTIES LABELS "p5;model-format" TIMEOUT 60)
+if(SIANT_MODEL_DIR)
+    add_test(NAME p5.decoder_assets
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/decoder.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim" "${PROJECT_SOURCE_DIR}/configs/experiments"
+                "${SIANT_MODEL_DIR}" "Decoder.assets")
+    set_tests_properties(p5.decoder_assets PROPERTIES LABELS "p5;model-assets" TIMEOUT 1800 RUN_SERIAL TRUE)
+endif()
 foreach(group IN ITEMS zero dense quantized invalid)
     add_test(NAME p4.language_${group}
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/language.py"
