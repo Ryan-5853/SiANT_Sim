@@ -110,6 +110,9 @@ bool Endpoint::waiting() const {
 Check Endpoint::begin_transfer() {
     if (inflight_) throw std::logic_error("channel already occupied");
     const auto inst = current();
+    if (is_fabric() ? inst.op != Op::prefetch && inst.op != Op::flush
+                    : !windows_ || !is_dma(inst.op))
+        throw std::logic_error("current instruction is not a transfer");
     const auto result = is_fabric() ? fabric_->begin(route_, inst)
                                      : windows_->start_dma(route_, inst, memory_);
     if (!result) return result;
@@ -127,7 +130,7 @@ Bytes Endpoint::end_transfer(Check execution) {
     inflight_.reset();
     const auto result = is_fabric() ? fabric_->finish(route_, inst, execution)
                                      : windows_->finish_dma(route_, inst, memory_, execution);
-    if (!is_async(inst.op)) return complete(result);
+    if (!is_async(inst.op)) return result ? retire() : complete(result);
     if (!result) {
         state_ = State::fault;
         return finish({result.status, origin, origin, result.detail});
@@ -139,6 +142,8 @@ Bytes Endpoint::end_transfer(Check execution) {
 
 Bytes Endpoint::complete(Check execution) {
     if (!busy()) throw std::logic_error("completed an idle endpoint");
+    if (inflight_ && !is_async(inflight_->instruction.op))
+        throw std::logic_error("synchronous channel still active");
     const auto& inst = current();
     if (execution) {
         switch (inst.op) {
@@ -168,8 +173,7 @@ Bytes Endpoint::complete(Check execution) {
             execution = fabric_->begin(route_, inst);
             break;
         case Op::prefetch: case Op::flush: case Op::load: case Op::store:
-            // Synchronous transfers publish their results in end_transfer().
-            break;
+            throw std::logic_error("transfer needs the matching channel completion");
         case Op::halt:
             state_ = State::halted;
             break;
@@ -209,8 +213,13 @@ Bytes Endpoint::complete(Check execution) {
         state_ = State::fault;
         return finish({execution.status, index_, completed, execution.detail});
     }
+    return retire();
+}
+
+Bytes Endpoint::retire() {
     ++completed_;
     if (++index_ < batch_.size()) return {};
+    if (inflight_ || !events_empty()) throw std::logic_error("batch ended before WAIT");
     if (state_ == State::running) state_ = State::ready;
     return finish({Status::ok, no_index, index_});
 }

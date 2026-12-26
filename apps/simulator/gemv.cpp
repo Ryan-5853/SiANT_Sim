@@ -24,23 +24,23 @@ constexpr Tensor d{"D", axi + 0x28000, 0x1200, 8, {}};
 struct Batch {
     std::uint8_t endpoint;
     std::vector<Instruction> records;
-    std::string_view reads, writes;
+    std::vector<std::string_view> reads, writes;
 };
 
 // Static Host plan from ISA 7.2. Each submission depends on the prior
 // successful reply. Only a Fabric command can carry a DDR offset.
 const std::array<Batch, 6> program{{
-    {0x80, {{Op::prefetch, {0, 1, w.ddr, 0, w.bytes}}}, "DDR.W", "window.0.1"},
-    {0x80, {{Op::prefetch, {1, 1, x.ddr, 0, x.bytes}}}, "DDR.X", "window.1.1"},
+    {0x80, {{Op::prefetch, {0, 1, w.ddr, 0, w.bytes}}}, {"DDR.W"}, {"window.0.1"}},
+    {0x80, {{Op::prefetch, {1, 1, x.ddr, 0, x.bytes}}}, {"DDR.X"}, {"window.1.1"}},
     {0, {{Op::load_async, {w.local, 0, 1, w.bytes, 1}},
          {Op::load, {x.local, 1, 1, x.bytes}},
          {Op::wait, {1}},
          {Op::gemv, {d.local, w.local, x.local, 2, 3}, 1}},
-         "window.0.1,window.1.1", "AXI.W,AXI.X,AXI.D"},
-    {0x80, {{Op::reserve, {0, 2, d.bytes}}}, "", "window.0.2"},
+         {"window.0.1", "window.1.1"}, {"AXI.W", "AXI.X", "AXI.D"}},
+    {0x80, {{Op::reserve, {0, 2, d.bytes}}}, {}, {"window.0.2"}},
     {0, {{Op::store_async, {d.local, 0, 2, d.bytes, 2}}, {Op::wait, {2}}},
-         "AXI.D", "window.0.2"},
-    {0x80, {{Op::flush, {0, 2, d.ddr, 0, d.bytes}}}, "window.0.2", "DDR.D"}
+         {"AXI.D"}, {"window.0.2"}},
+    {0x80, {{Op::flush, {0, 2, d.ddr, 0, d.bytes}}}, {"window.0.2"}, {"DDR.D"}}
 }};
 
 void allocate(const Hardware& hw, Fabric& fabric, Memory& memory) {
@@ -72,6 +72,15 @@ bool matches(View output) {
     return true;
 }
 
+void write_names(const std::vector<std::string_view>& names) {
+    std::cout << '[';
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        if (i) std::cout << ',';
+        std::cout << '"' << names[i] << '"';
+    }
+    std::cout << ']';
+}
+
 void write_plan() {
     std::cout << "{\"schema_version\":\"0.1\",\"workload\":\"gemv-2x3\",\"allocations\":[";
     bool first = true;
@@ -88,7 +97,18 @@ void write_plan() {
                       << ",\"alignment\":" << (local ? 32 : 4)
                       << ",\"access\":\"" << (local || t.initial.empty() ? "rw" : "r")
                       << "\",\"lifetime\":\"run\",\"initial\":\""
-                      << (!local && !t.initial.empty() ? "synthetic-f32" : "invalid") << "\"}";
+                      << (!local && !t.initial.empty() ? "synthetic-f32" : "invalid") << '"'
+                      << ",\"dtype\":\"F32\",\"shape\":"
+                      << (t.id == "W" ? "[2,3]" : t.id == "X" ? "[3]" : "[2]");
+            if (!local && !t.initial.empty()) {
+                std::cout << ",\"initial_f32\":[";
+                for (std::size_t index = 0; index < t.initial.size(); ++index) {
+                    if (index) std::cout << ',';
+                    std::cout << t.initial[index];
+                }
+                std::cout << ']';
+            }
+            std::cout << '}';
         }
     }
     std::cout << "],\"batches\":[";
@@ -98,8 +118,11 @@ void write_plan() {
         std::cout << "{\"batch\":" << (i + 1) << ",\"endpoint\":" << +batch.endpoint
                   << ",\"predecessors\":[";
         if (i) std::cout << i;
-        std::cout << "],\"reads\":\"" << batch.reads << "\",\"writes\":\"" << batch.writes
-                  << "\",\"records\":[";
+        std::cout << "],\"reads\":";
+        write_names(batch.reads);
+        std::cout << ",\"writes\":";
+        write_names(batch.writes);
+        std::cout << ",\"records\":[";
         bool first_record = true;
         for (const auto& inst : batch.records) {
             if (!first_record) std::cout << ',';

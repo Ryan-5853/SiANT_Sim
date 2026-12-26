@@ -89,6 +89,12 @@ class Gemv(unittest.TestCase):
         self.assertEqual(out["next_seq"], 3)
         self.assertEqual(out["control_next_seq"], 5)
         self.assertEqual(len(plan["allocations"]), 6)
+        self.assertEqual(plan["hardware_id"], "lab-1")
+        self.assertEqual(plan["batches"][-1]["writes"], ["DDR.D"])
+        objects = {obj["id"]: obj for obj in plan["allocations"]}
+        self.assertEqual(objects["DDR.W"]["initial_f32"], [1, 2, 3, -1, 0, 4])
+        self.assertEqual(objects["DDR.X"]["initial_f32"], [2, -1, 3])
+        self.assertNotIn("initial_f32", objects["DDR.D"])
         self.assertEqual([a["allocated_bytes"] for a in plan["allocations"]
                           if a["space"] == "AXI"], [32] * 3)
         actual = [b["end_ns"] for b in out["batches"]]
@@ -173,6 +179,8 @@ class Gemv(unittest.TestCase):
         self.assertEqual(out["ddr_write_bytes"], 0)
         self.assertIsNone(out["batches"][-1]["response_hex"])
         self.assertIsNone(out["output_hex"])
+        self.hw["data"]["setup_ns"] = (1 << 64) - 1
+        self.assertIn("overflow", self.execute(2)["error"])
 
 
 if __name__ == "__main__":

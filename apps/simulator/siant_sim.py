@@ -213,9 +213,10 @@ def execute(args):
     manifest = {"schema_version": "0.1", "build": BUILD,
                 "units": {"time": "ns", "clock": "Hz", "storage": "B", "cpu": "cycles"},
                 "source": {"cpu": "synthetic", "command": "synthetic",
+                           "data": "synthetic", "control": "synthetic", "ddr": "synthetic",
                            "memory_limits": "STM32H723 with firmware reserves",
                            "measured_hardware": False},
-                "measurement": "first workload bit to final reply, excluding probe and RESET"}
+                "measurement": "first workload bit through drain, excluding setup, probe and RESET"}
     try:
         ex = experiment(args.experiment)
         ref = Path(ex["hardware"])
@@ -231,6 +232,7 @@ def execute(args):
             if "plan" in result:
                 raw_plan = result.pop("plan")
                 if index == 1:
+                    raw_plan.update({"isa_version": hw["isa_version"], "hardware_id": hw["id"]})
                     save(directory / "plan.json", raw_plan)
                 totals(result)
             result.update({"id": ex["id"], "mode": ex["mode"], "repetition": index})
