@@ -1,5 +1,5 @@
 #include "check.hpp"
-#include "siant/experimental/qwen.hpp"
+#include "siant/experimental/qwen_layer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -120,6 +120,76 @@ void linear() {
             EQ(tiled.history()[t * channels + i], float(t + 2) * qkv[i * hidden]);
 }
 
+void layer() {
+    Vec x(hidden), gain(hidden), gate(intermediate * hidden), up(intermediate * hidden);
+    Vec down(hidden * intermediate);
+    x[0] = 1;
+    gate[0] = up[0] = 1.0f / 32;
+    down[0] = 2;
+    const LayerWeights mlp{gain, gain, gate, up, down};
+    Projections stats;
+    auto check_mlp = [&](const LayerResult& r) {
+        const double a = 1.0 / std::sqrt(1.0 / 1024 + 1e-6);
+        close(r.hidden_states[0], a);
+        close(r.post_norm[0], a);
+        EQ(r.residual[0], 1.0f);
+        const auto product = (a / 32) * (a / 32) / (1 + std::exp(-a / 32));
+        close(r.product[0], product);
+        close(r.output[0], 1 + 2 * product);
+        for (Index i = 1; i < hidden; ++i) EQ(r.output[i], 0.0f);
+    };
+    {
+        Vec qkv(channels * hidden), z(projected * hidden), a(linear_heads * hidden);
+        Vec conv(4 * channels), bias(linear_heads), norm(linear_width, 1), proj(hidden * projected);
+        for (Index i = 0; i < channels; ++i) {
+            qkv[i * hidden] = 1.0f / 32;
+            conv[4 * i + 3] = 1;
+        }
+        LinearWeights w{qkv, z, a, a, conv, bias, bias, norm, proj};
+        LinearBlock block(17), fresh(32);
+        check_mlp(layer_step(block, x, w, mlp, stats));
+        (void)layer_step(fresh, x, w, mlp, stats);
+        const Vec state(block.state().begin(), block.state().end());
+        const Vec history(block.history().begin(), block.history().end());
+        // Fail in the last tile of the MLP, after every recurrent tile was
+        // written to the inactive bank. The old version must remain intact.
+        down.back() = std::numeric_limits<float>::infinity();
+        rejects<std::domain_error>([&] { (void)layer_step(block, x, w, mlp, stats); });
+        EQ(block.past(), 1u);
+        EQ(block.traffic().aborted, 1u);
+        equal_view(block.state(), state);
+        equal_view(block.history(), history);
+        down.back() = 0;
+        auto retry = layer_step(block, x, w, mlp, stats);
+        auto target = layer_step(fresh, x, w, mlp, stats);
+        equal_view(retry.output, target.output);
+        equal_view(block.state(), fresh.state());
+        equal_view(block.history(), fresh.history());
+    }
+    {
+        Vec qg(2 * projected * hidden), k(kv_width * hidden), g(full_width), o(hidden * projected);
+        k[0] = 1;
+        FullWeights w{qg, k, k, g, g, o};
+        FullBlock block(2);
+        check_mlp(layer_step(block, x, w, mlp, stats));
+        const Vec prior(block.values().begin(), block.values().end());
+        gate[0] = std::numeric_limits<float>::max();
+        rejects<std::domain_error>([&] { (void)layer_step(block, x, w, mlp, stats); });
+        EQ(block.past(), 1u);
+        equal_view(block.values(), prior);
+        gate[0] = 1.0f / 32;
+        check_mlp(layer_step(block, x, w, mlp, stats));
+        EQ(block.past(), 2u);
+    }
+    EQ(stats.maximum_bytes, 65536u);
+    Vec rows(hidden * 16), scores(16);
+    rows[0] = 3;
+    final_norm(x, gain);
+    logits(scores, rows, x, stats);
+    EQ(scores[0], x[0] * 3);
+    rejects<std::invalid_argument>([&] { logits(scores, rows, Input(x).first(8), stats); });
+}
+
 void full() {
     Vec qg(2 * projected * hidden), k(kv_width * hidden), v(k.size());
     Vec gain(full_width), out(hidden * projected), x(hidden);
@@ -156,6 +226,7 @@ int main(int argc, char** argv) {
         if (name == "recurrence") recurrence();
         else if (name == "transaction") linear();
         else if (name == "full") full();
+        else if (name == "layer") layer();
         else return 2;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

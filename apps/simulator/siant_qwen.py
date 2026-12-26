@@ -38,7 +38,7 @@ def shapes(kind, count):
     yield "expected", [count, 1024]
 
 
-def fixture(path):
+def validated_table(path, tensor_shapes=shapes, *, decoder=False):
     with checked_open(path, limit=1024 * 1024) as source:
         spec = read_json(source.read(1024 * 1024 + 1))
     keys = {"schema_version", "model_id", "revision", "layer_index", "layer_type",
@@ -49,12 +49,12 @@ def fixture(path):
     require(spec["model_id"] == MODEL and spec["revision"] == REVISION, "model revision mismatch")
     n, layer = spec["positions"], spec["layer_index"]
     require(type(n) is int and 1 <= n <= 512, "positions must be in [1,512]")
-    require(type(layer) is int and 0 <= layer < 24, "invalid layer index")
-    kind = "full_attention" if layer % 4 == 3 else "linear_attention"
+    require(type(layer) is int and 0 <= layer < (25 if decoder else 24), "invalid layer index")
+    kind = "lm_head" if layer == 24 else ("full_attention" if layer % 4 == 3 else "linear_attention")
     require(spec["layer_type"] == kind, "layer type differs from the locked model")
     require(type(spec.get("oracle", {})) is dict, "oracle metadata must be an object")
     canonical(spec)  # reject nonfinite metadata too
-    expected = dict(shapes(kind, n))
+    expected = dict(tensor_shapes(kind, n))
     require(type(spec["tensors"]) is list, "missing tensor table")
     table = {}
     for row in spec["tensors"]:
@@ -76,16 +76,25 @@ def fixture(path):
     image = spec["image"]
     require(type(image) is dict and image.keys() == {"file", "bytes", "sha256"},
             "invalid image metadata")
-    require(image["file"] == "attention.bin" and type(image["bytes"]) is int and
+    filename = ("head.bin" if layer == 24 else "layer.bin") if decoder else "attention.bin"
+    require(image["file"] == filename and type(image["bytes"]) is int and
             image["bytes"] == cursor, "unexpected file or image length")
+    require(type(image["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", image["sha256"]),
+            "invalid image digest")
+    return spec, {name: table[name] for name in expected}
+
+
+def fixture(path):
+    spec, table = validated_table(path)
+    cursor = spec["image"]["bytes"]
     with checked_open(path.with_name("attention.bin"), size=cursor) as source:
         data = source.read(cursor + 1)
-    require(len(data) == cursor and hashlib.sha256(data).hexdigest() == image["sha256"],
+    require(len(data) == cursor and hashlib.sha256(data).hexdigest() == spec["image"]["sha256"],
             "attention image digest mismatch")
     # The child receives only strongly typed, contiguous bytes. Actual model
     # projections finish before the two expected arrays are read for scoring.
     view = memoryview(data)
-    parts = (view[start:start + size] for start, size in (table[name] for name in expected))
+    parts = (view[start:start + size] for start, size in table.values())
     return spec, b"".join(parts)
 
 
@@ -93,6 +102,21 @@ def save(path, content):
     with path.open("x", encoding="utf-8") as file:
         json.dump(content, file, allow_nan=False, separators=(",", ":"))
         file.write("\n")
+
+
+def options(spec, tile_cols, inject):
+    cols = 32 if tile_cols is None else tile_cols
+    require(1 <= cols <= 128, "tile-cols must be in [1,128]")
+    position, site = "-", "none"
+    if inject is not None:
+        require(re.fullmatch(r"(0|[1-9][0-9]*):(history|tile-[1-9][0-9]*|commit)", inject),
+                "expected POSITION:history, POSITION:tile-N or POSITION:commit")
+        position, site = inject.split(":")
+        require(int(position) < spec["positions"], "fault position out of bounds")
+        require(spec["layer_type"] == "linear_attention" or site == "commit", "unsupported fault site")
+        if site.startswith("tile-"):
+            require(int(site[5:]) <= 16 * ((128 + cols - 1) // cols), "fault tile out of bounds")
+    return cols, position, site
 
 
 def execute(args):
@@ -105,17 +129,7 @@ def execute(args):
         spec, data = fixture(args.manifest)
         require(args.tile_cols is None or spec["layer_type"] == "linear_attention",
                 "tile-cols applies only to linear attention")
-        cols = 32 if args.tile_cols is None else args.tile_cols
-        require(1 <= cols <= 128, "tile-cols must be in [1,128]")
-        position, site = "-", "none"
-        if args.inject is not None:
-            require(re.fullmatch(r"(0|[1-9][0-9]*):(history|tile-[1-9][0-9]*|commit)", args.inject),
-                    "expected POSITION:history, POSITION:tile-N or POSITION:commit")
-            position, site = args.inject.split(":")
-            require(int(position) < spec["positions"], "fault position out of bounds")
-            require(spec["layer_type"] == "linear_attention" or site == "commit", "unsupported fault site")
-            if site.startswith("tile-"):
-                require(int(site[5:]) <= 16 * ((128 + cols - 1) // cols), "fault tile out of bounds")
+        cols, position, site = options(spec, args.tile_cols, args.inject)
     except (ValueError, OSError, RecursionError) as error:
         save(out / "result.json", dict(status="CONFIG", numeric_checked=False, error=str(error)))
         print(error, file=sys.stderr)

@@ -39,15 +39,19 @@ target_link_libraries(siant-sim-engine PRIVATE siant_core)
 # The freestanding kernels are a C11 subset. Compile them as C++ in this
 # project so the normal simulation still needs only a C++ toolchain.
 set_source_files_properties(src/experimental/qwen_kernels.c PROPERTIES LANGUAGE CXX)
-add_library(siant_qwen_experiment STATIC src/experimental/qwen.cpp src/experimental/qwen_kernels.c)
+add_library(siant_qwen_experiment STATIC src/experimental/qwen.cpp src/experimental/qwen_kernels.c
+    src/experimental/qwen_layer.cpp)
 target_include_directories(siant_qwen_experiment PUBLIC include)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(siant_qwen_experiment PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
 endif()
 add_executable(siant-qwen-engine apps/simulator/qwen.cpp)
+add_executable(siant-qwen-layer-engine apps/simulator/qwen_layer.cpp)
+target_link_libraries(siant-qwen-layer-engine PRIVATE siant_qwen_experiment)
 target_link_libraries(siant-qwen-engine PRIVATE siant_qwen_experiment)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(siant-qwen-engine PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+    target_compile_options(siant-qwen-layer-engine PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
 endif()
 
 # The standard-library CLI and the native engine form a relocatable pair.
@@ -66,6 +70,12 @@ configure_file(apps/simulator/siant_qwen.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/s
     FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
                      WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
 add_custom_target(siant-qwen-attention DEPENDS siant-qwen-engine)
+configure_file(apps/simulator/siant_qwen.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_qwen.py"
+    @ONLY NEWLINE_STYLE UNIX)
+configure_file(apps/simulator/siant_qwen_layer.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer"
+    FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                     WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
+add_custom_target(siant-qwen-layer DEPENDS siant-qwen-layer-engine)
 configure_file(apps/simulator/siant_profile.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_profile.py"
     COPYONLY)
 configure_file(tools/models/siant_image.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_image.py"
