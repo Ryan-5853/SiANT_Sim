@@ -15,10 +15,21 @@ function mapping(target) {
     expected_uid, mapping_revision, router_id, uart_role, profile };
 }
 
-function verified(target, build, now) {
-  const running = target.fields.running_build, check = target.fields.self_check;
-  return running?.value === build && check?.value === '模拟命令自检通过' &&
-    now - running.received_at_ms < running.ttl_ms && now - check.received_at_ms < check.ttl_ms;
+function eligibility(target, artifact, now) {
+  const observed = name => {
+    const field = target.fields[name];
+    return field?.source === 'diagnostic' && now - field.received_at_ms < field.ttl_ms ? field.value : null;
+  };
+  const current = observed('running_build');
+  const image = observed('running_image_sha256');
+  const input = observed('running_input_sha256');
+  const check = observed('self_check');
+  const skip = !target.maintenance && current === artifact.build_id &&
+    image === artifact.image_sha256 && input === artifact.input_sha256 && check === '模拟命令自检通过';
+  return {
+    current, current_image_sha256: image, current_input_sha256: input, skip,
+    observed_digest: digest({ current, image, input, check, maintenance: target.maintenance, skip }),
+  };
 }
 
 function summary(job) {
@@ -162,11 +173,8 @@ export class Queue {
       const result = this.firmware.stage('preflight', item, null);
       if (!result.ok) throw conflict('PREFLIGHT_FAILED', result.code);
       validateArtifact(item, result.artifact, catalog);
-      const running = target.fields.running_build;
-      const current = running && this.cluster.clock() - running.received_at_ms < running.ttl_ms
-        ? running.value : null;
       return {
-        ...item, current, skip: verified(target, result.artifact.build_id, this.cluster.clock()),
+        ...item, ...eligibility(target, result.artifact, this.cluster.clock()),
         artifact: result.artifact, preflight: result.evidence,
       };
     });
@@ -207,7 +215,13 @@ export class Queue {
     if (plan.firmware_revision !== this.catalog().firmware_revision) {
       throw conflict('FIRMWARE_CHANGED', '固件配置发生变化，请重新预检');
     }
-    for (const item of plan.items) this.#checkMapping(item);
+    for (const item of plan.items) {
+      const target = this.#checkMapping(item);
+      const observed = eligibility(target, item.artifact, this.cluster.clock());
+      if (observed.observed_digest !== item.observed_digest) {
+        throw conflict('PLAN_CHANGED', '目标维护状态、版本、摘要或自检已变化，请重新预检');
+      }
+    }
     if ([...this.#jobs.values()].some(j => j.preview_id === plan.preview_id)) {
       throw conflict('SUBMITTED', '此预检已提交');
     }
@@ -275,7 +289,8 @@ export class Queue {
 
   #unknownWrite(item) {
     item.write_unknown = true;
-    this.#diagnose(item, { last_written: null, running_build: null, self_check: null });
+    this.#diagnose(item, { last_written: null, running_build: null, self_check: null,
+      running_image_sha256: null, running_input_sha256: null });
   }
 
   #unlock(item, isolateTarget = false) {
@@ -300,7 +315,7 @@ export class Queue {
     const second = job.items.indexOf(item) === 1;
     if (item.phase === 'queued') {
       if (this.router.status().owner) return false;
-      if (verified(target, item.artifact.build_id, this.cluster.clock())) {
+      if (eligibility(target, item.artifact, this.cluster.clock()).skip) {
         item.phase = 'skipped';
         this.#step(item, 'preflight', 'ALREADY_CURRENT');
         if (!this.#current(job)) job.status = 'completed';
@@ -341,9 +356,13 @@ export class Queue {
     }
     if (item.phase === 'writing') {
       item.writes++;
-      this.#diagnose(item, { last_written: item.artifact.build_id, running_build: null, self_check: null });
+      this.#diagnose(item, { last_written: item.artifact.build_id, running_build: null, self_check: null,
+        running_image_sha256: null, running_input_sha256: null });
     }
-    if (item.phase === 'startup') this.#diagnose(item, { running_build: item.artifact.build_id });
+    if (item.phase === 'startup') this.#diagnose(item, {
+      running_build: item.artifact.build_id, running_image_sha256: item.artifact.image_sha256,
+      running_input_sha256: item.artifact.input_sha256,
+    });
     if (item.phase === 'self_test') {
       this.#diagnose(item, { self_check: '模拟命令自检通过' });
       this.#unlock(item);

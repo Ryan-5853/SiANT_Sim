@@ -80,6 +80,32 @@ test('frozen board expansion, duplicate prevention, unsupported profiles, stale 
   assert.throws(() => preview(), { code: 'INCOMPATIBLE' });
 });
 
+test('confirmed skips require fresh matching image, inputs and self-check at submission', t => {
+  const { preview, request, queue, cluster, finish, firmware } = rig(t);
+  const targets = { target_ids: ['sim-a'] };
+  queue.submit(request(preview(targets)));
+  finish();
+  const target = cluster.get('sim-a');
+  const old = structuredClone(target.fields);
+  for (const [key, value] of [
+    ['running_image_sha256', 'f'.repeat(64)], ['running_input_sha256', 'b'.repeat(64)],
+    ['self_check', '模拟自检失败'], ['running_build', null],
+  ]) {
+    target.fields = structuredClone(old);
+    const before = preview(targets);
+    assert.equal(before.items[0].skip, true);
+    cluster.observe('sim-a', 'diagnostic', { [key]: value });
+    assert.throws(() => queue.submit(request(before, 'fresh-plan')), { code: 'PLAN_CHANGED' });
+    assert.equal(preview(targets).items[0].skip, false);
+  }
+  target.fields = old;
+  const plan = preview(targets);
+  target.fields.self_check.received_at_ms -= target.fields.self_check.ttl_ms;
+  assert.throws(() => queue.submit(request(plan, 'expired-skip')), { code: 'PLAN_CHANGED' });
+  finish();
+  assert.equal(firmware.calls.filter(([phase]) => phase === 'writing').length, 1);
+});
+
 test('A runs while B owns the terminal, C reserves the route, polling and terminals wait until C passes', t => {
   const { queue, router, cluster, preview, request, finish, firmware } = rig(t);
   const s = cluster.snapshot();

@@ -188,6 +188,9 @@ export class Jobs {
         el('b', item.skip ? '同版已通过，跳过' : '待选路核验', 'job-phase'),
         el('small', `UID ${item.expected_uid} · 应用区 0x${a.flash.origin.toString(16).padStart(8, '0')} / ${a.flash.bytes / 1024} KiB · 影响扇区 ${a.affected_sectors.join('、')}`),
         el('small', `SHA-256 ${a.image_sha256}`, 'mono'));
+      if (item.current === a.build_id && !item.skip) {
+        row.append(el('small', '版本号相同，但摘要或自检未通过，仍将执行模拟更新。', 'job-error'));
+      }
       list.append(row);
     }
     set('#digest', `计划摘要 ${plan.plan_digest}`);
