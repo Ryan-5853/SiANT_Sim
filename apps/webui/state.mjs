@@ -1,0 +1,36 @@
+// Shared by the browser and deterministic replay tests. A missing sequence
+// number requires a new snapshot, even when the next payload looks newer.
+export function applyEvent(snapshot, event) {
+  if (event.service_id !== snapshot.service_id || event.event_type === 'gap') return 'gap';
+  const incoming = BigInt(event.cursor);
+  const current = BigInt(snapshot.cursor);
+  if (event.event_type === 'ready') return current === incoming ? 'ready' : 'gap';
+  if (incoming <= current) return 'duplicate';
+  if (incoming !== current + 1n) return 'gap';
+
+  const targets = snapshot.targets;
+  const index = targets.findIndex(t => t.target_id === event.target_id);
+  if (index < 0 || event.event_type !== 'device.observed') return 'gap';
+  snapshot.cursor = event.cursor;
+  if (BigInt(event.revision) <= BigInt(targets[index].revision)) return 'duplicate';
+  targets[index] = event.payload;
+  return 'updated';
+}
+
+export function fresh(field, now) {
+  return field != null && field.value != null && now - field.received_at_ms < field.ttl_ms;
+}
+
+export function stateOf(target, now) {
+  const state = target.fields.state;
+  if (!state?.value) return 'UNKNOWN';
+  return fresh(state, now) ? state.value : 'STALE';
+}
+
+export function selectedIds(snapshot, boards, targets) {
+  const ids = new Set(targets);
+  for (const board of snapshot.boards) {
+    if (boards.includes(board.board_id)) board.target_ids.forEach(id => ids.add(id));
+  }
+  return snapshot.targets.filter(t => ids.has(t.target_id) && t.mode === 'mock').map(t => t.target_id);
+}

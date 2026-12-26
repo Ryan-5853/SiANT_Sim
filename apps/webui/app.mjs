@@ -1,0 +1,353 @@
+import { applyEvent, fresh, selectedIds, stateOf } from './state.mjs';
+
+const $ = selector => document.querySelector(selector);
+const icon = id => `<svg class="icon ${id}" aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`;
+const text = (el, value) => { if (el.textContent !== String(value)) el.textContent = value; };
+const names = { all: '全部节点', RUNNING: '运行中', READY: '就绪', FAULT: '故障', STALE: '数据过期', UNKNOWN: '无数据' };
+const sources = { host: 'Host 事件', report: '串口 REPORT', diagnostic: '启动诊断' };
+const roles = { console: '独立控制台', siant: 'SiANT 命令口', unknown: '用途未知' };
+const selected = new Set();
+const selection = () => selectedIds(snapshot, [], selected);
+const target = () => snapshot.targets.find(t => t.target_id === focus);
+const now = () => serverAt + performance.now() - localAt;
+let snapshot, socket, retry, serverAt, localAt, watchdog, generation = 0;
+let focus, online = false, requestInFlight = false;
+
+const clock = time => new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
+function age(field) {
+  if (!field) return '无数据';
+  const seconds = Math.max(0, Math.floor((now() - field.received_at_ms) / 1000));
+  if (seconds < 1) return '刚刚';
+  if (seconds < 60) return `${seconds} 秒前`;
+  return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒前`;
+}
+
+let hide;
+function notice(message) {
+  clearTimeout(hide);
+  text($('#notice'), message);
+  $('#notice').hidden = false;
+  hide = setTimeout(() => { $('#notice').hidden = true; }, 3500);
+}
+
+async function api(path, data, method = 'POST') {
+  const opts = { signal: AbortSignal.timeout(6000) };
+  if (data) Object.assign(opts, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+  const response = await fetch('/api/v1' + path, opts);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message);
+  return result;
+}
+
+function setConnection(connected, message = '') {
+  online = connected;
+  $('#connection').classList.toggle('connected', online);
+  text($('#connection'), online ? '服务已连接' : '正在重连');
+  $('#warning').hidden = !message;
+  text($('#warning'), message);
+  if (snapshot) drawDetails();
+}
+
+function syncTime(server_time_ms) {
+  serverAt = server_time_ms;
+  localAt = performance.now();
+}
+
+// A fresh snapshot supersedes the old socket, including delayed callbacks from
+// a previously disconnected tab. Reconnecting a healthy log only needs replay.
+async function connect(full) {
+  const instance = ++generation;
+  clearTimeout(retry);
+  clearTimeout(watchdog);
+  socket?.close();
+  setConnection(false);
+  const failed = () => {
+    if (instance !== generation) return;
+    clearTimeout(watchdog);
+    setConnection(false, snapshot ? '管理服务已断开，保留上次观测。正在尝试恢复连接…' : '暂时无法读取设备清单，正在重试…');
+    retry = setTimeout(() => connect(!snapshot), 1200);
+  };
+  try {
+    if (full) {
+      const data = await api('/snapshot');
+      if (instance !== generation) return;
+      if (data.mode !== 'mock') throw new Error('仅支持模拟模式');
+      snapshot = data;
+      syncTime(data.server_time_ms);
+      if (!target()) focus = snapshot.targets[0].target_id;
+      buildDashboard();
+    }
+    const params = new URLSearchParams({ service_id: snapshot.service_id, cursor: snapshot.cursor });
+    socket = new WebSocket(`ws://${location.host}/api/v1/events?${params}`);
+    const arm = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => { socket.close(); failed(); }, 9000);
+    };
+    arm();
+    socket.onclose = failed;
+    socket.onmessage = message => {
+      if (instance !== generation) return;
+      arm();
+      const event = JSON.parse(message.data);
+      const change = applyEvent(snapshot, event);
+      if (change === 'gap') return connect(true);
+      if (change === 'ready') {
+        syncTime(event.server_time_ms);
+        setConnection(true);
+      }
+      if (change !== 'duplicate') requestDraw();
+    };
+  } catch { failed(); }
+}
+
+function drawer(open) {
+  document.body.classList.toggle('drawer-open', open);
+  $('#side').classList.toggle('open', open);
+  $('#scrim').hidden = !open;
+}
+
+function clearFilters() {
+  $('#query').value = '';
+  $('#filter').value = 'all';
+  draw();
+}
+
+function choose(id, reveal) {
+  focus = id;
+  if (reveal) clearFilters();
+  else draw();
+  drawer(false);
+  if ($('#detail').getBoundingClientRect().bottom > innerHeight) {
+    $('#detail').scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function buildDashboard() {
+  $('#dashboard').hidden = false;
+  text($('#caption'), `${snapshot.boards.length} 块计算板 · ${snapshot.targets.length} 颗 MCU · 模拟观测`);
+  text($('#inventory-count'), `${snapshot.boards.length} 板 / ${snapshot.targets.length} 芯`);
+  $('#tree').replaceChildren();
+  $('#rows').replaceChildren();
+  $('#metrics').replaceChildren();
+  for (const [type, symbol] of Object.entries({ all: 'chip', RUNNING: 'pulse', READY: 'board', FAULT: 'fault', STALE: 'clock' })) {
+    const button = document.createElement('button');
+    button.dataset.state = type;
+    button.innerHTML = `<span class="symbol">${icon(symbol)}</span><span><label>${names[type]}</label><b></b></span>`;
+    button.onclick = () => {
+      $('#filter').value = type;
+      $('#query').value = '';
+      draw();
+    };
+    $('#metrics').append(button);
+  }
+  for (const board of snapshot.boards) {
+    const branch = document.createElement('details');
+    branch.open = true;
+    branch.id = board.board_id;
+    branch.innerHTML = `<summary><input type="checkbox">${icon('board')}<span></span>${icon('down')}</summary><div class="branch"></div>`;
+    text(branch.querySelector('span'), board.name);
+    const check = branch.querySelector('input');
+    check.setAttribute('aria-label', '选择' + board.name);
+    check.onchange = () => mark(selectedIds(snapshot, [board.board_id], []), check.checked);
+    $('#tree').append(branch);
+  }
+  for (const t of snapshot.targets) {
+    const branch = $(`#${t.board_id} .branch`);
+    const button = document.createElement('button');
+    button.id = 'tree-' + t.target_id;
+    button.innerHTML = '<span class="dot"></span><span class="name"></span><small></small>';
+    text(button.querySelector('.name'), t.name);
+    text(button.querySelector('small'), t.mcu_slot);
+    button.onclick = () => choose(t.target_id, true);
+    branch.append(button);
+
+    const row = document.createElement('tr');
+    row.id = t.target_id;
+    row.innerHTML = `<td><input type="checkbox"></td>
+      <td><button class="node"></button><small class="slot"></small></td>
+      <td><span class="badge"><i class="dot"></i><span></span></span></td>
+      <td><div class="work"></div><progress max="100" aria-label="模拟任务进度" hidden></progress></td>
+      <td><span class="mono firmware"></span><small class="different" hidden>待更新</small></td>
+      <td class="origin"></td><td><span class="age"></span><small class="time mono"></small></td>
+      <td>${icon('right')}</td>`;
+    text(row.querySelector('.node'), t.name);
+    text(row.querySelector('.slot'), `计算板 ${t.board_id.slice(1)} · ${t.mcu_slot}`);
+    row.onclick = event => { if (!event.target.matches('input')) choose(t.target_id, false); };
+    const check = row.querySelector('input');
+    check.setAttribute('aria-label', '选择' + t.name);
+    check.onchange = () => mark([t.target_id], check.checked);
+    $('#rows').append(row);
+  }
+  draw();
+}
+
+function mark(ids, checked) {
+  for (const id of ids) {
+    if (checked) selected.add(id);
+    else selected.delete(id);
+  }
+  draw();
+}
+
+function checkbox(box, ids) {
+  const count = ids.filter(id => selected.has(id)).length;
+  box.indeterminate = count > 0 && count < ids.length;
+  box.checked = count > 0 && count === ids.length;
+  box.disabled = !ids.length;
+}
+
+function drawRow(t, state, different) {
+  const branch = $('#tree-' + t.target_id);
+  branch.classList.toggle('active', focus === t.target_id);
+  branch.dataset.state = state;
+  branch.title = names[state];
+  const row = $('#' + t.target_id);
+  const part = selector => row.querySelector(selector);
+  const fields = t.fields;
+  row.classList.toggle('active', focus === t.target_id);
+  row.dataset.state = state;
+  part('input').checked = selected.has(t.target_id);
+  text(part('.badge span'), names[state]);
+  const work = part('.work');
+  work.className = 'work';
+  let summary = '无活动任务';
+  if (state === 'RUNNING') {
+    work.classList.add('task');
+    summary = `${fields.task.value} · ${fields.progress.value}%`;
+    part('progress').value = fields.progress.value;
+  } else if (state === 'FAULT') {
+    work.classList.add('alert');
+    summary = fields.fault?.value ?? '故障原因未知';
+  } else if (state === 'STALE') summary = `上次${names[fields.state.value]}`;
+  else if (state === 'UNKNOWN') summary = '无数据';
+  text(work, summary);
+  part('progress').hidden = state !== 'RUNNING';
+  const build = fields.running_build;
+  text(part('.firmware'), build ? build.value + (fresh(build, now()) ? '' : ' (过期)') : '未知');
+  part('.different').hidden = !different;
+  text(part('.origin'), sources[fields.state?.source] ?? '无数据');
+  text(part('.age'), age(fields.state));
+  text(part('.time'), fields.state ? clock(fields.state.received_at_ms) : '—');
+}
+
+function drawDetails() {
+  const t = target(), f = t.fields;
+  const source = f.state && sources[f.state.source];
+  const value = (key, format = String) => {
+    const field = f[key];
+    return field ? format(field.value) + (fresh(field, now()) ? '' : '（过期）') : '无数据';
+  };
+  text($('#detail-name'), t.name + ' 详情');
+  const sections = [
+    [
+      ['芯片型号', t.part], ['位置', `${t.board_id} · ${t.mcu_slot} · 修订 ${t.board_revision}`],
+      ['端点', `0x${t.endpoint.toString(16).padStart(2, '0')} · ${roles[t.uart_role]}`],
+      ['身份核验', '待选路核验'],
+    ], [
+      ['通信链路', value('communication', v => v === 'online' ? '可达' : '不可达')],
+      ['设备状态', value('state', s => names[s])],
+      ['观测来源', f.state ? `${source} · 有效期 ${f.state.ttl_ms / 1000} 秒` : '无数据'],
+      ['温度', value('temperature')],
+    ], [
+      ['计划固件', t.planned_build], ['最近写入', value('last_written')],
+      ['运行版本', value('running_build')], ['最近自检', value('self_check')],
+    ],
+  ];
+  if (f.axi) {
+    sections[1].push(['容量', `AXI ${value('axi', b => b / 1024 + ' KiB')} · DTCM ${value('dtcm', b => b / 1024 + ' KiB')}`]);
+  }
+  const properties = $('#properties');
+  const key = JSON.stringify(sections);
+  if (properties.dataset.key !== key) {
+    properties.dataset.key = key;
+    properties.replaceChildren();
+    for (const fields of sections) {
+      const block = document.createElement('div');
+      for (const [label, content] of fields) {
+        const line = document.createElement('p');
+        line.innerHTML = '<span></span><b></b>';
+        text(line.firstChild, label);
+        text(line.lastChild, content);
+        block.append(line);
+      }
+      properties.append(block);
+    }
+  }
+  $('#refresh').disabled = !online || !t.refresh || requestInFlight;
+  text($('#reason'), t.refresh_reason ?? '');
+}
+
+let scheduled = false;
+function requestDraw() {
+  if (scheduled) return;
+  scheduled = true;
+  requestAnimationFrame(() => { scheduled = false; draw(); });
+}
+
+function draw() {
+  if (!snapshot) return;
+  const counts = { all: snapshot.targets.length };
+  const query = $('#query').value.toLowerCase().trim();
+  const filter = $('#filter').value;
+  const visible = [];
+  for (const t of snapshot.targets) {
+    const state = stateOf(t, now());
+    counts[state] = (counts[state] ?? 0) + 1;
+    const build = t.fields.running_build;
+    const different = fresh(build, now()) && build.value !== t.planned_build;
+    const searchable = `${t.name} ${t.target_id} ${t.board_id} 计算板 ${t.board_id.slice(1)} ${t.mcu_slot}`;
+    const match = searchable.toLowerCase().includes(query)
+      && (filter === 'all' || filter === state || (filter === 'version' && different));
+    $('#' + t.target_id).hidden = !match;
+    if (match) visible.push(t.target_id);
+    drawRow(t, state, different);
+  }
+  for (const button of $('#metrics').children) {
+    text(button.querySelector('b'), counts[button.dataset.state] ?? 0);
+    button.setAttribute('aria-pressed', button.dataset.state === filter);
+  }
+  for (const board of snapshot.boards) {
+    const summary = $(`#${board.board_id} summary`);
+    checkbox(summary.querySelector('input'), board.target_ids);
+    const states = board.target_ids.map(id => names[$('#' + id).dataset.state]);
+    summary.title = `${states.length} 颗 · ${states.join('、')}`;
+  }
+  text($('#matches'), `${visible.length} / ${counts.all}`);
+  $('#empty').hidden = !!visible.length;
+  $('#selection').hidden = !selection().length;
+  const labels = snapshot.targets.filter(t => selected.has(t.target_id)).map(t => t.name);
+  text($('#selection span'), `已选 ${labels.length} 颗 · ${labels.join('、')}`);
+  checkbox($('#select-all'), visible);
+  $('#select-all').onchange = event => mark(visible, event.target.checked);
+  text($('#cursor'), `清单 ${snapshot.inventory_revision} · 游标 ${snapshot.cursor}`);
+  drawDetails();
+}
+
+$('#overview').onclick = () => { drawer(false); clearFilters(); window.scrollTo(0, 0); };
+$('#open-side').onclick = () => drawer(true);
+$('#scrim').onclick = $('#close-side').onclick = () => drawer(false);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') drawer(false); });
+$('#query').oninput = $('#filter').onchange = draw;
+$('#clear-filter').onclick = clearFilters;
+$('#clear-selection').onclick = () => mark(selection(), false);
+$('#snapshot').onclick = () => connect(true);
+$('#raw').onclick = () => {
+  text($('#data-dialog pre'), JSON.stringify(target(), null, 2));
+  $('#data-dialog').showModal();
+};
+$('#refresh').onclick = async () => {
+  requestInFlight = true;
+  drawDetails();
+  try {
+    const result = await api(`/targets/${focus}/refresh`, {
+      mode: 'mock', inventory_revision: snapshot.inventory_revision,
+    });
+    notice(result.reason);
+  } catch (error) { notice(error.message); }
+  finally { requestInFlight = false; drawDetails(); }
+};
+
+setInterval(requestDraw, 1000);
+connect(true);

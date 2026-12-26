@@ -1,0 +1,142 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { Cluster, Problem } from './cluster.mjs';
+
+const routes = new Map([
+  ['/', 'index.html'], ['/style.css', 'style.css'], ['/app.mjs', 'app.mjs'],
+  ['/state.mjs', 'state.mjs'], ['/icons.svg', 'icons.svg'],
+]);
+const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
+
+// A forwarded loopback port need not equal our listening port. Never accept
+// a browser from another origin, or an arbitrary domain resolving to localhost.
+function local(req, requireOrigin = false) {
+  const { host, origin } = req.headers;
+  if (!/^(127\.0\.0\.1|localhost)(:[0-9]{1,5})?$/.test(host)) return false;
+  if (requireOrigin || origin) return origin === `http://${host}`;
+  return true;
+}
+
+function json(res, value, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(value));
+}
+
+async function body(req) {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
+    throw new Problem(415, 'JSON_REQUIRED', '需要 JSON 请求');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 8192) throw new Problem(413, 'TOO_LARGE', '请求超过 8192 字节');
+    chunks.push(chunk);
+  }
+  try {
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+  } catch { /* Return a stable client-facing error below. */ }
+  throw new Problem(400, 'BAD_JSON', '请求必须是 JSON 对象');
+}
+
+export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
+  async function handle(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy',
+      "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    if (!local(req, req.method !== 'GET')) throw new Problem(403, 'ORIGIN', '只接受本机同源请求');
+    const path = new URL(req.url, 'http://localhost').pathname;
+    const file = routes.get(path);
+    if (req.method === 'GET' && file) {
+      const buffer = await readFile(new URL(`../webui/${file}`, import.meta.url));
+      res.writeHead(200, { 'Content-Type': types[file.split('.').at(-1)] + '; charset=utf-8' });
+      return res.end(buffer);
+    }
+    const target = /^\/api\/v1\/targets\/([\w-]+)$/.exec(path);
+    if (req.method === 'GET') {
+      if (path === '/api/v1/snapshot') return json(res, cluster.snapshot());
+      if (path === '/api/v1/routers') return json(res, cluster.routers);
+      if (target) return json(res, cluster.get(target[1]));
+    }
+    const refresh = /^\/api\/v1\/targets\/([\w-]+)\/refresh$/.exec(path);
+    if (req.method === 'POST' && refresh) {
+      const data = await body(req);
+      if (data.mode !== 'mock' || data.inventory_revision !== cluster.revision) {
+        throw new Problem(409, 'REVISION', '模拟模式或清单版本不符，请更新快照');
+      }
+      return json(res, cluster.refresh(refresh[1]));
+    }
+    throw new Problem(404, 'NOT_FOUND', '此接口不可用');
+  }
+
+  const server = createServer((req, res) => handle(req, res).catch(error => {
+    if (error instanceof Problem) json(res, { code: error.code, message: error.message }, error.status);
+    else {
+      console.error(error);
+      json(res, { code: 'INTERNAL', message: '管理服务内部错误' }, 500);
+    }
+  }));
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 2048 });
+  server.on('upgrade', (req, socket, head) => {
+    let url;
+    try { url = new URL(req.url, 'http://localhost'); } catch { return socket.destroy(); }
+    if (!local(req, true) || url.pathname !== '/api/v1/events') return socket.destroy();
+    sockets.handleUpgrade(req, socket, head, ws => {
+      ws.on('error', () => ws.terminate());
+      const search = url.searchParams;
+      const events = cluster.replay(search.get('service_id'), search.get('cursor'));
+      if (!events) {
+        ws.send(JSON.stringify({ event_type: 'gap', service_id: cluster.serviceId }));
+        return ws.close(1000);
+      }
+      for (const event of events) ws.send(JSON.stringify(event));
+      ws.send(JSON.stringify({ event_type: 'ready', service_id: cluster.serviceId,
+        cursor: String(cluster.cursor), server_time_ms: cluster.clock() }));
+      ws.on('message', () => ws.close(1008));
+    });
+  });
+  const broadcast = event => {
+    const data = JSON.stringify(event);
+    for (const ws of sockets.clients) {
+      if (ws.bufferedAmount > 256 * 1024) ws.close(1013, 'slow consumer');
+      else if (ws.readyState === ws.OPEN) ws.send(data);
+    }
+  };
+  cluster.on('event', broadcast);
+
+  let timer;
+  return {
+    server, cluster,
+    async start(port = 8787) {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', resolve);
+      });
+      if (tickMs) timer = setInterval(() => cluster.hostTick(), tickMs);
+      return `http://127.0.0.1:${server.address().port}`;
+    },
+    async stop() {
+      clearInterval(timer);
+      cluster.off('event', broadcast);
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
+      return new Promise(resolve => server.close(resolve));
+    },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { values } = parseArgs({ options: { port: { type: 'string', default: '8787' } } });
+  if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
+    throw new Error('端口范围为 0–65535，0 表示自动选择');
+  }
+  const manager = createManager();
+  console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => manager.stop());
+}
