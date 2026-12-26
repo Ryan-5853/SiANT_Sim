@@ -279,7 +279,9 @@ export class Arbiter extends EventEmitter {
   #checkConsole(target) {
     if (target.uart_role !== 'console') return;
     const health = target.fields.communication;
-    if (!health || health.value !== 'online' || this.cluster.clock() - health.received_at_ms >= health.ttl_ms) {
+    const age = this.cluster.clock() - health?.received_at_ms;
+    if (!health || health.value !== 'online' || !Number.isSafeInteger(health.received_at_ms) ||
+        !Number.isSafeInteger(health.ttl_ms) || age < 0 || age >= health.ttl_ms) {
       throw conflict('STALE_OBSERVATION', '通信观测不可用或已过期，请先刷新状态');
     }
   }
@@ -382,8 +384,9 @@ export class Arbiter extends EventEmitter {
   }
 
   #expire() {
-    if (this.#session && this.#session.purpose !== 'deployment' &&
-        this.#session.expires <= this.cluster.clock()) this.#release('expired');
+    if (!this.#session || this.#session.purpose === 'deployment') return;
+    const remaining = this.#session.expires - this.cluster.clock();
+    if (remaining <= 0 || remaining > LEASE_MS) this.#release('expired');
   }
 
   #release(reason = 'released') {

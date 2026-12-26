@@ -44,7 +44,8 @@ export function applyEvent(snapshot, event) {
 }
 
 export function fresh(field, now) {
-  return field != null && field.value != null && now - field.received_at_ms < field.ttl_ms;
+  return field?.value != null && Number.isSafeInteger(field.received_at_ms) &&
+    Number.isSafeInteger(field.ttl_ms) && now >= field.received_at_ms && now - field.received_at_ms < field.ttl_ms;
 }
 
 export function stateOf(target, now) {

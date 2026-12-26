@@ -252,6 +252,27 @@ test('confirmed skips require fresh matching image, inputs and self-check at sub
   assert.equal(firmware.calls.filter(([phase]) => phase === 'writing').length, 1);
 });
 
+test('a backwards clock cannot create a fresh skip, enlarge a preview or block an idempotent receipt', t => {
+  const { queue, preview, request, cluster, finish, firmware } = rig(t);
+  const targets = { target_ids: ['sim-a'] };
+  const initial = request(preview(targets));
+  const job = queue.submit(initial);
+  finish();
+  const target = cluster.get('sim-a');
+  const valid = preview(targets);
+  assert.equal(valid.items[0].skip, true);
+  const before = valid.issued_ms - 1;
+  cluster.clock = () => before;
+  assert.throws(() => queue.submit(request(valid, 'clock-rollback')), { code: 'EXPIRED' });
+  assert.equal(queue.submit(initial).job_id, job.job_id);
+  cluster.clock = () => valid.issued_ms;
+  target.fields.self_check.received_at_ms = valid.issued_ms + 1;
+  assert.equal(versionState(target, cluster.clock()), 'unknown');
+  assert.throws(() => preview(targets), { code: 'CLOCK_CHANGED' });
+  assert.throws(() => queue.submit(request(valid, 'future-evidence')), { code: 'CLOCK_CHANGED' });
+  assert.equal(firmware.calls.filter(([phase]) => phase === 'writing').length, 1);
+});
+
 test('A runs while B owns the terminal, C reserves the route, polling and terminals wait until C passes', t => {
   const { queue, router, cluster, preview, request, finish, firmware } = rig(t);
   const s = cluster.snapshot();
@@ -560,6 +581,20 @@ test('drain cancellation leaves existing callbacks valid but a deadline blocks r
   cluster.host.availability('sim-e', true);
   assert.equal(cluster.get('sim-e').host.state, 'maintenance');
   assert.equal(cluster.host.submit('sim-e'), null);
+});
+
+test('a backwards clock while draining keeps maintenance active without selecting or writing', t => {
+  const { cluster, queue, router, preview, request, firmware } = rig(t);
+  cluster.host.availability('sim-e', false);
+  const job = queue.submit(request(preview({ target_ids: ['sim-e'] })));
+  queue.tick();
+  const started = queue.get(job.job_id).items[0].drain_started_ms;
+  cluster.clock = () => started - 1;
+  queue.tick();
+  assert.equal(queue.get(job.job_id).items[0].error, 'CLOCK_CHANGED');
+  assert.equal(cluster.get('sim-e').maintenance, true);
+  assert.equal(router.adapter.history.length, 0);
+  assert.equal(firmware.calls.some(([phase]) => phase === 'writing'), false);
 });
 
 test('losing host maintenance after selection stops dispatch and blocks review until synchronized', t => {

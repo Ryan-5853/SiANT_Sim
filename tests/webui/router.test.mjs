@@ -322,6 +322,21 @@ test('interactive lease renews, expires cleanly and never grants arbitrary bytes
   assert.equal(router.acquire('sim-a', 'console').confirmed_target, 'sim-a');
 });
 
+test('a backwards clock expires an interactive lease and future communication cannot authorize writes', () => {
+  const { router, cluster, advance } = rig();
+  const a = router.acquire('sim-a', 'console');
+  advance(-1);
+  assert.throws(() => router.renew(a, a.token), { code: 'STALE_SESSION' });
+  assert.equal(router.status().confirmed_target, null);
+  assert.throws(() => router.acquire('sim-a', 'console'), { code: 'STALE_OBSERVATION' });
+  advance(1);
+  const b = router.acquire('sim-a', 'console');
+  cluster.get('sim-a').fields.communication.received_at_ms++;
+  assert.throws(() => router.exchange(b, b.token, message), { code: 'STALE_OBSERVATION' });
+  assert.equal(router.subscribe(b, b.token, 0).frames.length, 0);
+  router.release(b, b.token);
+});
+
 test('stale console communication blocks new writes without obstructing release or safe probes', () => {
   const { router, cluster, advance } = rig();
   const a = router.acquire('sim-a', 'console');

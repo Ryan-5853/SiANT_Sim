@@ -1,3 +1,5 @@
+import { fresh } from './state.mjs';
+
 const $ = selector => document.querySelector(selector);
 const set = (selector, value) => {
   const node = $(selector);
@@ -265,8 +267,8 @@ export class Terminal {
     const t = this.target, route = this.snapshot.routers[0];
     const holder = this.snapshot.targets.find(item => item.target_id === route.confirmed_target);
     const communication = t.fields.communication;
-    const stale = t.uart_role === 'console' && (!communication || communication.value !== 'online' ||
-      this.serverTime - communication.received_at_ms >= communication.ttl_ms);
+    const stale = t.uart_role === 'console' && (communication?.value !== 'online' ||
+      !fresh(communication, this.serverTime));
     const blocked = !this.connected ? '服务已断开，停止收发。交互租期到期后将回收会话。' :
       stale ? '通信观测不可用或已过期，请先刷新状态' :
       route.fault?.message ?? t.terminal_reason ??

@@ -15,6 +15,7 @@ export const phaseLabel = phase => status[phase] ?? phase;
 const errors = {
   UID_MISMATCH: '模拟 UID 不符', SELF_TEST_FAILED: '模拟自检失败', RESTART_UNKNOWN: '重启前结果未知',
   WRITE_TIMEOUT: '模拟写入超时', HOST_TIMEOUT: '模拟 Host 排空超时，目标暂停派发',
+  CLOCK_CHANGED: '服务时间异常，须重新核对观测',
   MAPPING_CHANGED: '映射已变化', FIRMWARE_CHANGED: '固件配置已变化', MOCK_UNAVAILABLE: '离线执行器不可用',
   HOST_DENIED: 'Host 尚未同意恢复派发', HOST_ADMISSION: '目标已有待接纳任务',
   COMMAND_EVIDENCE: '命令自检、镜像或当前能力证据不一致',

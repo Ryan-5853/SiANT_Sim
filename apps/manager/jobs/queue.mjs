@@ -20,7 +20,11 @@ function mapping(target) {
 function eligibility(target, artifact, now) {
   const observed = name => {
     const field = target.fields[name];
-    return field?.source === 'diagnostic' && now - field.received_at_ms < field.ttl_ms ? field.value : null;
+    if (field?.source !== 'diagnostic') return null;
+    if (!Number.isSafeInteger(field.received_at_ms) || now < field.received_at_ms) {
+      throw conflict('CLOCK_CHANGED', '诊断时间异常，请核对服务时间并重新观测');
+    }
+    return now - field.received_at_ms < field.ttl_ms ? field.value : null;
   };
   const current = observed('running_build');
   const image = observed('running_image_sha256');
@@ -292,9 +296,10 @@ export class Queue {
       mode: 'mock', inventory_revision: this.cluster.revision, firmware_revision: catalog.firmware_revision,
       profile: data.profile, retry_of: data.retry_of ?? null, strategy: 'pause', scenario, items,
     };
+    const issued_ms = this.cluster.clock();
     const preview = {
       ...plan, preview_id: randomUUID(), plan_digest: digest(plan),
-      expires_ms: this.cluster.clock() + 600000, owner: this.router.status().owner,
+      issued_ms, expires_ms: issued_ms + 600000, owner: this.router.status().owner,
     };
     if (this.#previews.size >= 100) this.#previews.delete(this.#previews.keys().next().value);
     this.#previews.set(preview.preview_id, preview);
@@ -319,7 +324,10 @@ export class Queue {
       return this.get(existing.job_id);
     }
     const plan = this.#previews.get(data.preview_id);
-    if (!plan || plan.expires_ms <= this.cluster.clock()) throw conflict('EXPIRED', '预检已失效，请重新预检');
+    const now = this.cluster.clock();
+    if (!plan || now < plan.issued_ms || now >= plan.expires_ms) {
+      throw conflict('EXPIRED', '预检已失效，请重新预检');
+    }
     samePlan(plan, data, retryOf);
     if (this.router.status().fault) throw conflict('QUARANTINED', '共享组已隔离');
     if (plan.firmware_revision !== this.catalog().firmware_revision) {
@@ -443,9 +451,11 @@ export class Queue {
       }
       item.was_maintenance ??= target.maintenance;
       const transfer = this.cluster.maintenance(item.target_id, true);
-      if (item.phase === 'draining' && this.cluster.clock() - item.drain_started_ms >= DRAIN_MS) {
-        this.#step(item, 'draining', 'HOST_TIMEOUT', transfer);
-        this.#fail(job, item, 'HOST_TIMEOUT', false);
+      const elapsed = this.cluster.clock() - item.drain_started_ms;
+      if (item.phase === 'draining' && (elapsed < 0 || elapsed >= DRAIN_MS)) {
+        const code = elapsed < 0 ? 'CLOCK_CHANGED' : 'HOST_TIMEOUT';
+        this.#step(item, 'draining', code, transfer);
+        this.#fail(job, item, code, false);
         return true;
       }
       if (!this.cluster.host.ready(item.target_id)) {

@@ -19,6 +19,8 @@ test('age comes from the source receipt, including after disconnect, not browser
   let time = 100000;
   const cluster = new Cluster({ clock: () => time });
   const a = cluster.get('sim-a'), d = cluster.get('sim-d');
+  assert.equal(stateOf(a, time - 1), 'STALE');
+  assert.equal(stateOf(a, time), 'RUNNING');
   assert.equal(stateOf(a, time + 5999), 'RUNNING');
   assert.equal(stateOf(a, time + 6000), 'STALE');
   assert.equal(stateOf(d, time), 'STALE');

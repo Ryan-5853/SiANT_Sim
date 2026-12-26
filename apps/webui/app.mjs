@@ -32,7 +32,8 @@ const activity = new TargetHistory(api, target, id => jobs.open(true, id));
 const clock = time => new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
 function age(field) {
   if (!field) return '无数据';
-  const seconds = Math.max(0, Math.floor((now() - field.received_at_ms) / 1000));
+  const seconds = Math.floor((now() - field.received_at_ms) / 1000);
+  if (!Number.isFinite(seconds) || seconds < 0) return '时间异常';
   if (seconds < 1) return '刚刚';
   if (seconds < 60) return `${seconds} 秒前`;
   return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒前`;
@@ -138,6 +139,10 @@ async function connect(full) {
         return connect(true);
       }
       if (change === 'heartbeat') return syncTime(event.server_time_ms);
+      // A newly observed event can arrive ahead of the previous heartbeat's
+      // estimated clock. Never turn an older replay into a new receipt.
+      if (online && change === 'updated' && Number.isSafeInteger(event.observed_at_ms) &&
+          event.observed_at_ms > now()) syncTime(event.observed_at_ms);
       if (online && event.event_type === 'alert.raised') {
         const label = snapshot.targets.find(t => t.target_id === event.target_id)?.name;
         notice((label ?? '共享组') + ' 告警 · ' + event.payload.code +

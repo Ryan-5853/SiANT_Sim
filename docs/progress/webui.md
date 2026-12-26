@@ -472,6 +472,12 @@ Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对�
 
 可设置 `SIANT_WEBUI_QWEN` 指向四组对照目录，`SIANT_WEBUI_QWEN_RETRY` 指向带回滚的单次前缀目录。执行 `node --test --test-name-pattern=Qwen tests/webui/{qwen,browser}.test.mjs`。截图为 `tests/webui/test-results/simulation-qwen*.png`。
 
+## 服务时间异常
+
+按 `received_at_ms ≤ 当前服务时刻 < received_at_ms + ttl_ms` 判断观测新鲜度。未来时刻的诊断不参与模拟跳过或写入，控制台通信时间异常时停止发送。服务时钟回到本次授予或续租之前的交互会话按到期处理。预检有效期从 `issued_ms` 起算，提交时钟早于预检发放时间则拒绝。已经受理的重复请求仍返回原作业。排空过程中发生倒退时，任务以 `CLOCK_CHANGED` 记录失败，保持目标维护且不切路。
+
+可用 `node --test --test-name-pattern='backwards clock|age comes' tests/webui/{state,router,jobs}.test.mjs` 复核。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
