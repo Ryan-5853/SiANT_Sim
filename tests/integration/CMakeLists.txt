@@ -20,6 +20,10 @@ add_test(NAME integration.model_assets
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_model_assets.py")
 set_tests_properties(integration.model_assets PROPERTIES LABELS "p4;model-format" TIMEOUT 45)
 
+add_test(NAME p5.rounding_trace
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_rounding_trace.py")
+set_tests_properties(p5.rounding_trace PROPERTIES LABELS "p5;reference;integration" TIMEOUT 30)
+
 set(SIANT_MODEL_DIR "" CACHE PATH "Optional directory of verified f32, w8a8 and w4a8 images")
 if(SIANT_MODEL_DIR)
     foreach(precision IN ITEMS f32 w8a8 w4a8)

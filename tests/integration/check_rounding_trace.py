@@ -1,0 +1,143 @@
+"""Small, dependency-free checks for mapping an F32 coordinate to its wire transactions."""
+from io import BytesIO
+from pathlib import Path
+import hashlib
+import json
+import struct
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"tools"/"reference"))
+from smollm2_provenance import trace, wire
+
+
+def example(logits=False):
+    tensor = "logits" if logits else "model.layers.12.x"
+    n, base, y, x, g = (112 if logits else 2304), 562176512, 16854016, 16841728, 16847872
+    key, window = "node.0.AXI.", "window.0.1965"
+    alloc = [dict(id=tensor, key="DDR."+tensor, address=base, space="DDR", dtype="f32",
+                  valid_bytes=196608 if logits else n, shape=[49152 if logits else 576])]
+    for label, address, size in [("W", 16777216, 65536), ("X", x, 2304), ("Y", y, 6144), ("G", g, 2304)]:
+        alloc.append(dict(key=key+label, node=0, address=address, space="AXI", valid_bytes=size))
+    plan = dict(allocations=alloc, batch_count=5, positions=[dict(position=0, first_batch=1, last_batch=5)])
+    steps = [dict(layers=[dict(producer_batch=5) for _ in range(30)])]
+    diff = dict(position=0, field="logits" if logits else "x", index=3521 if logits else 116,
+                layer=None if logits else 12)
+    rows = [dict(position=0, batch=1, tx=dict(batch=1), writes=[])]
+    first = 3500 if logits else 0
+    program = [(0, 2835, 33 if logits else 35, [y, 16777216, x, 28, 576] if logits else [y, x, g, 576],
+                [key+"W", key+"X"] if logits else [key+"X", key+"G"], [key+"Y"]),
+               (128, 2849, 129, [0, 1965, n], [], [window]),
+               (0, 2836, 17, [y, 0, 1965, n], [key+"Y"], [window]),
+               (128, 2850, 130, [0, 1965, base+4*first, 0, n], [window], ["DDR."+tensor])]
+    states = ["free", "output_reserved", "output_ready", "free"]
+    for i, (ep, seq, op, args, reads, writes) in enumerate(program):
+        num, fmt = i+2, int(i == 0)
+        args += [0]*(7-len(args))
+        request = struct.pack("<BBH7I", op, fmt, 0, *args)
+        response = bytes.fromhex("0000ffff01000000")+bytes(24)
+        tx = dict(status="OK", detail=0, failed_index=None, epoch=1, seq=seq, batch=num, endpoint=ep,
+                  instructions=1, request_frames=1, response_frames=1, request_bytes=52, response_bytes=52,
+                  ready_ns=i, start_ns=i, end_ns=i+1, data_write_bytes=n if op == 17 else 0,
+                  ddr_write_bytes=n if op == 130 else 0, request_hex=wire(1, ep, 1, seq, request),
+                  response_hex=wire(129, ep, 1, seq, response))
+        windows = [] if not i else [dict(instruction=0, window=0, generation=1965, bytes=n, key=window,
+                                         before=states[i-1], after=states[i])]
+        rows.append(dict(batch=num, tx=tx, stage="lm_head" if logits else "ffn_residual", position=0,
+                         node=0, endpoint=ep, endpoint_order=seq, predecessors=[num-1], layer=diff["layer"],
+                         first_row=first if logits else None, rows=28 if logits else 0, tensor=tensor if i else "",
+                         records=[dict(op=op, fmt=fmt, flags=0, args=args)], reads=reads, writes=writes,
+                         windows=windows))
+    return rows, plan, steps, diff
+
+
+def run(rows, plan, steps, diff):
+    raw = b"".join(json.dumps(r).encode()+b"\n" for r in rows)
+    digest = trace(BytesIO(raw), plan, steps, [diff])
+    if digest != hashlib.sha256(raw).hexdigest():
+        raise AssertionError("ledger hash")
+    return diff["producer"]
+
+
+class Ledger(unittest.TestCase):
+    def test_residual(self):
+        proof = run(*example())
+        self.assertEqual(proof["transactions"][0]["request_hex"],
+                         "534100010100010001000000130b000023010000002c010100fc000100140101"
+                         "400200000000000000000000000000003c47193d")
+        self.assertEqual((proof["compute_batch"], proof["flush_batch"]), (2, 5))
+        self.assertEqual(proof["ddr_address"], 562176976)
+        self.assertEqual(proof["local_address"], 16854016+4*116)
+
+    def test_tile_edges(self):
+        for index in [3500, 3521, 3527]:
+            rows, plan, steps, diff = example(True)
+            diff["index"] = index
+            proof = run(rows, plan, steps, diff)
+            self.assertEqual(proof["ddr_address"], 562176512+4*index)
+            self.assertEqual(proof["offset_bytes"], 4*(index-3500))
+            self.assertEqual(proof["operation"], "GEMV")
+
+    def test_another_node(self):
+        rows, plan, steps, diff = example(True)
+        rows, plan = json.loads(json.dumps([rows, plan]).replace("node.0.", "node.2.").replace(
+            "window.0.", "window.2."))
+        for a in plan["allocations"][1:]:
+            a["node"] = 2
+        for row in rows[1:]:
+            row["node"] = 2
+            tx, ins = row["tx"], row["records"][0]
+            row["endpoint"] += 2
+            tx["endpoint"] = row["endpoint"]
+            if row["windows"]:
+                row["windows"][0]["window"] = 2
+                ins["args"][int(ins["op"] == 17)] = 2
+            tx["request_hex"] = wire(1, tx["endpoint"], 1, tx["seq"],
+                                     struct.pack("<BBH7I", ins["op"], ins["fmt"], 0, *ins["args"]))
+            tx["response_hex"] = wire(129, tx["endpoint"], 1, tx["seq"], bytes.fromhex("0000ffff01000000")+bytes(24))
+        proof = run(rows, plan, steps, diff)
+        self.assertEqual([t["endpoint"] for t in proof["transactions"]], [2, 130, 2, 130])
+
+    def test_integrity(self):
+        for name, change in [
+            ("order", lambda r, a, s, d: r[3].update(batch=2)),
+            ("dependency", lambda r, a, s, d: r[2].update(predecessors=[1])),
+            ("address", lambda r, a, s, d: a["allocations"][0].update(address=1)),
+            ("position", lambda r, a, s, d: d.update(position=1)),
+            ("window", lambda r, a, s, d: r[3]["windows"][0].update(generation=1966)),
+            ("short STORE", lambda r, a, s, d: r[3]["tx"].update(data_write_bytes=112)),
+            ("stale marker", lambda r, a, s, d: s[0]["layers"][12].update(producer_batch=4)),
+            ("status", lambda r, a, s, d: r[4]["tx"].update(status="FAULT")),
+            ("response", lambda r, a, s, d: r[2]["tx"].update(response_hex=r[1]["tx"]["response_hex"])),
+            ("request CRC", lambda r, a, s, d: r[1]["tx"].update(request_hex=r[1]["tx"]["request_hex"][:-2]+"00")),
+            ("format", lambda r, a, s, d: r[1]["records"][0].update(flags=1)),
+            ("shape", lambda r, a, s, d: a["allocations"][0].update(shape=[1152])),
+            ("missing", lambda r, a, s, d: r[4].update(writes=[])),
+            ("truncation", lambda r, a, s, d: r.pop()),
+            ("overlap", lambda r, a, s, d: r[4]["tx"].update(start_ns=0, ready_ns=0)),
+            ("unsupported", lambda r, a, s, d: d.update(field="q")),
+        ]:
+            with self.subTest(name=name):
+                args = example()
+                change(*args)
+                with self.assertRaises(ValueError):
+                    run(*args)
+
+    def test_reencoded_bad_address(self):
+        rows, plan, steps, diff = example(True)
+        args = rows[4]["records"][0]["args"]
+        args[2] += 4
+        rows[4]["tx"]["request_hex"] = wire(1, 128, 1, 2850, struct.pack("<BBH7I", 130, 0, 0, *args))
+        with self.assertRaisesRegex(ValueError, "inconsistent address"):
+            run(rows, plan, steps, diff)
+
+    def test_outside(self):
+        for index in [3499, 3528, -1, 49152]:
+            rows, plan, steps, diff = example(True)
+            diff["index"] = index
+            with self.assertRaises(ValueError):
+                run(rows, plan, steps, diff)
+
+
+if __name__ == "__main__":
+    unittest.main()
