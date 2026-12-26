@@ -146,6 +146,9 @@ if(SIANT_FW_ST_ROOT)
            "${SIANT_FW_ST_ROOT}")
   set_tests_properties(firmware.ospi_compile PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-ospi" TIMEOUT 120)
   if(SIANT_FW_UNICORN_WHEEL)
+    add_test(NAME firmware.bench_dwt COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_dwt.py"
+             "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" "$<TARGET_FILE:siant-fw-bench>")
+    set_tests_properties(firmware.bench_dwt PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-bench" TIMEOUT 240)
     add_test(NAME firmware.ospi_model COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
              "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}")
     set_tests_properties(firmware.ospi_model PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-boot" TIMEOUT 180)

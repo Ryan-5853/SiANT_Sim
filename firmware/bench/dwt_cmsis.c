@@ -1,4 +1,4 @@
-/* Optional, compile-only in CI. Read only an already running, accessible
+/* Optional CMSIS interface. Read only an already running, accessible
  * cycle counter. This module never enables the trace unit, unlocks registers,
  * changes interrupt state or touches a physical transport. */
 #include "counter.h"

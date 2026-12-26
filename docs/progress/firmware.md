@@ -497,7 +497,7 @@ python3 tests/firmware/bench/report.py build/fw-bench/siant-fw-bench >build/fw-b
 
 每个样例先准备独占工作区，参考整帧派发取得期望字节，后续在计时段外比较结果。宿主每点预热 10 次，保留 100 组起止计数、回绕差值和独立计时刻度，另列最小、最大、中位数、最近秩 P95，未扣空调用开销。共 407 点、40700 条人工样本。所有点使用完全相同的计数序列，均有一次回绕。`source=synthetic_counter`、`fit_eligible=false`、`hardware_verified=false`，禁止当作性能、拟合或部署证据。宿主通过 ASan、UBSan。MPS2 另运行 407 点功能回归，包括故意损坏参考字节后必须失败。其 AXI/DTCM 只是逻辑布局。
 
-以后可在受控测试固件中把两个独立 `fw_bench_pool` 放入对应存储区，调用 `fw_bench_prepare` 与 `fw_bench_run`。`fw_measure` 使用 32 位差值和独立单调微秒时基，最大时长加一个量化刻度乘时钟上界必须短于一圈。无时基、计数停滞、倒退、预算超时或读数超过限值均拒绝。超时检查只能在调用返回后发现问题，仍需平台看门狗。可选 `dwt_cmsis.c` 对照 [CMSIS Core CM7](https://raw.githubusercontent.com/ARM-software/CMSIS_5/5.9.0/CMSIS/Core/Include/core_cm7.h) 和已锁定的 CubeH7 头文件，检查 TRCENA、NOCYCCNT 和 CYCCNTENA 后仅读取 CYCCNT。此适配器仅通过 Arm 交叉编译和反汇编检查，未运行。真实采样前须由平台确认访问权限、计数器已启用、独立时基和中断策略。还要记录板号、硅版本、实测主频、链接区域、构建选项、缓存及预热策略、栈峰值和数值误差。
+以后可在受控测试固件中把两个独立 `fw_bench_pool` 放入对应存储区，调用 `fw_bench_prepare` 与 `fw_bench_run`。`fw_measure` 使用 32 位差值和独立单调微秒时基，最大时长加一个量化刻度乘时钟上界必须短于一圈。无时基、计数停滞、倒退、预算超时或读数超过限值均拒绝。超时检查只能在调用返回后发现问题，仍需平台看门狗。可选 `dwt_cmsis.c` 对照 [CMSIS Core CM7](https://raw.githubusercontent.com/ARM-software/CMSIS_5/5.9.0/CMSIS/Core/Include/core_cm7.h) 和已锁定的 CubeH7 头文件，检查 TRCENA、NOCYCCNT 和 CYCCNTENA 后仅读取 CYCCNT。此适配器通过 Arm 交叉编译和反汇编检查，后续另见 [DWT 读取路径](#dwt-读取路径)。真实采样前须由平台确认访问权限、计数器已启用、独立时基和中断策略。还要记录板号、硅版本、实测主频、链接区域、构建选项、缓存及预热策略、栈峰值和数值误差。
 
 ### ST HAL 的 OCTOSPI 与 MDMA 适配
 
@@ -671,3 +671,20 @@ python3 tests/firmware/bench/report.py build/fw-bench/siant-fw-bench --include-n
 ```
 
 生成完整报告时去掉 `--summary`。新序列在 `nop_sweep` 下单列。测量范围与原 dispatch 相同，含不同帧长的 CRC 和批次固定开销，排除 UART。所有人工读数保留 `source=synthetic_counter` 和 `fit_eligible=false`。
+
+### DWT 读取路径
+
+固定 CubeH7 头文件和 Unicorn 包准备好后，运行以下命令。所需环境变量与[多节点回放](#多节点端到端-arm-指令回放)相同。也可以在同时指定 `SIANT_FW_ST_ROOT` 与 `SIANT_FW_UNICORN_WHEEL` 的构建目录中运行 CTest 的 `firmware.bench_dwt`。
+
+```sh
+set -eu
+cmake -G Ninja -S tests/firmware -B build/fw-bench -DCMAKE_BUILD_TYPE=Release
+cmake --build build/fw-bench --target siant-fw-bench -j4
+python3 tests/firmware/bench/test_dwt.py "$st" "$wheel" build/fw-bench/siant-fw-bench
+```
+
+`dwt_fixture.c` 用同一份计算静态库、微基准和 `fw_read_dwt` 组成无复位入口的测试 ELF。Arm GCC 10.3.1 产物 SHA-256 为 `4fcd575d0e477935ad0a0bd24dc8873dd598e099092f8d927284d3d4bbba9933`。AXI 工作区始于 0x24000000，DTCM 工作区始于 0x20000000，各 16384 B 数据及 2048 B 有效位图。上下文和栈在两区之外。测试运行于 Cortex-M7 CPU 模型，分别在两个地址空间执行各自的指令和内存访问。
+
+407 个原样例和 5 个附加批长分别在模型上运行一次，核对全部操作数字段、逻辑计算与访存特征、结果签名和宿主输出。每次都让模拟的 CYCCNT 从 0xffffff9b 回绕到 22，独立保护时钟的低 32 位同时回绕。另有 17 个边界检查，覆盖采样前和采样后禁止跟踪、缺少计数器、计数未启用、保护时钟失败与倒退、读数停滞、超时、上界相邻值。成功或失败时均检查实际执行次数，区分采样开始前拒绝和任务完成后采样失败。共观测到 843 次读取 CYCCNT，没有写入跟踪或调试寄存器。
+
+这些计数由测试程序逐次注入。输出固定 `source=synthetic_counter`、`mmio=synthetic`、`hardware_verified=false`、`fit_eligible=false`、`deployable=false`。该测试只验证实际 Arm 指令如何取样及处理失效，真实时钟、计数权限、频率漂移和中断干扰仍需板上验证。
