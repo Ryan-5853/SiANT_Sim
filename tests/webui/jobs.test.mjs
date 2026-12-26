@@ -8,6 +8,7 @@ import { Cluster } from '../../apps/manager/cluster.mjs';
 import { Queue } from '../../apps/manager/jobs/queue.mjs';
 import { Journal } from '../../apps/manager/jobs/journal.mjs';
 import { applyEvent } from '../../apps/webui/state.mjs';
+import { focusedJob } from '../../apps/webui/jobs.mjs';
 
 // This test double checks the sequence and injection boundary independently
 // of the fixed FW3 CLI exercised by the Linux API/browser tests.
@@ -56,6 +57,91 @@ function rig(t, file) {
   }
   return { cluster, router, queue, firmware, journal, preview, request, finish };
 }
+
+test('per-target deployments paginate beyond the dashboard, retain old jobs and survive a service restart', t => {
+  const folder = new URL('./test-results/', import.meta.url);
+  mkdirSync(folder, { recursive: true });
+  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+  t.after(() => unlinkSync(path));
+  const { preview, request, queue, finish, journal, cluster } = rig(t, path);
+  const submit = (name, n) => {
+    const plan = preview({ target_ids: [name] });
+    return queue.submit(request(plan, 'history-' + n)).job_id;
+  };
+  const ids = [submit('sim-a', 0)];
+  finish();
+  for (let i = 1; i < 27; i++) ids.push(submit('sim-a', i));
+  const other = submit('sim-b', 28);
+  assert.equal(cluster.jobs.length, 25);
+  assert.equal(cluster.jobs.some(j => j.job_id === ids[0]), false);
+  let before;
+  const found = [];
+  do {
+    const page = queue.history('sim-a', before);
+    assert.equal(page.total, 27);
+    assert.equal(page.offset, found.length);
+    assert.ok(page.deployments.length <= 8);
+    found.push(...page.deployments.map(row => row.job_id));
+    before = page.next;
+  } while (before);
+  assert.deepEqual(found, [...ids].reverse());
+  assert.equal(queue.history('sim-a', ids[1]).deployments[0].phase, 'passed');
+  assert.equal(queue.history('sim-a').deployments[0].phase, 'skipped');
+  assert.throws(() => queue.history('sim-a', other), { code: 'NO_JOB' });
+  assert.throws(() => queue.history('other'), { code: 'NO_TARGET' });
+  journal.close();
+  const next = rig(t, path);
+  assert.equal(next.queue.history('sim-a').total, 27);
+  assert.equal(next.queue.history('sim-a', ids[1]).deployments[0].job_id, ids[0]);
+  assert.ok(next.queue.history('sim-a').routes.some(entry => entry.phase === 'released'));
+  assert.equal(next.queue.history('sim-a').events.length, 0);
+});
+
+test('an old reservation stays accessible even after the recent list rotates', t => {
+  const { cluster, router, preview, request, queue } = rig(t);
+  const lease = router.acquire('sim-b', 'console');
+  const list = [];
+  for (let i = 0; i < 27; i++) {
+    list.push(queue.submit(request(preview({ target_ids: ['sim-a'] }), 'queued-id-' + i)));
+  }
+  const pending = cluster.snapshot();
+  assert.equal(pending.jobs.some(j => j.job_id === list[0].job_id), false);
+  assert.equal(focusedJob(pending).job_id, list[0].job_id);
+  assert.equal(focusedJob(pending).status, 'reserved');
+  queue.cancel(list[0].job_id);
+  assert.equal(focusedJob(cluster.snapshot()).job_id, list[1].job_id);
+  router.release(lease, lease.token);
+  queue.tick();
+  assert.equal(focusedJob(cluster.snapshot()).job_id, list[1].job_id);
+});
+
+test('activity streams only committed step indices, never raw job evidence, and groups identity alerts', t => {
+  const { cluster, queue, journal, preview, request, finish } = rig(t);
+  const baseline = cluster.snapshot();
+  const received = [];
+  cluster.on('event', e => {
+    if (e.event_type === 'job.step') {
+      const job = journal.history().find(row => row.job_id === e.job_id);
+      const item = job.items.find(row => row.target_id === e.target_id);
+      assert.equal(item.steps[e.payload.step-1].code, e.payload.code);
+      assert.equal(job.revision, e.revision);
+      assert.equal(e.payload.evidence, undefined);
+    }
+    received.push(e);
+  });
+  const job = queue.submit(request(preview({ scenario: 'wrong_uid' })));
+  finish();
+  const failures = queue.history('sim-b').events.filter(e => e.event_type === 'alert.raised');
+  assert.deepEqual(failures.map(e => e.payload.source), ['job', 'router']);
+  assert.equal(failures[0].payload.code, 'UID_MISMATCH');
+  assert.equal(failures[0].job_id, job.job_id);
+  assert.equal(queue.history('sim-c').deployments[0].phase, 'not_run');
+  const steps = received.filter(e => e.event_type === 'job.step' && e.target_id === 'sim-a');
+  assert.deepEqual(steps.map(e => e.payload.phase), queue.get(job.job_id).items[0].steps.map(s => s.phase));
+  for (const e of received) assert.equal(applyEvent(baseline, e), 'updated');
+  assert.equal(applyEvent(baseline, received.at(-1)), 'duplicate');
+  assert.equal(baseline.cursor, String(cluster.cursor));
+});
 
 test('frozen board expansion, duplicate prevention, unsupported profiles, stale plans and changed mapping', t => {
   const { preview, request, queue, cluster, firmware } = rig(t);

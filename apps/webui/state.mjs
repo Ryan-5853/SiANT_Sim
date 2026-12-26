@@ -13,6 +13,10 @@ export function applyEvent(snapshot, event) {
   if (incoming <= current) return 'duplicate';
   if (incoming !== current + 1n) return 'gap';
 
+  if (['session.ended', 'job.step', 'alert.raised'].includes(event.event_type)) {
+    snapshot.cursor = event.cursor;
+    return 'updated';
+  }
   if (event.event_type === 'job.changed') {
     const index = snapshot.jobs.findIndex(job => job.job_id === event.job_id);
     snapshot.cursor = event.cursor;

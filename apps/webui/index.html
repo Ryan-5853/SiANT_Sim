@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/model.css">
   <link rel="stylesheet" href="/design.css">
   <link rel="stylesheet" href="/audit.css">
+  <link rel="stylesheet" href="/activity.css">
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
@@ -104,6 +105,7 @@
       <section id="detail" class="panel">
         <div class="toolbar">
           <h2><svg class="icon"><use href="/icons.svg#chip"/></svg><span id="detail-name"></span></h2>
+          <button id="open-activity" class="text"><svg class="icon"><use href="/icons.svg#clock"/></svg>目标历史</button>
           <button id="raw" class="text"><svg class="icon"><use href="/icons.svg#code"/></svg>原始观测</button>
           <button id="refresh" class="button"><svg class="icon"><use href="/icons.svg#reload"/></svg>刷新状态</button>
         </div>
@@ -122,6 +124,20 @@
     <div id="simulation-report"></div>
     <footer>siant-sim · 只读报告<span>与演示设备和更新任务隔离</span></footer>
   </main>
+  <dialog id="device-history" aria-labelledby="device-history-heading">
+    <div class="toolbar">
+      <h2 id="device-history-heading"></h2>
+      <button id="activity-reload" class="text">重读记录</button>
+      <form method="dialog"><button class="button" aria-label="关闭目标历史">关闭</button></form>
+    </div>
+    <div id="activity-summary" role="status"></div>
+    <div id="activity-tabs">
+      <button data-tab="deployments">历史部署</button>
+      <button data-tab="observations">最近观测</button>
+      <button data-tab="events">事件与通路</button>
+    </div>
+    <div id="activity-content"></div>
+  </dialog>
   <dialog id="route-audit" aria-labelledby="route-heading">
     <div class="toolbar">
       <h2 id="route-heading"><svg class="icon"><use href="/icons.svg#link"/></svg>模拟通路审计</h2>

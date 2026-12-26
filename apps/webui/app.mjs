@@ -4,6 +4,7 @@ import { Jobs } from './jobs.mjs';
 import { Configuration } from './configuration.mjs';
 import { showSimulation } from './simulation.mjs';
 import { RouteAudit } from './audit.mjs';
+import { TargetHistory } from './activity.mjs';
 
 const $ = selector => document.querySelector(selector);
 const icon = id => `<svg class="icon ${id}" aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`;
@@ -22,6 +23,7 @@ const terminal = new Terminal({ api, sendSubscription: data => socket.send(JSON.
 const jobs = new Jobs(api, () => selection().length ? selection() : [focus]);
 const configuration = new Configuration(api);
 const audit = new RouteAudit(api);
+const activity = new TargetHistory(api, target, id => jobs.open(true, id));
 
 const clock = time => new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
 function age(field) {
@@ -132,6 +134,10 @@ async function connect(full) {
         return connect(true);
       }
       if (change === 'heartbeat') return syncTime(event.server_time_ms);
+      if (online && event.event_type === 'alert.raised') {
+        const label = snapshot.targets.find(t => t.target_id === event.target_id)?.name;
+        notice((label ?? '共享组') + ' 告警 · ' + event.payload.code + '，可查看目标历史');
+      }
       if (change === 'ready') {
         syncTime(event.server_time_ms);
         setConnection(true);
@@ -327,6 +333,7 @@ function drawDetails() {
       properties.append(block);
     }
   }
+  activity.update(snapshot, online);
   $('#open-terminal').disabled = !online;
   $('#refresh').disabled = !online || !t.refresh || t.maintenance || requestInFlight;
   text($('#reason'), t.refresh_reason ?? '');

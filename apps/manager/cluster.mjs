@@ -26,6 +26,7 @@ export class Cluster extends EventEmitter {
   revision = 'demo-v1';
   cursor = 0n;
   history = [];
+  #recent = new Map();
   targets = new Map();
   boards = [];
   routers = [];
@@ -58,6 +59,7 @@ export class Cluster extends EventEmitter {
           id === 'sim-d' ? '串口用途未知，禁止写入' : null,
       };
       this.targets.set(id, target);
+      this.#recent.set(id, { observations: [], events: [] });
       const at = clock() - (id === 'sim-d' ? 96000 : 0);
       this.observe(id, source, {
         state, communication: 'online',
@@ -79,8 +81,14 @@ export class Cluster extends EventEmitter {
     return target;
   }
 
+  recent(id) {
+    this.get(id);
+    return structuredClone(this.#recent.get(id));
+  }
+
   observe(id, source, values, received_at_ms = this.clock(), publish = true) {
     const target = this.get(id);
+    const previous = target.fields.state?.value;
     const revision = String(BigInt(target.revision) + 1n);
     const ttl_ms = { host: 6000, diagnostic: 3600000, report: 18000 }[source];
     const units = { axi: 'B', dtcm: 'B', progress: '%', next_seq: 'count', epoch: 'count' };
@@ -91,7 +99,25 @@ export class Cluster extends EventEmitter {
       };
     }
     target.revision = revision;
-    if (publish) this.publish('device.observed', id, target);
+    // Keep factual receipts independent from state refresh, maintenance and
+    // route notifications. A cached field must not become a fresh sample.
+    const record = {};
+    for (const name of ['state', 'fault', 'communication', 'progress', 'task',
+      'running_build', 'last_written', 'self_check', 'epoch', 'next_seq']) {
+      if (Object.hasOwn(values, name)) record[name] = values[name];
+    }
+    if (Object.keys(record).length) {
+      const list = this.#recent.get(id).observations;
+      list.unshift({ revision, source, received_at_ms, ttl_ms, ...record });
+      list.sort((a,b) => b.received_at_ms - a.received_at_ms);
+      if (list.length > 24) list.pop();
+    }
+    if (publish) {
+      this.publish('device.observed', id, target);
+      if (values.state === 'FAULT' && previous !== 'FAULT') {
+        this.publish('alert.raised', id, { revision, source, code: 'DEVICE_FAULT' });
+      }
+    }
   }
 
   maintenance(id, enabled) {
@@ -130,6 +156,13 @@ export class Cluster extends EventEmitter {
       target_id, job_id: object.job_id, observed_at_ms: this.clock(), revision: object.revision,
       payload: structuredClone(object),
     };
+    if (['session.ended', 'job.step', 'alert.raised'].includes(event_type)) {
+      const list = this.#recent.get(target_id)?.events;
+      if (list) {
+        list.unshift(event);
+        if (list.length > 32) list.pop();
+      }
+    }
     this.history.push(event);
     if (this.history.length > this.historySize) this.history.shift();
     this.emit('event', event);

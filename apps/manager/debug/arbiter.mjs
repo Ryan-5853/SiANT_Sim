@@ -77,7 +77,7 @@ export class Arbiter extends EventEmitter {
     };
   }
 
-  #record(phase, session = this.#session) {
+  #record(phase, session = this.#session, reason = null) {
     if (!this.journal) return;
     const fault = this.#fault;
     const target_id = session?.binding.target_id ?? fault?.target_id ?? null;
@@ -86,7 +86,7 @@ export class Arbiter extends EventEmitter {
     const confirmed = ['held', 'releasing'].includes(phase);
     try {
       this.journal.recordRoute({
-        service_id: this.cluster.serviceId, at_ms: this.cluster.clock(), phase, target_id, purpose,
+        service_id: this.cluster.serviceId, at_ms: this.cluster.clock(), phase, target_id, purpose, reason,
         generation: String(this.#generation), mapping_revision: this.cluster.revision,
         job_id: purpose === 'deployment' ? fault?.job_id ?? this.#reservation?.job_id ?? null : null,
         code: fault?.code ?? null, actual: confirmed ? target_id : fault?.actual ?? null,
@@ -129,12 +129,26 @@ export class Arbiter extends EventEmitter {
     };
   }
 
-  #changed(targetId) {
+  #changed(targetId, reason = 'released') {
+    const prior = this.cluster.routers[0];
     this.#revision++;
     this.#lastChange = this.cluster.clock();
     const state = this.status();
     this.cluster.routers = [state];
     this.cluster.publish('router.changed', targetId, state);
+    const fault = state.fault;
+    if (prior?.owner === 'terminal' && state.owner !== 'terminal') {
+      this.cluster.publish('session.ended', prior.confirmed_target, {
+        revision: state.revision, generation: prior.generation, router_id: state.router_id,
+        reason: fault ? 'isolated' : reason, code: fault?.code ?? null,
+      });
+    }
+    if (fault && (fault.code !== prior?.fault?.code || fault.target_id !== prior?.fault?.target_id)) {
+      this.cluster.publish('alert.raised', fault.target_id, {
+        revision: state.revision, generation: state.generation, router_id: state.router_id,
+        source: 'router', code: fault.code, job_id: fault.job_id,
+      });
+    }
   }
 
   isolate(targetId, message, actualUid, jobId) {
@@ -184,7 +198,7 @@ export class Arbiter extends EventEmitter {
   close() {
     // A deployment is owned by the job journal, never by the browser lease.
     if (this.#session && this.#session.purpose !== 'deployment') {
-      try { this.#release(); } catch { /* Last durable checkpoint remains isolated. */ }
+      try { this.#release('shutdown'); } catch { /* Last durable checkpoint remains isolated. */ }
     }
   }
 
@@ -320,10 +334,10 @@ export class Arbiter extends EventEmitter {
 
   #expire() {
     if (this.#session && this.#session.purpose !== 'deployment' &&
-        this.#session.expires <= this.cluster.clock()) this.#release();
+        this.#session.expires <= this.cluster.clock()) this.#release('expired');
   }
 
-  #release() {
+  #release(reason = 'released') {
     this.#verify();
     const { binding } = this.#session;
     this.#record('releasing');
@@ -336,9 +350,9 @@ export class Arbiter extends EventEmitter {
     } catch {
       this.#quarantine(binding.target_id, '模拟通路断开结果未知', 'RELEASE_UNKNOWN');
     }
-    this.#record('released');
+    this.#record('released', this.#session, reason);
     this.#session = null;
-    this.#changed(binding.target_id);
+    this.#changed(binding.target_id, reason);
   }
 
   release(binding, token) {

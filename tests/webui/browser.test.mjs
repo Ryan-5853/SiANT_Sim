@@ -740,6 +740,37 @@ test('mobile shows UID failure, stops other targets, permits review and limits r
   assert.match(await page.locator('#plan-items').innerText(), /MCU 01/);
 });
 
+test('target history links archived deployment, observation receipts and terminal release without showing bytes', async t => {
+  const { page, service } = await open(t, 1440, 950, undefined, '', { tickMs: 0 });
+  const { cluster, router, queue } = service;
+  for (let i = 0; i < 8; i++) cluster.hostTick('sim-a');
+  const lease = router.acquire('sim-a', 'console');
+  router.exchange(lease, lease.token, { format: 'hex', length: 4, hex: 'c0decafe', client_message_id: 'secret' });
+  router.release(lease, lease.token);
+  const plan = queue.preview({ target_ids: ['sim-a'], profile: 'command' });
+  const job = queue.submit({ preview_id: plan.preview_id, plan_digest: plan.plan_digest, idempotency_key: 'test-target-job' });
+  for (let i = 0; i < 10; i++) queue.tick();
+  const cursor = cluster.cursor;
+  await page.locator('#open-activity').click();
+  await page.locator('.activity-row').filter({ hasText: '已通过' }).waitFor();
+  await page.locator('#activity-tabs [data-tab=events]').click();
+  const body = page.locator('#activity-content');
+  assert.match(await body.innerText(), /步骤 .*命令自检/);
+  assert.match(await body.innerText(), /主动释放/);
+  assert.doesNotMatch(await body.innerText(), /c0decafe|secret/);
+  await capture(page, 'activity');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#activity-tabs [data-tab=observations]').click();
+  await page.locator('.activity-progress').first().waitFor();
+  assert.ok(await page.locator('#device-history').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture(page, 'activity-observations-mobile');
+  await page.locator('#activity-tabs [data-tab=deployments]').click();
+  await page.locator('.activity-row .button').first().click();
+  await page.locator('#job-summary').filter({ hasText: '已完成' }).waitFor();
+  assert.equal(await page.locator('#job-selector').inputValue(), job.job_id);
+  assert.equal(cluster.cursor, cursor);
+});
+
 test('CubeMX viewer distinguishes a matching IOC, same settings and another RX image', async t => {
   const source = process.env.SIANT_WEBUI_CUBES;
   const cubeReport = source || cubeBundle(t).directory;

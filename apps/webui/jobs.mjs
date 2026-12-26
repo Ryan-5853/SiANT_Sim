@@ -10,6 +10,7 @@ const status = {
   skipped: '已跳过', identity: '核验身份', writing: '模拟写入', verify: '内容校验', reset: '模拟复位',
   startup: '启动检查', self_test: '命令自检', select: '已选路', preflight: '预检', draining: 'Host 排空',
 };
+export const phaseLabel = phase => status[phase] ?? phase;
 const errors = {
   UID_MISMATCH: '模拟 UID 不符', SELF_TEST_FAILED: '模拟自检失败', RESTART_UNKNOWN: '重启前结果未知',
   WRITE_TIMEOUT: '模拟写入超时', HOST_TIMEOUT: '模拟 Host 排空超时，目标暂停派发',
@@ -36,6 +37,17 @@ function chip(target, enabled = true) {
   input.value = target.target_id;
   label.append(input, name(target));
   return label;
+}
+
+// The router may still be holding a deployment older than the 25 newest
+// jobs on the dashboard. Its persistent ID remains a valid detail address.
+export function focusedJob(snapshot) {
+  const route = snapshot.routers[0];
+  const id = route?.fault?.job_id ?? route?.waiting_job?.job_id;
+  if (id) return snapshot.jobs.find(job => job.job_id === id) ??
+    { job_id: id, status: route.fault?.job_id === id ? 'needs_review' : 'reserved' };
+  return snapshot.jobs.find(job => job.status === 'needs_review') ??
+    snapshot.jobs.find(job => job.status === 'running') ?? snapshot.jobs.findLast(active) ?? snapshot.jobs[0];
 }
 
 export class Jobs {
@@ -74,10 +86,14 @@ export class Jobs {
   update(snapshot, online) {
     this.snapshot = snapshot;
     this.online = online;
-    const latest = snapshot.jobs.find(j => j.status === 'needs_review') ?? snapshot.jobs.find(active) ?? snapshot.jobs[0];
+    const latest = focusedJob(snapshot);
     this.latest = latest?.job_id;
     $('#last-job').hidden = !latest;
-    if (latest) set('#last-job', `模拟任务 ${short(latest.job_id)} · ${phaseName(latest)}　${summary(latest.counts)}　查看记录 ›`);
+    if (latest) {
+      const label = latest.status === 'reserved' ? '已预约通路' : phaseName(latest);
+      const counts = latest.counts ? summary(latest.counts) + '　' : '';
+      set('#last-job', `模拟任务 ${short(latest.job_id)} · ${label}　${counts}查看记录 ›`);
+    }
     $('#open-jobs').disabled = !online;
     if (!$('#jobs').open) return;
     this.controls();
@@ -89,9 +105,9 @@ export class Jobs {
     }
   }
 
-  open(history) {
+  open(history, id) {
     $('#jobs').showModal();
-    if (history) this.history();
+    if (history) this.history(id);
     else this.newPlan(this.selection());
   }
 

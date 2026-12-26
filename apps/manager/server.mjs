@@ -24,6 +24,7 @@ const routes = new Map([
   ['/model.mjs', 'model.mjs'], ['/model.css', 'model.css'],
   ['/design.mjs', 'design.mjs'], ['/design.css', 'design.css'],
   ['/audit.mjs', 'audit.mjs'], ['/audit.css', 'audit.css'],
+  ['/activity.mjs', 'activity.mjs'], ['/activity.css', 'activity.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
 
@@ -104,6 +105,8 @@ export function createManager({
       if (path === '/api/v1/artifacts') return json(res, queue.catalog());
       if (job && !job[2]) return json(res, queue.get(job[1]));
       if (target) return json(res, cluster.get(target[1]));
+      const history = /^\/api\/v1\/targets\/([\w-]{1,64})\/history(?:\/([\w-]{1,64}))?$/.exec(path);
+      if (history && path === req.url) return json(res, queue.history(history[1], history[2]));
     }
     const refresh = /^\/api\/v1\/targets\/([\w-]+)\/refresh$/.exec(path);
     const session = /^\/api\/v1\/sessions\/([\w-]+)(?:\/(messages|renew))?$/.exec(path);

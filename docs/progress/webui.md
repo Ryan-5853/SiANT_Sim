@@ -303,6 +303,16 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 
 实际 RX0 和 RX2 各完成 87 帧、2 次 RX 环形 DMA 回绕与 20 次模拟时基更新。Linux 110 项网页测试和 7 项相关 CTest 通过。可用 `SIANT_WEBUI_CUBES="$BUNDLE" SIANT_WEBUI_CUBE="$BUNDLE/hal-command-rx0" SIANT_WEBUI_CUBE_IOC="$IOC" node --test --test-name-pattern=CubeMX tests/webui/cubemx.test.mjs tests/webui/browser.test.mjs` 重跑。`IOC` 指向与 RX0 归档匹配的输入文件。截图为 `tests/webui/test-results/cubemx-evidence.png` 和 `cubemx-evidence-mobile.png`。
 
+## UI4 · 目标历史与事件索引
+
+在设备详情点击“目标历史”，可以按模拟 MCU 查找所有持久化部署，或查看近期观测、更新步骤、会话结束和通路状态。打开历史不会轮询或选路。页面显示读取时间，点击“重读记录”刷新，断线时只显示上次记录。总览使用实际占用或预约通路的任务 ID 打开详情，即使它已超出最近 25 项。
+
+- `GET /api/v1/targets/{id}/history` 每页返回最多 8 个部署摘要。`next` 不为空时访问 `GET /api/v1/targets/{id}/history/{next}`。跨目标游标或未知任务会被拒绝。可从任意历史任务打开原任务详情、查看逐板步骤与导出报告。
+- 最近观测按接收时间倒序，每目标最多 24 项。只记录当次收到的状态、进度或诊断值，不刷新缓存字段的年龄。每目标另有当前服务最多 32 项事件和最近 16 个持久化通路状态。服务重启后可恢复部署与通路记录，当前服务的活动事件不会伪装成上次启动时的实况。
+- `job.step` 只在所属作业落盘后发送，包含阶段、序号、时间、结果及通路代次。`session.ended` 区分主动释放、租约到期、服务关闭和通路隔离。`alert.raised` 标明设备、通路或更新任务来源。公开事件与历史摘要不含会话凭据、终端字节或客户端消息 ID。
+
+`node --test tests/webui/activity.test.mjs tests/webui/jobs.test.mjs tests/webui/router.test.mjs tests/webui/route-audit.test.mjs` 验证隔离、历史翻页、重启恢复、过期观测及超过 25 项的预约队列。`node --test --test-name-pattern='target history' tests/webui/browser.test.mjs` 生成 `tests/webui/test-results/activity.png` 和 `activity-observations-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

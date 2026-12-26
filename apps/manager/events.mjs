@@ -60,7 +60,11 @@ export function eventStream(server, cluster, router, local) {
   }
   const broadcast = event => {
     const data = JSON.stringify(event);
-    for (const ws of sockets.clients) sendEvent(ws, data);
+    for (const ws of sockets.clients) {
+      if (event.event_type === 'session.ended' && ws.binding?.target_id === event.target_id &&
+          ws.binding.generation === event.payload.generation) ws.binding = null;
+      sendEvent(ws, data);
+    }
   };
   const privateFrame = frame => {
     const data = JSON.stringify(frame);

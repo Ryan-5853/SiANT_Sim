@@ -57,6 +57,7 @@ function samePlan(job, data, retryOf) {
 export class Queue {
   #previews = new Map();
   #jobs = new Map();
+  #unpublished = new WeakSet();
   #held = null;
 
   constructor(cluster, router, { journal = new Journal(), firmware = new Firmware() } = {}) {
@@ -83,12 +84,27 @@ export class Queue {
     this.#jobs.set(job.job_id, job);
     this.#summarize();
     this.cluster.publish('job.changed', item?.target_id ?? null, summary(job));
+    // Each saved job revision can include several steps. Send their small
+    // indices only after the journal commit. Keep detailed evidence in GET.
+    for (const row of job.items) {
+      for (const [index, step] of row.steps.entries()) {
+        if (!this.#unpublished.delete(step)) continue;
+        const signal = {
+          job_id: job.job_id, revision: job.revision, step: index + 1, phase: step.phase,
+          at_ms: step.at_ms, generation: step.generation, code: step.code,
+        };
+        this.cluster.publish('job.step', row.target_id, signal);
+        if (row.error && row.error === step.code) {
+          this.cluster.publish('alert.raised', row.target_id, { ...signal, source: 'job' });
+        }
+      }
+    }
   }
 
   #step(item, phase, code, evidence = {}) {
-    item.steps.push({
-      phase, code, evidence, at_ms: this.cluster.clock(), generation: item.generation ?? null,
-    });
+    const step = { phase, code, evidence, at_ms: this.cluster.clock(), generation: item.generation ?? null };
+    item.steps.push(step);
+    this.#unpublished.add(step);
   }
 
   #restore(job) {
@@ -132,6 +148,32 @@ export class Queue {
   get(id) {
     const job = this.#lookup(id);
     return structuredClone({ ...job, counts: summary(job).counts });
+  }
+
+  history(targetId, before) {
+    const recent = this.cluster.recent(targetId);
+    const related = [...this.#jobs.values()].reverse().filter(job => job.items.some(item => item.target_id === targetId));
+    const start = before ? related.findIndex(job => job.job_id === before) + 1 : 0;
+    if (before && !start) throw new Problem(404, 'NO_JOB', '此目标没有对应的模拟任务');
+    const deployments = related.slice(start, start + 8).map(job => {
+      const row = job.items.find(item => item.target_id === targetId);
+      const { job_id, created_ms, revision, status, retry_of } = job;
+      const { phase, generation, error, writes, write_unknown, board_id, mcu_slot, artifact } = row;
+      return {
+        job_id, created_ms, revision, status, retry_of, board_id, mcu_slot, phase,
+        generation: generation ?? null, error: error ?? null, writes, write_unknown: !!write_unknown,
+        build_id: artifact.build_id, image_sha256: artifact.image_sha256,
+        steps: row.steps.length, last_step_ms: row.steps.at(-1)?.at_ms ?? null,
+      };
+    });
+    return {
+      service_id: this.cluster.serviceId, inventory_revision: this.cluster.revision, mode: 'mock',
+      target_id: targetId, cursor: String(this.cluster.cursor), server_time_ms: this.cluster.clock(),
+      ...recent, deployments, total: related.length, offset: start,
+      next: start + deployments.length < related.length ? deployments.at(-1).job_id : null,
+      routes: this.db.routes(256).filter(row => row.target_id === targetId &&
+        ['held','released','isolated','recovered'].includes(row.phase)).slice(0,16),
+    };
   }
 
   #targets(data) {
