@@ -265,3 +265,22 @@ ctest --test-dir build/fw-st --output-on-failure -j3
 ```
 
 ST 数据确认 STM32H723ZETx 的 LQFP144 封装和 512 KiB Flash。USART3 的 PD8/PD9、PB10/PB11、PC10/PC11 均为 AF7，实体脚位分别是 77/78、69/70、111/112。核验覆盖 SWD、HSE、NRST 和 DMA1 八个 Stream 的中断号、DMAMUX 映射，以及 RCC、PWR、USART、Flash 和 SRAM 地址等 68 项编译期检查。测试还会故意改变 IRQ、AF 和包文件，确认校验失败。这里只核实芯片资源及模板采用的常量，不能确定实际接线、晶振、硅版本或选项字节，`generator_verified`、`hardware_verified` 和 `deployable` 均保持 false。
+## FW3 真实构建包的离线预检及演练
+
+仅适用于由当前版本和当前 Arm 工具链生成的合成 `command` 包。输入目录包含 `project/`、`artifacts/` 及四份外层 JSON。预检以明确给出的目标重新解析板型，由本地受控模板生成参考工程，核对提交包全部工程文件、构建记录、工具版本、日志摘要，以及 ELF、MAP、HEX、BIN 之间的一致性。随后只编译参考工程并比较 BIN 和 HEX，验证擦除扇区覆盖范围。待检包内的 CMake、Python 和程序文件均不会执行。
+
+```sh
+set -eu
+run=$(mktemp -d)
+fw=tools/firmware/siant-fw
+target=configs/targets/node0.json
+"$fw" build --target "$target" --output "$run/package" > "$run/built.json"
+"$fw" audit-build --target "$target" --input "$run/package" > "$run/audit.json"
+"$fw" rehearse --target "$target" --input "$run/package" --output "$run/replay" > "$run/replay.json"
+cmp "$run/replay.json" "$run/replay/evidence.json"
+printf 'Output directory %s\n' "$run"
+```
+
+演练在预检后核对合成 UID、芯片和分区，在进程内字节数组模拟擦写并重读摘要。启动阶段只检查数组中的初始栈、复位入口和构建标识，`startup_observed=false`。自检使用宿主 `cc` 编译本地生成的 C 解释器，验证 IDLE/READY 探测、RESET、FILL、COPY、重传、坏 CRC 丢弃与下一帧恢复。它不执行 Arm 指令。选择其他节点后，测试帧和缓冲区容量由相应配置生成。所有阶段都不访问真实目标或调试工具。
+
+`rehearse --fault` 接受 `UID_MISMATCH`、`RESERVED_SECTOR`、`VERIFY_FAILED`、`RESET_FAILED`、`STARTUP_TIMEOUT`、`BUILD_MISMATCH` 或 `SELF_TEST_FAILED`。故障止于对应阶段，保留已完成证据，演练失败时 stdout 返回 JSON 且进程退出码为 4。非法参数和包结构错误在进入演练前拒绝，错误写入 stderr。该入口仅供本机调用，WebUI 管理流程继续使用不含可执行镜像的 `mock-stage`，合成身份不构成实物绑定。

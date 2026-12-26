@@ -19,6 +19,8 @@ set_tests_properties(firmware.runtime PROPERTIES LABELS "firmware;offline;fw-run
 
 option(SIANT_FW_BUILD_TESTS "Run offline Arm cross-build and image verification tests" OFF)
 if(SIANT_FW_BUILD_TESTS)
+  add_test(NAME firmware.rehearse COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_rehearse.py" -v)
+  set_tests_properties(firmware.rehearse PROPERTIES LABELS "firmware;offline;fw-build;fw-rehearse" TIMEOUT 240)
   add_test(NAME firmware.build COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_build.py" -v)
   set_tests_properties(firmware.build PROPERTIES LABELS "firmware;offline;fw-build" TIMEOUT 240)
 endif()
