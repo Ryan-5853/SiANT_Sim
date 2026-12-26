@@ -197,6 +197,24 @@ test('failed self-check is not mistaken for a verified version, only the selecte
   assert.equal(queue.get(second.job_id).counts.passed, 1);
 });
 
+test('a cancelled retry cannot put a previously failed node back in service', t => {
+  const { cluster, queue, router, preview, request, finish } = rig(t);
+  const initial = queue.submit(request(preview({ scenario: 'self_test_failure' })));
+  finish();
+  assert.equal(cluster.get('sim-b').maintenance, true);
+  const plan = preview({ retry_of: initial.job_id, target_ids: ['sim-b'] });
+  const retry = queue.submit(request(plan, 'retry-cancel'), initial.job_id);
+  queue.tick();
+  queue.cancel(retry.job_id);
+  queue.tick();
+  assert.equal(queue.get(retry.job_id).status, 'cancelled');
+  assert.equal(cluster.get('sim-b').maintenance, true);
+  assert.throws(() => router.acquire('sim-b', 'console'), { code: 'UNSUPPORTED' });
+  queue.submit(request(preview({ target_ids: ['sim-b'] }), 'retry-complete'));
+  finish();
+  assert.equal(cluster.get('sim-b').maintenance, false);
+});
+
 test('SQLite restart retains idempotency and prevents replay of unknown work or a switch to another target', t => {
   const folder = new URL('./test-results/', import.meta.url);
   mkdirSync(folder, { recursive: true });

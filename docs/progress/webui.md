@@ -90,6 +90,12 @@ ctest --test-dir tests/webui/build -R 'webui.offline|integration.report' --outpu
 
 原生面板接入后，Linux `npm test` 共 39 项通过、0 失败、0 跳过。HTTP 返回的 JSON 已逐字段比对命令行输出，另测不受支持的输入、冲突、低波特率、恢复样例、配置下载和任务隔离。`firmware.preview` 与 `integration.report` 两项 CTest 均通过。浏览器截图为 `configuration.png` 和 `configuration-mobile.png`。
 
+## 最近一次回归
+
+修正取消重试时错误解除原有维护隔离的问题。自检失败或写入结果未知的目标即使再次进入队列，写前取消也要保留维护状态，直到新的自检通过。
+
+在 Linux 执行 `ctest --test-dir tests/webui/build -R '^(firmware.preview|firmware.mock|integration.report|webui.offline)$' --output-on-failure -V`，四项全部通过。其中 `webui.offline` 包含 40 个 Node 测试，40 通过、0 失败、0 跳过，含 11 项 Chromium 交互。测试使用独立临时回环端口，未在后台保留管理进程。
+
 ## 待验证
 
 FW4 尚未接入 CubeMX 或在网页中执行工程生成和交叉编译。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
