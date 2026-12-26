@@ -12,6 +12,7 @@ import { rounds } from './timeline-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
 import { decoderFixture, ledgerFixture, longFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
+import { costFixture } from './cost-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
@@ -129,6 +130,31 @@ test('design explorer switches verified runs, metrics and position details witho
   }
   await page.setViewportSize({ width: 320, height: 850 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test('external CPU coefficients and inherited operations keep provenance visible on mobile', async t => {
+  const source = process.env.SIANT_WEBUI_COST;
+  const { page } = await open(t, 1440, 930, source || costFixture(t).directory, '/#/simulation');
+  const panel = page.locator('#sim-cost');
+  assert.match(await panel.innerText(), /外部合成参数/);
+  assert.match(await panel.innerText(), /GEMV · 2/);
+  assert.equal(await panel.locator('tbody tr').count(), 2);
+  await panel.locator('.cost-inherited summary').click();
+  assert.equal(await panel.locator('.cost-inherited span').count(), 20);
+  const frame = () => panel.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top - 66));
+  await frame();
+  if (source) await capture(page, 'simulation-cost');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await frame();
+  if (source) await capture(page, 'simulation-cost-mobile');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test('fitted CPU times never imply an end-to-end board measurement', async t => {
+  const { page } = await open(t, 390, 844, costFixture(t, 'fitted').directory, '/#/simulation');
+  assert.match(await page.locator('#simulation-view .page-heading').innerText(), /CPU 拟合.*非硬件实测/);
+  assert.match(await page.locator('#sim-cost').innerText(), /外部拟合参数/);
+  assert.doesNotMatch(await page.locator('#sim-cost').innerText(), /private|provenance/);
 });
 
 test('long context pages keep a fixed row count and reject stale runs during navigation', async t => {

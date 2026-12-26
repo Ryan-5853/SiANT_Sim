@@ -278,6 +278,14 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 
 实际浏览器截图为 `tests/webui/test-results/simulation-context.png` 和 `simulation-context-mobile.png`。
 
+## P7 · 外部 CPU 周期档
+
+对 `hardware.cost.profile=external-v0.1` 的仿真清单，管理服务只读取清单内嵌的 `cost_profile`、`cost_defaults` 与 `source`。不打开引用的成本文件，不展示来源说明中的任意文本、文件名或目录。
+
+`GET /api/v1/simulation` 的 `timing_sources` 标明 CPU 与各链路的参数来源。CPU 可以来自外部合成档或拟合档。命令、数据、控制通道和 DDR 仍须标记为合成参数，且 `measured_hardware=false`。页面列出派发周期、AXI 和 DTCM 的每字节周期、自定义算术倍率及额外周期。自定义项与继承的合成基准项必须无重叠并覆盖全部 22 个可调算子与格式组合。覆盖项数与实际执行次数无关。
+
+已用外部合成档的五位置 Tiny 实验验证 GEMV 和 RMSNORM 参数，另有 20 项沿用默认值。Linux 103 项网页测试和 7 项相关 CTest 通过。`SIANT_WEBUI_COST="$COST" node --test --test-name-pattern='CPU|external parameters' tests/webui/cost.test.mjs tests/webui/browser.test.mjs` 可复核。截图为 `tests/webui/test-results/simulation-cost.png` 和 `simulation-cost-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

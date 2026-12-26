@@ -5,16 +5,16 @@ import { check, object, nonnegative, fraction, fields, readJSON, hasEntry, inDir
 import { compare } from './comparison.mjs';
 import { isModel, readModel } from './model.mjs';
 import { design } from './design.mjs';
+import { costModel } from './cost-profile.mjs';
 
 const common = ['rows', 'macs', 'instructions', 'gemv_calls', 'request_frames', 'response_frames',
   'data_read_bytes', 'data_write_bytes', 'ddr_read_bytes', 'ddr_write_bytes',
   'cpu_busy_ns', 'dma_busy_ns', 'overlap_ns', 'wait_ns'];
 
 function summary(manifest, result) {
-  const { experiment, hardware, source, units } = manifest;
+  const { experiment, hardware, units } = manifest;
   check(manifest.schema_version === '0.1' && object(experiment) && object(hardware), 'manifest');
-  check(source?.measured_hardware === false &&
-    ['command', 'cpu', 'data', 'control', 'ddr'].every(key => source[key] === 'synthetic'), 'source');
+  const costs = costModel(manifest);
   check(units?.time === 'ns' && units.storage === 'B', 'units');
   const { mode, id, status } = result;
   check(typeof id === 'string' && /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,95}$/u.test(id) && id === experiment.id, 'id');
@@ -59,7 +59,7 @@ function summary(manifest, result) {
   // Only scalar counters for the simulator's final repetition and per-node
   // summaries cross the API. No raw vectors, command frames, build or paths.
   return {
-    available: true, source: 'siant-sim', measured_hardware: false,
+    available: true, source: 'siant-sim', measured_hardware: false, ...costs,
     id, workload: experiment.workload, mode, status, schedule: result.schedule ?? null,
     node_count: count, nodes: byNode.sort((a, b) => a.node - b.node),
     numeric_checked: checked, numeric_valid: checked ? numeric.numeric_valid : null,

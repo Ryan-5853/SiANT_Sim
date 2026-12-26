@@ -172,8 +172,63 @@ function resources(r) {
   return group;
 }
 
+const operators = {
+  18: 'COPY', 19: 'FILL', 32: 'DOT', 33: 'GEMV', 34: 'GEMM', 35: 'ADD', 36: 'MUL', 37: 'SCALE',
+  38: 'RMSNORM', 39: 'SOFTMAX', 40: 'SILU', 41: 'ROPE', 42: 'QUANTIZE', 43: 'DEQUANTIZE',
+  44: 'ATT_STEP', 45: 'ATT_END', 46: 'UNPACK4',
+};
+function costPanel(profile, defaults) {
+  const rate = ppm => (ppm / 1000000).toLocaleString('en-US', { maximumFractionDigits: 6 });
+  const label = row => operators[row.op] + ' · ' + row.fmt;
+  const box = el('section', 'panel cost-panel');
+  box.id = 'sim-cost';
+  const title = el('div', 'run-heading');
+  const source = profile.source === 'fitted' ? '外部拟合参数' : '外部合成参数';
+  title.append(el('h2', '', 'CPU 周期模型'), el('span', '', source + ' · ' + (profile.id ?? profile.profile)));
+  const stats = el('div', 'cost-stats');
+  stats.append(field('自定义算子与格式', profile.ops.length + ' / ' + profile.combinations, '其余沿用合成基准'),
+    field('指令派发', num(profile.dispatch_cycles), '周期 / 指令'),
+    field('AXI 访问', rate(profile.axi_cycles_per_byte_ppm), '周期 / B'),
+    field('DTCM 访问', rate(profile.dtcm_cycles_per_byte_ppm), '周期 / B'));
+  box.append(title, stats);
+  if (profile.ops.length) {
+    const table = el('table', 'cost-table');
+    const head = table.createTHead().insertRow();
+    for (const name of ['算子 · fmt', '操作码', '算术倍率', '额外周期']) head.append(el('th', '', name));
+    const body = table.createTBody();
+    for (const row of profile.ops) {
+      const line = body.insertRow();
+      for (const value of [label(row), '0x' + row.op.toString(16).toUpperCase(), rate(row.scale_ppm) + ' ×',
+        num(row.extra_cycles)]) line.insertCell().textContent = value;
+    }
+    const wrap = el('div', 'cost-scroll');
+    wrap.append(table);
+    box.append(wrap);
+  }
+  if (defaults.ops.length) {
+    const details = el('details', 'cost-inherited');
+    details.append(el('summary', '', '沿用合成基准 · ' + defaults.ops.length + ' 项'));
+    const pairs = el('div');
+    for (const row of defaults.ops) pairs.append(el('span', 'mono', label(row)));
+    details.append(el('p', '', '算术倍率 ' + rate(defaults.scale_ppm) + ' ×，额外周期 ' + defaults.extra_cycles), pairs);
+    box.append(details);
+  }
+  box.append(el('p', 'run-note',
+    '按算子与格式统计配置覆盖范围，不表示调用次数。命令、数据、控制链路与 DDR 仍采用合成参数。所有时间均为仿真结果。'));
+  return box;
+}
+
+function sourceLabel(data) {
+  const fitted = data.cost_profile?.source === 'fitted';
+  $('#simulation-view .page-heading p').textContent = fitted
+    ? 'CPU 拟合 · 链路合成 · 非硬件实测' : '合成参数 · 虚拟时钟 · 非硬件实测';
+  $('#side-source').textContent = fitted ? 'siant-sim · CPU 拟合' : 'siant-sim · 合成参数';
+}
+
 function panels(api, run, path) {
+  sourceLabel(run);
   const cards = [overview(run)];
+  if (run.cost_profile) cards.push(costPanel(run.cost_profile, run.cost_defaults));
   if (run.kind === 'model') cards.push(...modelPanels(api, run, path));
   if (run.timeline) cards.push(timeline(api, run, path));
   return [...cards, nodes(run), resources(run)];
@@ -283,6 +338,7 @@ export async function showSimulation(api, current) {
   try {
     const data = await api('/simulation');
     if (!current()) return;
+    sourceLabel(data);
     if (data.available) {
       $('[data-scroll="run-detail"]').hidden = !['comparison', 'design'].includes(data.kind);
       for (const target of ['sim-model', 'sim-steps']) {
