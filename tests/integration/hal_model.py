@@ -214,11 +214,12 @@ def failures():
                           cpu_model=UC_CPU_ARM_CORTEX_M7, double_probe=True)))
 
 
-check_double()
-for name in ("rx0", "rx2"):
-    board = Cube(name)
-    board.exercise()
-    if board.spec["selftest"]:
-        print(json.dumps(dict(name=name, boot_ram=board.io_check, scope="synthetic_mmio",
-                              cpu_model=UC_CPU_ARM_CORTEX_M7, hardware_verified=False)))
-failures()
+if __name__ == "__main__":
+    check_double()
+    for name in ("rx0", "rx2"):
+        board = Cube(name)
+        board.exercise()
+        if board.spec["selftest"]:
+            print(json.dumps(dict(name=name, boot_ram=board.io_check, scope="synthetic_mmio",
+                                  cpu_model=UC_CPU_ARM_CORTEX_M7, hardware_verified=False)))
+    failures()

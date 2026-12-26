@@ -134,6 +134,23 @@ if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_HAL_BOARDS_DIR)
         LABELS "fw-config;fw-build;fw-boot;integration" TIMEOUT 240)
 endif()
 
+set(SIANT_OSPI_BOARDS_DIR "" CACHE PATH "Optional directory with two verified ospi-rx{0,2} CubeMX runs")
+if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_OSPI_BOARDS_DIR)
+    if(NOT SIANT_FW_ST_ROOT)
+        message(FATAL_ERROR "SIANT_OSPI_BOARDS_DIR needs SIANT_FW_ST_ROOT")
+    endif()
+    set(ospi_script "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/boards/cubemx_ospi.py")
+    set(ospi_args --projects "${SIANT_OSPI_BOARDS_DIR}" --st-root "${SIANT_FW_ST_ROOT}")
+    add_test(NAME integration.cubemx_ospi COMMAND ${ospi_script} inspect ${ospi_args})
+    set_tests_properties(integration.cubemx_ospi PROPERTIES LABELS "fw-config;integration" TIMEOUT 90)
+    if(SIANT_FW_UNICORN_WHEEL)
+        add_test(NAME integration.cubemx_bind COMMAND ${ospi_script} probe ${ospi_args}
+                 --wheel "${SIANT_FW_UNICORN_WHEEL}")
+        set_tests_properties(integration.cubemx_bind PROPERTIES
+            LABELS "fw-build;fw-boot;integration" TIMEOUT 240)
+    endif()
+endif()
+
 add_test(NAME integration.isa
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_endpoints.py" ${endpoint_drivers})
 set_tests_properties(integration.isa PROPERTIES LABELS "p1;integration" TIMEOUT 90)

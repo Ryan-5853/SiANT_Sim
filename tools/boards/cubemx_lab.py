@@ -21,6 +21,7 @@ ARCHIVE = "08c4cef5487cd7d36c1f1e6e0267396a4e2e17f6aace401229ed7ed0baf7841f"
 MX_EXE = "a2315225fc7d3107c48fd45e20fda092651565b3fd5056bb14e4ac258640d4c9"
 JAVA = "cb255f2795b07ec5db97aa7694753c37342851f0867a5979b20e74ff2151ccb3"
 INPUT_SHA = "80875911fa3bb1cba7affa7e0d99a10dd4787b7429acbc0bf193789fed13a2b4"
+OCTAL_SHA = "2eab1817389df45a1a9383f5bdadc3567e956f1ba38c6cf0ce104e01e0e07f65"
 
 
 def require(value, message):
@@ -57,11 +58,11 @@ def install(package, root):
     return {"cube": VERSION, "path": str(dest/"MX")}
 
 
-def input_config(rx):
+def input_config(rx, *, octal=False):
     require(rx in (0, 2) and type(rx) is int, "expected RX Stream 0 or 2")
-    path = ROOT/"configs/lab"/(NAME+".ioc")
+    path = ROOT/"configs/lab"/("ospi1" if octal else ".")/(NAME+".ioc")
     content = path.read_bytes().replace(b"\r\n", b"\n")
-    require(hashlib.sha256(content).hexdigest() == INPUT_SHA, "unrecognized lab template")
+    require(hashlib.sha256(content).hexdigest() == (OCTAL_SHA if octal else INPUT_SHA), "unrecognized lab template")
     return content.replace(b"DMA1_Stream0", f"DMA1_Stream{rx}".encode("ascii"))
 
 
@@ -86,11 +87,11 @@ def command(mx, fw, dest, home):
             "-q", dest/"run.txt"]
 
 
-def generate(mx, fw, dest, rx):
+def generate(mx, fw, dest, rx, *, octal=False):
     for path in (mx, fw, dest):
         require(re.fullmatch(r"[/A-Za-z0-9_.+-]+", str(path)), "use a simple absolute Linux lab path")
     require(not dest.is_relative_to(mx) and not dest.is_relative_to(fw), "output overlaps tools")
-    config = input_config(rx)
+    config = input_config(rx, octal=octal)
     dest.mkdir(parents=True, exist_ok=False)
     src = dest/(NAME+".ioc")
     src.write_bytes(config)

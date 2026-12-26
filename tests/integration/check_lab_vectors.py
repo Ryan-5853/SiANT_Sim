@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/"tools/boards"))
 import cubemx_lab as lab
 import cubemx_command as command
+import cubemx_ospi as octal
 
 
 class Laboratory(unittest.TestCase):
@@ -123,6 +124,33 @@ class Laboratory(unittest.TestCase):
             command.substitute("xx", "x", "a")
         with self.assertRaisesRegex(ValueError, "one marker"):
             command.linker("unrecognized linker script")
+
+    def test_octal_profile_has_separate_pins_and_polling(self):
+        base = lab.input_config(0, octal=True)
+        self.assertNotEqual(base, lab.input_config(0))
+        for rx in (0, 2):
+            self.assertEqual(octal.check_parameters(lab.input_config(rx, octal=True), rx,
+                                                    seed=True)["dma"]["rx"]["stream"], rx)
+        for old, new in ((b"NVIC.ForceEnableDMAVector=false", b"NVIC.ForceEnableDMAVector=true"),
+                         (b"NVIC.MDMA_IRQn=false", b"NVIC.MDMA_IRQn=true"),
+                         (b"NVIC.OCTOSPI1_IRQn=false", b"NVIC.OCTOSPI1_IRQn=true"),
+                         (b"MDMA_DATAALIGN_RIGHT", b"MDMA_DATAALIGN_PACKENABLE"),
+                         (b"OCTOSPI1.ClockPrescaler=4", b"OCTOSPI1.ClockPrescaler=1"),
+                         (b"OCTOSPIM_P1_IO0", b"OCTOSPIM_P1_IO7"),
+                         (b"MDMA_Channel0.Request0=OCTOSPI1_FIFO_TH", b"MDMA_Channel0.Request0=OCTOSPI1_TC")):
+            self.assertEqual(base.count(old), 1)
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                octal.check_parameters(base.replace(old, new), 0, seed=True)
+        pads = [dict(pin=p, signal="OCTOSPIM_P1_"+s, blocked_by=None, package_pin=i)
+                for i, (p, s) in enumerate(octal.PINS.items(), 1)]
+        self.assertEqual(len(octal.select(pads)), 10)
+        with self.assertRaises(ValueError):
+            octal.select(pads[:-1])
+        pads[0]["blocked_by"] = "board"
+        with self.assertRaises(ValueError):
+            octal.select(pads)
+        with self.assertRaisesRegex(ValueError, "unknown CubeMX"):
+            octal.log_summary("(OptionalMessage_ERROR) unrecognized field\nproject generate\nworking\nOK\nexit\nBye bye\n")
 
     def test_process_boundary(self):
         cmd = lab.command(Path("/opt/st"), Path("/opt/fw"), Path("/run/lab"), Path("/run/lab/home"))

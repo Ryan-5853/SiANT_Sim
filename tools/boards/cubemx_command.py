@@ -112,7 +112,8 @@ def linker(text):
                       LINKER+"\n  /* Remove information from the standard libraries */")
 
 
-def configure(dst, report, rx, *, ram_selftest=False):
+def configure(dst, report, rx, *, ram_selftest=False, resource_probe=False):
+    require(not resource_probe or ram_selftest, "test-only resource probe requires the RAM configuration")
     src = dst/"Src/main.c"
     text = src.read_text(encoding="utf-8")
     # Fail in the private copy if a startup contract is missing. Never relax the
@@ -136,10 +137,19 @@ def configure(dst, report, rx, *, ram_selftest=False):
     if ram_selftest:
         # Keep clock and timebase startup in CubeMX. The linker wrapper enables IO
         # only once the CPU has completed the RAM transfer and GEMV test.
-        text = substitute(text, "  MX_GPIO_Init();\n  MX_DMA_Init();\n  MX_USART3_UART_Init();",
-                          "  /* IO is deferred until the RAM self-test succeeds. */")
+        begin = "  MX_GPIO_Init();\n  MX_DMA_Init();\n"
+        end = "  MX_USART3_UART_Init();"
+        deferred = DEFER_IO
+        if resource_probe:
+            # Test-only entry. Prove the HAL state of the extra controller without a bus transaction.
+            begin += "  MX_MDMA_Init();\n  MX_OCTOSPI1_Init();\n"
+            probe = ("  extern uint32_t siant_check_ospi(void);\n"
+                     "  uint32_t status = siant_check_ospi();\n"
+                     "  if (status) board_fatal(0x30000u | status);\n")
+            deferred = substitute(deferred, "  MX_GPIO_Init();\n  MX_DMA_Init();\n"+end, begin+probe+end)
+        text = substitute(text, begin+end, "  /* IO is deferred until the RAM self-test succeeds. */")
         marker = "/* USER CODE BEGIN 4 */"
-        text = substitute(text, marker, marker+DEFER_IO)
+        text = substitute(text, marker, marker+deferred)
     src.write_text(text, encoding="utf-8")
     ld = dst/"STM32H723xx_FLASH.ld"
     ld.write_text(linker(ld.read_text(encoding="utf-8")), encoding="utf-8")
@@ -147,14 +157,24 @@ def configure(dst, report, rx, *, ram_selftest=False):
         f.write(CMAKE)
         if ram_selftest:
             f.write(BOOT_CMAKE)
+        if resource_probe:
+            f.write(f"target_sources({NAME} PRIVATE SiANT/ospi.c)\n")
     port = dst/"SiANT"
     port.mkdir()
     sources = CORE | BOOT if ram_selftest else CORE
+    if resource_probe:
+        sources = sources | {"ospi.c": "firmware/port/ospi.c", "ospi.h": "firmware/port/ospi.h",
+                             "probe.inc": "tests/integration/hal_ospi_probe.inc"}
     for name, rel in sources.items():
         shutil.copyfile(ROOT/rel, port/name)
     profile = "h723ze-cubemx-ram-test-v1" if ram_selftest else "h723ze-cubemx-command-v1"
+    if resource_probe:
+        profile = "h723ze-cubemx-ospi-resource-test-v1"
+        with (port/"entry.c").open("a", encoding="utf-8") as f:
+            f.write('\n#include "probe.inc"\n')
     identity = dict(schema_version=1, profile=profile, rx_stream=rx,
-                    vendor_sha256=SOURCES[rx], resources=report["resources"],
+                    vendor_sha256=report["ospi_vendor"] if resource_probe else SOURCES[rx],
+                    resources=report["resources"],
                     files={name: digest(port/name) for name in sources},
                     template_sha256={str(x.relative_to(dst)): digest(x) for x in (src, ld, dst/"CMakeLists.txt")},
                     config_without_id=config_header(report, ""))
