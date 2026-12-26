@@ -20,6 +20,7 @@ const routes = new Map([
   ['/comparison.mjs', 'comparison.mjs'], ['/comparison.css', 'comparison.css'],
   ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
   ['/model.mjs', 'model.mjs'], ['/model.css', 'model.css'],
+  ['/design.mjs', 'design.mjs'], ['/design.css', 'design.css'],
   ['/audit.mjs', 'audit.mjs'], ['/audit.css', 'audit.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
@@ -84,7 +85,7 @@ export function createManager({
       if (path === '/api/v1/simulation' || path.startsWith('/api/v1/simulation/')) {
         if (req.url !== path) throw new Problem(400, 'NO_PARAMETERS', '仿真结果不接受查询参数');
         if (path === '/api/v1/simulation') return json(res, reports.index);
-        const run = /^\/api\/v1\/simulation\/runs\/((?:serial|pipeline)-[1248])$/.exec(path);
+        const run = /^\/api\/v1\/simulation\/runs\/([a-z0-9-]{1,48})$/.exec(path);
         if (run && reports.runs.has(run[1])) return json(res, reports.runs.get(run[1]));
         const key = path.slice('/api/v1/simulation/'.length);
         if (reports.extras.has(key)) return json(res, reports.extras.get(key));

@@ -125,9 +125,9 @@ function validation(v, r, report, model, extras) {
   return { positions, validation: review };
 }
 
-export function readModel(dir, manifest, extras, summary, digests) {
-  const r = readJSON(dir, 'summary.json', 512 * 1024, digests);
-  const v = readJSON(dir, 'validation-summary.json', 2 * 1024 * 1024, digests);
+export function readModel(dir, manifest, extras, summary, digests, limit = 2 * 1024 * 1024) {
+  const r = readJSON(dir, 'summary.json', Math.min(limit, 512 * 1024), digests);
+  const v = readJSON(dir, 'validation-summary.json', limit, digests);
   const report = summary(manifest, r);
   const m = manifest.model;
   const internal = tiny.has(report.workload);
@@ -144,7 +144,7 @@ export function readModel(dir, manifest, extras, summary, digests) {
     check(v.executed_numeric === report.executed_numeric, 'decoder.validation');
   }
   Object.assign(report, validation(v, r, report, model, extras));
-  if (!internal) verifyReference(dir, manifest, digests, report, extras);
+  if (!internal) verifyReference(dir, manifest, digests, report, extras, limit);
   // Tiny can provide a bounded trace. Never open a model plan, result or raw
   // validation file. No fallback to endpoint batches from unknown summaries.
   if (internal && manifest.experiment.trace && manifest.experiment.repetitions === 1) {

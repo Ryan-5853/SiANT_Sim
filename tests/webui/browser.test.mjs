@@ -11,6 +11,7 @@ import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
 import { decoderFixture } from './reference-fixture.mjs';
+import { designFixture } from './design-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
@@ -95,6 +96,39 @@ test('route audit requires fresh, explicit confirmation and shows a verified dis
   assert.equal(router.status().fault, null);
   assert.equal(await page.locator('#audit-recovery').isVisible(), false);
   await page.getByRole('button', { name: '关闭通路审计' }).click();
+});
+
+test('design explorer switches verified runs, metrics and position details without crossing output identities', async t => {
+  const real = process.env.SIANT_WEBUI_DESIGN;
+  const { page } = await open(t, 1440, 960, real || designFixture(t).directory, '/#/simulation');
+  const candidates = page.locator('.design-list button');
+  await page.locator('#run-detail .reference-errors').waitFor();
+  assert.ok(await candidates.count() >= 2);
+  assert.equal(await candidates.first().getAttribute('aria-pressed'), 'true');
+  if (real) await capture(page, 'simulation-design');
+  await page.getByLabel('比较指标').selectOption('ttft_ns');
+  await page.getByLabel('方案分组').selectOption('scale');
+  await page.locator('.design-list [data-key="w8-n4-pipe"]').click();
+  await page.locator('#run-detail .run-meta h2').filter({ hasText: 'w8-n4-pipe' }).waitFor();
+  await page.locator('#run-detail .position-chart button').last().click();
+  await page.locator('#run-detail .reference-errors').waitFor();
+  assert.match(await page.locator('#run-detail .position-title').innerText(), /位置 7/);
+  await page.locator('.design-changes summary').click();
+  assert.match(await page.locator('.design-changes').innerText(), /按行分片.*异步合帧/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('比较指标').selectOption('tokens_per_second');
+  await page.evaluate(() => scrollTo(0, 0));
+  if (real) await capture(page, 'simulation-design-mobile');
+  if (await page.locator('.design-tools option[value="precision"]').count()) {
+    await page.getByLabel('方案分组').selectOption('precision');
+    await page.locator('.design-list [data-key="w4-n4-pipe"]').click();
+    await page.locator('#run-detail .run-meta h2').filter({ hasText: 'w4-n4-pipe' }).waitFor();
+    assert.match(await page.locator('.design-ids').innerText(), /与基线不同/);
+    await page.locator('.design-selected').evaluate(el => el.scrollIntoView());
+    if (real) await capture(page, 'simulation-design-precision-mobile');
+  }
+  await page.setViewportSize({ width: 320, height: 850 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
 test('two-window decoder shows asynchronous scheduling and separate control frames', async t => {

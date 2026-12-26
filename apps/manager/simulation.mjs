@@ -4,6 +4,7 @@ import { timelines } from './timeline.mjs';
 import { check, object, nonnegative, fraction, fields, readJSON, hasEntry, inDirectory } from './report-files.mjs';
 import { compare } from './comparison.mjs';
 import { isModel, readModel } from './model.mjs';
+import { design } from './design.mjs';
 
 const common = ['rows', 'macs', 'instructions', 'gemv_calls', 'request_frames', 'response_frames',
   'data_read_bytes', 'data_write_bytes', 'ddr_read_bytes', 'ddr_write_bytes',
@@ -107,8 +108,9 @@ export function openSimulation(path) {
   let index = { available: false };
   if (path !== undefined) {
     check(typeof path === 'string' && path.trim(), 'directory');
-    const file = basename(path) === 'comparison.json';
+    const file = ['comparison.json', 'design.json'].includes(basename(path)) ? basename(path) : null;
     index = inDirectory(file ? dirname(path) : path, dir => {
+      if (file === 'design.json' || (!file && hasEntry(dir, 'design.json'))) return design(dir, summary, runs, extras);
       if (file || hasEntry(dir, 'comparison.json')) return compare(dir, child => readRun(child, extras, true), runs);
       return readRun(dir, extras).report;
     });

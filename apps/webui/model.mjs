@@ -151,7 +151,7 @@ function mismatchText(m) {
   ].filter(([, value]) => value != null).map(([key, value]) => key + ' ' + value).join(' · ');
 }
 
-function positions(api, run) {
+function positions(api, run, path) {
   const root = el('section', 'panel model-steps');
   const review = run.validation;
   const positions = run.positions;
@@ -190,7 +190,7 @@ function positions(api, run) {
     }
     layers.append(el('p', 'position-skip', '正在读取所选位置…'));
     try {
-      const step = await api('/simulation/validation/' + p.position);
+      const step = await api(path + '/validation/' + p.position);
       if (id !== revision || !detail.isConnected) return;
       if (step.id !== run.id || step.repetition !== run.repetition ||
           !Object.entries(p).every(([key, value]) => value === step[key])) throw new Error();
@@ -227,6 +227,6 @@ function positions(api, run) {
   return root;
 }
 
-export function modelPanels(api, run) {
-  return [inference(run), positions(api, run)];
+export function modelPanels(api, run, path) {
+  return [inference(run), positions(api, run, path)];
 }

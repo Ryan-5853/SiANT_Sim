@@ -241,6 +241,16 @@ SIANT_WEBUI_MODEL="$MODEL_RUN" npm test --prefix apps/manager
 
 `node --test --test-name-pattern='host|drain|maintenance' tests/webui/jobs.test.mjs tests/webui/browser.test.mjs` 覆盖转交、取消、超时、选路后掉线和桌面与手机状态。Linux 已验证 85 项 WebUI 测试与 7 项相关 CTest。截图为 `tests/webui/test-results/host-drain.png`、`host-drain-mobile.png`。
 
+## P6 · 解码方案比较
+
+`node apps/manager/server.mjs --simulation "$DESIGN"` 接受 `design.json` 或包含它的目录。服务只读取 `decoder-design-v1` 的固定索引与每个 `<key>/run` 中的 `manifest.json`、`summary.json`、`validation-summary.json` 和 `reference-check.json`。每份文件上限 128 KiB，最多 64 个方案。禁止链接、越界名称和同名方案。
+
+- 首次加载检查模型修订、独立参考报告的三项摘要绑定，以及索引中的清单、运行摘要和参考文件 SHA-256。全部实验必须为 Full、5 个共同输入 ID、贪心生成 4 个 token、8 个位置和相同模型修订。仅接受数值检查通过的完整实验。索引的 `ledger_sha256` 用于展示，服务不会打开或验证原始批次日志。
+- `GET /api/v1/simulation` 返回 `kind=design`、`baseline` 和 `results`。`GET /api/v1/simulation/runs/{key}` 返回具体报告，`GET /api/v1/simulation/runs/{key}/validation/{n}` 只返回该实验所选位置。HTTP 不接收文件名或查询参数。
+- 支持按分组查看方案，比较总耗时加速比、生成速率、首个 token 时刻、总耗时、批次数、CPU、DMA、DDR、控制通道及窗口占用和内存峰值。总耗时加速比为基线耗时除以当前耗时。默认选择该值最高的方案，展开参数差异可核对主频、命令口、数据口、共享带宽、分块和窗口等假设。合成时钟和带宽仅用于分析，未确认硬件可用性。各自数值校验成功的不同精度方案可能输出不同 ID，页面会另外标注。
+
+Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 项测试和 7 项相关 CTest 通过。`SIANT_WEBUI_DESIGN="$DESIGN" node --test --test-name-pattern=design tests/webui/browser.test.mjs tests/webui/design.test.mjs` 可重跑。证据为 `tests/webui/test-results/simulation-design.png`、`simulation-design-mobile.png` 和 `simulation-design-precision-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

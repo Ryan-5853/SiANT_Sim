@@ -32,8 +32,8 @@ export function decoder(manifest, result, report) {
   Object.assign(report, { executed_numeric: result.executed_numeric, batch_count: result.batch_count });
 }
 
-function checkedRead(dir, digests, report, manifest) {
-  const record = readJSON(dir, 'reference-check.json', 2 * 1024 * 1024);
+function checkedRead(dir, digests, report, manifest, limit) {
+  const record = readJSON(dir, 'reference-check.json', limit, digests);
   check(record.schema_version === 1 && record.reference === 'siant-numpy-ordered-binary32-v1' &&
     report.status === 'OK' && report.executed_numeric && record.measured_hardware === false &&
     record.numeric_checked === true && typeof record.numeric_valid === 'boolean' &&
@@ -81,9 +81,9 @@ function mismatch(m, report) {
 // An optional independent check is bound to the exact three compact files.
 // The browser sees whitelisted counts/metrics only, never text, vectors,
 // training files, arbitrary keys, paths, or tokens decoded by third-party code.
-export function verifyReference(dir, manifest, digests, report, extras) {
+export function verifyReference(dir, manifest, digests, report, extras, limit) {
   if (!hasEntry(dir, 'reference-check.json')) return;
-  const record = checkedRead(dir, digests, report, manifest);
+  const record = checkedRead(dir, digests, report, manifest, limit);
   check(Array.isArray(record.positions) && record.positions.length <= report.positions.length &&
     record.positions.length > 0 && metric(record.atol) && metric(record.rtol) &&
     metric(record.max_abs_error), 'reference.positions');

@@ -1,0 +1,61 @@
+.design { display: grid; grid-template-columns: minmax(0,1.32fr) minmax(0,1fr); gap: 16px; align-items: start; }
+.design .run-heading { flex-wrap: wrap; gap: 4px 10px; padding-bottom: 11px; }
+.design-tools, .design-name { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 0 22px 8px; }
+.design-tools select { font-size: 13px; flex: 1; min-width: 0; max-width: 210px; }
+.design-count { padding: 2px 22px 8px; font-size: 12px; color: var(--dim); }
+.design-list { position: relative; overflow-y: auto; max-height: 412px; padding: 0 12px 5px; scrollbar-gutter: stable; }
+.design-list button { display: grid; width: 100%; grid-template-columns: 205px minmax(0,1fr) 94px; gap: 10px; text-align: left; align-items: center; padding: 8px 10px; border-radius: 7px; --tone: #7ca2e6; }
+.design-selected { scroll-margin-top: 70px; }
+.design-label { display: flex; flex-wrap: wrap; gap: 0 4px; margin-top: 2px; }
+.design-label span { white-space: nowrap; }
+.design-label span + span::before { content: '·'; margin-right: 4px; }
+.design-list button + button { border-top: 1px solid #e9eef5; }
+.design-list button:hover { background: #f4f8ff; }
+.design-list button[aria-pressed="true"] { background: #eaf2ff; box-shadow: inset 0 0 0 1px #a8c8f9; --tone: #2464da; }
+.design-list .design-base { --tone: #149784; }
+.design-list .design-base b { color: #007669; }
+.design-list b { display: block; font-size: 13px; font-weight: 550; }
+.design-list strong { text-align: right; font: 550 13px/1.35 var(--mono); }
+.design-list progress { height: 11px; width: 100%; max-width: none; margin: 0; border-radius: 4px; }
+.design-list progress::-webkit-progress-bar { background: #edf2f7; }
+.design-list progress::-webkit-progress-value { background: var(--tone); border-radius: 4px; }
+.design-list + .run-note { line-height: 1.7; }
+.design-name { flex-wrap: wrap; }
+.design-name b { font-size: 14px; }
+.design-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px 22px; background: #f2f7ff; }
+.design-stats b { display: block; color: #154fa7; font: 620 21px/1.5 "Segoe UI", sans-serif; }
+.design-table { border-collapse: collapse; width: calc(100% - 44px); margin: 5px 22px 9px; text-align: right; font-size: 13px; }
+.design-table :is(td, th) { border-bottom: 1px solid #e8edf4; padding: 6px 0; }
+.design-table :is(td, th):first-child { text-align: left; }
+.design-table td:not(:first-child) { font-family: var(--mono); }
+.design-table th { font-size: 12px; font-weight: 500; color: var(--dim); }
+.design-changes { padding: 0 22px 10px; }
+.design-changes summary, .design-digest summary { cursor: pointer; font-size: 13px; color: #1755af; }
+.design-changes > div { max-height: 250px; overflow: auto; margin-top: 6px; }
+.design-changes > div > div { display: flex; justify-content: space-between; align-items: center; gap: 15px; padding: 5px 0; }
+.design-changes b { text-align: right; font: 500 12px var(--mono); }
+.design-changes .changed { color: #1455b6; font-weight: 600; }
+.design-ids { padding: 10px 22px; background: #edfaf7; color: #12655a; font-size: 12px; }
+.design-ids.different { color: #814600; background: #fff4e1; }
+.design-ids p { margin-top: 3px; }
+.design-digest { padding: 12px 22px; }
+.design-digest p { font-size: 12px; margin-top: 9px; }
+@media (max-width: 1200px) {
+  .design-list button { grid-template-columns: minmax(0,1fr) 92px; gap: 5px; }
+  .design-list progress { grid-column: 1 / -1; grid-row: 2; height: 6px; }
+}
+@media (max-width: 1060px) {
+  .design { grid-template-columns: minmax(0,1fr); }
+  .design-list { max-height: 326px; }
+}
+@media (max-width: 580px) {
+  .design { gap: 12px; }
+  .design-tools, .design-count, .design-stats, .design-name, .design-ids,
+  .design-changes, .design-digest { padding-inline: 14px; }
+  .design-list { padding-inline: 6px 3px; max-height: 295px; }
+  .design-list button { padding: 7px 8px; grid-template-columns: minmax(0,1fr) 80px; }
+  .design-list b, .design-list strong, .design-table { font-size: 12px; }
+  .design-tools select { padding-inline: 4px; font-size: 12px; }
+  .design-table { width: calc(100% - 28px); margin-inline: 14px; }
+  .design-stats b { font-size: 18px; }
+}

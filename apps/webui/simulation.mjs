@@ -1,6 +1,7 @@
 import { comparison } from './comparison.mjs';
 import { timeline } from './timeline.mjs';
 import { modelPanels } from './model.mjs';
+import { designChart } from './design.mjs';
 
 const $ = selector => document.querySelector(selector);
 const num = value => value == null ? '未知' : value.toLocaleString('en-US');
@@ -173,7 +174,7 @@ function resources(r) {
 
 function panels(api, run, path) {
   const cards = [overview(run)];
-  if (run.kind === 'model') cards.push(...modelPanels(api, run));
+  if (run.kind === 'model') cards.push(...modelPanels(api, run, path));
   if (run.timeline) cards.push(timeline(api, run, path));
   return [...cards, nodes(run), resources(run)];
 }
@@ -211,6 +212,33 @@ function showRounds(report, data, api, current) {
       if (alive()) detail.replaceChildren(el('p', 'panel run-empty', '无法核实当前轮次，请重读摘要。'));
     }
   };
+}
+
+function showDesign(report, data, api, current) {
+  const detail = el('div');
+  detail.id = 'run-detail';
+  let revision = 0;
+  const chart = designChart(data, async row => {
+    const request = ++revision;
+    const path = '/simulation/runs/' + row.key;
+    const alive = () => current() && detail.isConnected && request === revision;
+    const label = el('h2', '', '选中实验 · ' + row.key);
+    detail.replaceChildren(label, el('p', 'panel run-empty', '正在核对所选方案…'));
+    try {
+      const run = await api(path);
+      if (!alive()) return;
+      if (run.id !== row.key || run.design_key !== row.key || run.sim_time_ns !== row.sim_time_ns ||
+          run.mode !== 'full' || run.numeric_valid !== true || !run.validation?.independent) throw new Error();
+      const digest = el('details', 'panel design-digest');
+      digest.append(el('summary', '', '批次摘要 · 仅索引记录'),
+        el('p', 'mono', run.ledger_sha256),
+        el('p', '', '网页仅读取汇总值，不复核原始批次文件。'));
+      detail.replaceChildren(label, ...panels(api, run, path), digest);
+    } catch {
+      if (alive()) detail.replaceChildren(label, el('p', 'panel run-empty', '无法核实方案，请重读摘要。'));
+    }
+  });
+  report.append(chart, detail);
 }
 
 function showComparison(report, data, api, current) {
@@ -256,10 +284,13 @@ export async function showSimulation(api, current) {
     const data = await api('/simulation');
     if (!current()) return;
     if (data.available) {
-      $('[data-scroll="run-detail"]').hidden = data.kind !== 'comparison';
-      for (const target of ['sim-model', 'sim-steps']) $(`[data-scroll="${target}"]`).hidden = data.kind !== 'model';
+      $('[data-scroll="run-detail"]').hidden = !['comparison', 'design'].includes(data.kind);
+      for (const target of ['sim-model', 'sim-steps']) {
+        $(`[data-scroll="${target}"]`).hidden = !['model', 'design'].includes(data.kind);
+      }
       for (const target of ['sim-nodes', 'sim-traffic']) $(`[data-scroll="${target}"]`).hidden = false;
-      if (data.kind === 'comparison') showComparison(report, data, api, current);
+      if (data.kind === 'design') showDesign(report, data, api, current);
+      else if (data.kind === 'comparison') showComparison(report, data, api, current);
       else if (data.rounds) showRounds(report, data, api, current);
       else report.append(...panels(api, data, '/simulation'));
       $('#simulation-nav').hidden = false;

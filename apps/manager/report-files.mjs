@@ -91,9 +91,10 @@ export function inDirectory(path, callback) {
   finally { closeSync(dir); }
 }
 
-// Callers supply literal components or one of the eight enumerated run IDs.
+// Callers supply literal names, one of eight registered P3 run IDs or a
+// design key verified against the fixed design.json index, never an HTTP key.
 export function inChild(dir, name, callback) {
-  check(/^[a-z]+(?:-[1248])?$/.test(name), 'directory');
+  check(typeof name === 'string' && /^[a-z0-9-]{1,48}$/.test(name), 'directory');
   let child;
   try { child = openSync(entry(dir, name), openFlags); }
   catch { throw new Error('仿真结果子目录无效，不接受符号链接'); }
