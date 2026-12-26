@@ -884,16 +884,23 @@ test('terminal overflow on reconnect preserves the exact gap in both the viewpor
   let messages = 0, socket, binding;
   service.server.on('request', req => { if (req.url.endsWith('/messages')) messages++; });
   service.server.on('upgrade', (_, next) => { socket = next; });
-  service.router.once('frame', frame => { binding = frame; });
+  // Background REPORT frames share this emitter. Force one before acquiring
+  // the console and capture the TX only after the page owns the route.
+  service.router.polls.bringForward(service.cluster.clock());
+  service.router.tick();
   await page.locator('#snapshot').click();
   await page.locator('#connection.connected').waitFor();
   await page.locator('#open-terminal').click();
   await page.locator('#acquire').click();
   await page.getByText(/本页独占/).waitFor();
+  service.router.once('frame', frame => { binding = frame; });
   await page.locator('#draft').fill('initial');
   await page.locator('#send').click();
   await page.locator('.frame.rx').waitFor();
   assert.equal(await page.locator('.frame').count(), 2);
+  assert.equal(binding.target_id, 'sim-a');
+  assert.equal(binding.direction, 'tx');
+  assert.notEqual(binding.client_message_id, 'poll');
   socket.destroy();
   for (let i = 3; i <= 114; i++) {
     assert.equal(service.router.receive(binding, Buffer.from('模拟回复 ' + i), 'event-' + i), true);
