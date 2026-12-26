@@ -74,12 +74,51 @@ void delta_head(Input query, Input key, Input value, float beta, float decay,
     }
 }
 
+Candidate::Attempt::Attempt(Candidate& owner, Ticket ticket) : owner_(owner) {
+    require(!owner.occupied(), "a Qwen candidate is already outstanding");
+    if (ticket) {
+        require(ticket > owner.last_, "stale Qwen ticket");
+        owner.last_ = ticket;
+    }
+    owner.active_ = true;
+}
+
+void Candidate::release(Ticket ticket) {
+    require(pending(ticket), "unmatched Qwen ticket");
+    pending_ = 0;
+}
+
+void LinearBlock::publish(Ticket ticket) {
+    candidate_.release(ticket);
+    ++past_;
+    ++traffic_.commits;
+}
+
+void LinearBlock::discard(Ticket ticket) {
+    candidate_.release(ticket);
+    // The candidate bank is invisible, and the next attempt overwrites
+    // every history entry and tile before it can be published.
+    ++traffic_.aborted;
+}
+
+void FullBlock::publish(Ticket ticket) {
+    candidate_.release(ticket);
+    ++past_;
+}
+
+void FullBlock::discard(Ticket ticket) {
+    candidate_.release(ticket);
+    std::fill_n(keys_.begin() + past_ * kv_width, kv_width, 0.0f);
+    std::fill_n(values_.begin() + past_ * kv_width, kv_width, 0.0f);
+    traffic_.kv_cleared_bytes += 2 * kv_width * sizeof(float);
+}
+
 LinearBlock::LinearBlock(Index columns) : columns_(columns) {
     require(columns && columns <= linear_width, "tile columns outside [1,128]");
     scratch_.resize(linear_width * columns);
 }
 
-Result LinearBlock::step(Input x, const LinearWeights& w, Fault fault, const BeforeCommit& finish) {
+Result LinearBlock::step(Input x, const LinearWeights& w, Fault fault, const BeforeCommit& finish, Ticket ticket) {
     require(past_ < max_positions && x.size() == hidden, "linear input or position");
     require(w.conv.size() == 4 * channels && w.dt_bias.size() == linear_heads &&
             w.a_log.size() == linear_heads && w.gain.size() == linear_width, "linear weight shape");
@@ -89,6 +128,7 @@ Result LinearBlock::step(Input x, const LinearWeights& w, Fault fault, const Bef
     else
         require(!fault.tile, "unexpected fault tile");
 
+    Candidate::Attempt attempt(candidate_, ticket);
     const auto& prev = banks_[past_ % 2];
     auto& next = banks_[(past_ + 1) % 2];
     Result result;
@@ -148,8 +188,11 @@ Result LinearBlock::step(Input x, const LinearWeights& w, Fault fault, const Bef
         ++traffic_.aborted;
         throw;
     }
-    ++past_;
-    ++traffic_.commits;
+    if (ticket) candidate_.stage(ticket);
+    else {
+        ++past_;
+        ++traffic_.commits;
+    }
     return result;
 }
 
@@ -160,9 +203,10 @@ FullBlock::FullBlock(Index capacity) : capacity_(capacity) {
 }
 
 Result FullBlock::step(Input x, const FullWeights& w, bool fail_before_commit,
-                       const BeforeCommit& finish) {
+                       const BeforeCommit& finish, Ticket ticket) {
     require(x.size() == hidden && past_ < capacity_, "full input or KV capacity");
     require(w.q_gain.size() == full_width && w.k_gain.size() == full_width, "Q/K gain shape");
+    Candidate::Attempt attempt(candidate_, ticket);
     std::array<float, 2 * projected> q_gate;
     std::array<float, kv_width> key, value;
     project(w.q_gate, x, q_gate, projections_);
@@ -185,6 +229,7 @@ Result FullBlock::step(Input x, const FullWeights& w, bool fail_before_commit,
         rotate(q, past_);
         const auto offset = h / (full_heads / kv_heads) * full_width;
         auto history = [&](Index p, Input committed, Input current) {
+            if (p != past_) traffic_.kv_read_bytes += full_width * sizeof(float);
             return p == past_ ? current.subspan(offset, full_width)
                               : committed.subspan(p * kv_width + offset, full_width);
         };
@@ -212,7 +257,9 @@ Result FullBlock::step(Input x, const FullWeights& w, bool fail_before_commit,
     if (fail_before_commit) throw Injected("before full attention commit");
     std::copy(key.begin(), key.end(), keys_.begin() + past_ * kv_width);
     std::copy(value.begin(), value.end(), values_.begin() + past_ * kv_width);
-    ++past_;
+    traffic_.kv_written_bytes += 2 * kv_width * sizeof(float);
+    if (ticket) candidate_.stage(ticket);
+    else ++past_;
     return result;
 }
 

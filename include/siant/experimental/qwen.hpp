@@ -34,8 +34,11 @@ struct Result {
 // Projection counters include actual rounded-down tail tiles. These
 // exclude state transfers, KV reads, and any reference-only data.
 struct Projections {
-    std::uint64_t tiles = 0, macs = 0, maximum_bytes = 0;
-    void record(std::size_t elements) {
+    std::uint64_t tiles = 0, macs = 0, maximum_bytes = 0, operand_peak_bytes = 0;
+    void record(std::size_t rows, std::size_t columns) {
+        const auto elements = rows * columns;
+        const auto bytes = 4 * (elements + rows + columns);
+        if (bytes > operand_peak_bytes) operand_peak_bytes = bytes;
         ++tiles;
         macs += elements;
         if (4 * elements > maximum_bytes) maximum_bytes = 4 * elements;
@@ -45,6 +48,7 @@ using BeforeCommit = std::function<void(const Result&)>;
 struct Traffic {
     std::uint64_t tiles = 0, state_read_bytes = 0, state_written_bytes = 0;
     std::uint64_t history_read_bytes = 0, history_written_bytes = 0;
+    std::uint64_t kv_read_bytes = 0, kv_written_bytes = 0, kv_cleared_bytes = 0;
     std::uint64_t commits = 0, aborted = 0;
 };
 struct Fault {
@@ -65,11 +69,40 @@ void delta_head(Input query, Input key, Input value, float beta, float decay,
                 Input state, Output candidate, Output output, Output scratch,
                 Traffic& traffic, Index fail_after_tile = 0);
 
+// A nonzero ticket defers publication to the owner of a whole position.
+// Tickets strictly increase per block, including retries after a failed
+// candidate. The host validates the entire cohort before publishing any.
+using Ticket = std::uint64_t;
+class Candidate {
+public:
+    // Keep the callback from starting another step on this block before
+    // its current one has finished, even when publication is immediate.
+    class Attempt {
+    public:
+        Attempt(Candidate& owner, Ticket ticket);
+        Attempt(const Attempt&) = delete;
+        Attempt& operator=(const Attempt&) = delete;
+        ~Attempt() { owner_.active_ = false; }
+    private:
+        Candidate& owner_;
+    };
+    bool pending(Ticket ticket) const { return ticket && pending_ == ticket; }
+    bool occupied() const { return active_ || pending_ != 0; }
+    void stage(Ticket ticket) { pending_ = ticket; }
+    void release(Ticket ticket);
+private:
+    bool active_ = false;
+    Ticket last_ = 0, pending_ = 0;
+};
+
 class LinearBlock {
 public:
     explicit LinearBlock(Index columns);
     Result step(Input x, const LinearWeights& weights, Fault fault = {},
-                const BeforeCommit& finish = {});
+                const BeforeCommit& finish = {}, Ticket ticket = 0);
+    bool pending(Ticket ticket) const { return candidate_.pending(ticket); }
+    void publish(Ticket ticket);
+    void discard(Ticket ticket);
     Projections projections() const { return projections_; }
     Index past() const { return past_; }
     Index columns() const { return columns_; }
@@ -85,6 +118,7 @@ private:
     Index columns_ = 0, past_ = 0;
     Traffic traffic_;
     Projections projections_;
+    Candidate candidate_;
     std::vector<float> scratch_;
 };
 
@@ -92,14 +126,20 @@ class FullBlock {
 public:
     explicit FullBlock(Index capacity);
     Result step(Input x, const FullWeights& weights, bool fail_before_commit = false,
-                const BeforeCommit& finish = {});
+                const BeforeCommit& finish = {}, Ticket ticket = 0);
+    bool pending(Ticket ticket) const { return candidate_.pending(ticket); }
+    void publish(Ticket ticket);
+    void discard(Ticket ticket);
     Projections projections() const { return projections_; }
     Index past() const { return past_; }
     Input keys() const { return Input(keys_).first(past_ * kv_width); }
     Input values() const { return Input(values_).first(past_ * kv_width); }
+    Traffic traffic() const { return traffic_; }
 private:
     Index capacity_ = 0, past_ = 0;
     Projections projections_;
+    Candidate candidate_;
     std::vector<float> keys_, values_;
+    Traffic traffic_;
 };
 } // namespace siant::qwen

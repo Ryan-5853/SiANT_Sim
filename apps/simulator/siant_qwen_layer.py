@@ -3,9 +3,10 @@
 
 import argparse
 import hashlib
+import re
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from siant_image import checked_open, read_json, require
@@ -73,19 +74,37 @@ def info(experiment):
                 dtype="f32", byte_order="little")
 
 
+def layer_info(spec, tile, chained, inject):
+    kind = spec["layer_type"]
+    index = spec["layer_index"]
+    meta = info("qwen-layer-f32")
+    meta.update(layer_type=kind, layer_index=index, positions=spec["positions"],
+                tile_cols=tile if kind == "linear_attention" else None,
+                input_source="snapshot" if not chained else
+                             "embedding" if index == 0 else "previous_layer",
+                inject=inject, image_sha256=spec["image"]["sha256"])
+    return meta
+
+
+def finish(out, meta, report):
+    index = meta["layer_index"]
+    report.update(meta)
+    with checked_open(out / "actual.bin", size=report["actual_bytes"]) as actual:
+        report["actual_sha256"] = digest(actual)
+    save(out / "result.json", report)
+    print(f"layer {index} {report['status']} {report['elements']} values, "
+          f"max absolute error {report['max_abs_error']:.9g}", flush=True)
+    return report
+
+
 def compute(layer, src, out, previous, columns, inject=None):
     spec, entries, _ = layer
     kind = spec["layer_type"]
     if kind != "linear_attention" and previous is None:
         require(columns is None, "tile-cols applies only to linear attention")
     tile, position, site = options(spec, columns, inject)
+    meta = layer_info(spec, tile, previous is not None, inject)
     index = spec["layer_index"]
-    meta = info("qwen-layer-f32")
-    meta.update(layer_type=kind, layer_index=index, positions=spec["positions"],
-                tile_cols=tile if kind == "linear_attention" else None,
-                input_source="snapshot" if previous is None else
-                             "embedding" if index == 0 else "previous_layer",
-                inject=inject, image_sha256=spec["image"]["sha256"])
     save(out / "manifest.json", dict(meta, build=BUILD, fixture=spec))
     argv = [ENGINE, kind, str(spec["positions"]), str(tile), position, site,
             previous.absolute() if previous else "-", *(str(row[0]) for row in entries.values())]
@@ -94,13 +113,7 @@ def compute(layer, src, out, previous, columns, inject=None):
         message = proc.stderr.decode(errors="replace").strip() or "layer engine failed"
         raise Failure(proc.returncode, f"layer {index} {message}")
     report = read_json(proc.stdout)
-    report.update(meta)
-    with checked_open(out / "actual.bin", size=report["actual_bytes"]) as actual:
-        report["actual_sha256"] = digest(actual)
-    save(out / "result.json", report)
-    print(f"layer {index} {report['status']} {report['elements']} values, "
-          f"max absolute error {report['max_abs_error']:.9g}", flush=True)
-    return report
+    return finish(out, meta, report)
 
 
 def prefix(root):
@@ -126,11 +139,12 @@ def summary(reports, tokens, columns):
                   top1=[s["top1"] for s in reports[-1]["steps"]],
                   expected_top1=[s["expected_top1"] for s in reports[-1]["steps"]])
     result["status"] = "OK" if result["numeric_valid"] else "MISMATCH"
-    keys = ("elements", "mismatches", "projection_macs", "projection_tiles", "state_read_bytes",
+    keys = ("elements", "mismatches", "projection_macs", "projection_tiles",
+            "kv_read_bytes", "kv_write_bytes", "kv_clear_bytes", "state_read_bytes",
             "state_write_bytes", "history_read_bytes", "history_write_bytes", "tile_transfers")
     for key in keys:
         result[key] = sum(r[key] for r in reports)
-    for key in ("max_abs_error", "max_error_over_limit", "max_projection_tile_bytes"):
+    for key in ("max_abs_error", "max_error_over_limit", "max_projection_tile_bytes", "projection_operand_peak_bytes"):
         result[key] = max(r[key] for r in reports)
     worst = max(reports, key=lambda r: r["max_abs_error"])
     result["max_error_at"] = dict(worst["max_error_at"], layer_index=worst["layer_index"])
@@ -143,10 +157,77 @@ def summary(reports, tokens, columns):
     return result
 
 
+def interrupted(value, layers, columns):
+    if value is None:
+        return "-", "-", "none"
+    hit = re.fullmatch(r"(0|[1-9][0-9]*):(0|[1-9][0-9]*|head):(history|commit|tile-[1-9][0-9]*)",
+                       value)
+    require(hit, "expected POSITION:LAYER:history, :tile-N or :commit")
+    position, layer, site = hit.groups()
+    index = 24 if layer == "head" else int(layer)
+    require(0 <= index <= 24, "invalid layer to interrupt")
+    options(layers[index][0], columns, f"{position}:{site}")
+    return position, str(index), site
+
+
+def by_position(args, out, layers, tokens, tile):
+    fault = interrupted(args.interrupt, layers, tile)
+    manifest = info("qwen-text-prefix-f32")
+    manifest.update(input_ids=tokens, positions=len(tokens), tile_cols=tile, build=BUILD,
+                    execution="position_major", interrupt=args.interrupt,
+                    images=[s["image"] for s, _, _ in layers])
+    save(out / "manifest.json", manifest)
+    argv = [ENGINE.with_name("siant-qwen-prefix-engine"), ",".join(map(str, tokens)), str(tile), *fault]
+    with ExitStack() as stack:
+        descriptors = []
+        for index, layer in enumerate(layers):
+            _, offsets, path = layer
+            source = stack.enter_context(image(layer))
+            folder = out / ("head" if index == 24 else f"layer-{index}")
+            folder.mkdir()
+            if sys.platform.startswith("linux"):
+                # Pin each verified file while the native process reads the
+                # same descriptor. No directory walk inside the compute loop.
+                fd = source.fileno()
+                descriptors.append(fd)
+                path = Path(f"/proc/self/fd/{fd}")
+            argv.extend((path.absolute(), ",".join(str(v[0]) for v in offsets.values())))
+        proc = subprocess.run(argv, cwd=out, capture_output=True, pass_fds=descriptors)
+    if proc.returncode not in (0, 4):
+        message = proc.stderr.decode(errors="replace").strip() or "prefix engine failed"
+        raise Failure(proc.returncode, message)
+    counters = read_json(proc.stdout)
+    reports = counters.pop("parts")
+    for index, (layer, report) in enumerate(zip(layers, reports, strict=True)):
+        folder = out / ("head" if index == 24 else f"layer-{index}")
+        metadata = layer_info(layer[0], tile, True, None)
+        metadata.update(execution="position_major", interrupt=args.interrupt)
+        save(folder / "manifest.json", dict(metadata, build=BUILD, fixture=layer[0]))
+        finish(folder, metadata, report)
+    entry = reports[0]["comparisons"]["input"]
+    with (out / "layer-0" / "actual.bin").open("rb") as src, (out / "embedding.bin").open("xb") as dst:
+        src.seek(entry["offset"])
+        dst.write(src.read(4 * WIDTH * len(tokens)))
+    result = summary(reports, tokens, tile)
+    result.update(counters, execution="position_major", interrupt=args.interrupt)
+    result.update(traffic_scope="weights_including_embedding_recurrent_history_kv",
+                  peak_scope="single_kernel_operands", measured_hardware=False)
+    result["first_mismatch"] = min(
+        (dict(r["first_mismatch"], layer_index=r["layer_index"])
+         for r in reports if r["first_mismatch"]),
+        key=lambda point: (point["position"], point["layer_index"]), default=None)
+    save(out / "result.json", result)
+    print(f"{result['status']} {result['elements']} values, top-1 {result['top1']}")
+    return result
+
+
 def stack(args, out):
     require(args.inject is None, "single-layer injection requires --manifest")
     layers, tokens = prefix(args.stack)
     tile, _, _ = options(layers[0][0], args.tile_cols, None)
+    if args.execution == "position":
+        return by_position(args, out, layers, tokens, tile)
+    require(args.interrupt is None, "--interrupt needs --execution position")
     manifest = info("qwen-text-prefix-f32")
     manifest.update(input_ids=tokens, positions=len(tokens), tile_cols=tile,
                     execution="layer_major", build=BUILD,
@@ -185,6 +266,9 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--manifest", type=Path, help="one decoder layer manifest.json")
     mode.add_argument("--stack", type=Path, help="directory containing layer-0 through layer-23 and head")
+    parser.add_argument("--execution", choices=("layer", "position"), default="layer",
+                        help="stack loop order, position enables cohort publication")
+    parser.add_argument("--interrupt", help="position execution, abort and retry POSITION:LAYER:SITE")
     parser.add_argument("--output", type=Path, required=True, help="empty or new output directory")
     parser.add_argument("--tile-cols", type=int, help="linear state columns (1..128, default 32)")
     parser.add_argument("--inject", help="single layer rollback test at POSITION:history, :tile-N or :commit")
@@ -198,6 +282,8 @@ def main():
         if args.stack:
             result = stack(args, out)
         else:
+            require(args.execution == "layer" and args.interrupt is None,
+                    "position execution requires --stack")
             layer = table(args.manifest)
             require(layer[0]["layer_index"] != 24, "use --stack to verify the tied head")
             with image(layer) as source:

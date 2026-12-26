@@ -47,11 +47,14 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_executable(siant-qwen-engine apps/simulator/qwen.cpp)
 add_executable(siant-qwen-layer-engine apps/simulator/qwen_layer.cpp)
+add_executable(siant-qwen-prefix-engine apps/simulator/qwen_prefix.cpp)
+target_link_libraries(siant-qwen-prefix-engine PRIVATE siant_qwen_experiment)
 target_link_libraries(siant-qwen-layer-engine PRIVATE siant_qwen_experiment)
 target_link_libraries(siant-qwen-engine PRIVATE siant_qwen_experiment)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(siant-qwen-engine PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
     target_compile_options(siant-qwen-layer-engine PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+    target_compile_options(siant-qwen-prefix-engine PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
 endif()
 
 # The standard-library CLI and the native engine form a relocatable pair.
@@ -75,7 +78,7 @@ configure_file(apps/simulator/siant_qwen.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/s
 configure_file(apps/simulator/siant_qwen_layer.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer"
     FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
                      WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
-add_custom_target(siant-qwen-layer DEPENDS siant-qwen-layer-engine)
+add_custom_target(siant-qwen-layer DEPENDS siant-qwen-layer-engine siant-qwen-prefix-engine)
 configure_file(apps/simulator/siant_profile.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_profile.py"
     COPYONLY)
 configure_file(tools/models/siant_image.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_image.py"

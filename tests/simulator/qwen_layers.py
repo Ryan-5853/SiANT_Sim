@@ -97,6 +97,56 @@ class Decoder(unittest.TestCase):
         self.run_cli("--manifest", source, code=2)
         self.run_cli("--stack", self.temp, code=2)
 
+    def position(self):
+        for point in ("8:0:history", "3:0:tile-65", "3:3:history", "3:head:tile-1",
+                      "3:25:commit", "3:head:commit:more"):
+            self.run_cli("--stack", ROOT, "--execution", "position", "--interrupt", point, code=2)
+        self.run_cli("--stack", ROOT, "--interrupt", "3:head:commit", code=2)
+        # Compare against another loop ordering with no transaction faults.
+        clean = self.run_cli("--stack", ROOT)
+        out = self.run_cli("--stack", ROOT, "--execution", "position",
+                           "--interrupt", "3:head:commit", "--tile-cols", "17")
+        result = read(out / "result.json")
+        self.assertEqual(result["execution"], "position_major")
+        self.assertEqual((result["attempts"], result["commits"], result["aborted"]), (9, 8, 1))
+        self.assertTrue(result["rollback_verified"])
+        self.assertEqual(result["max_projection_tile_bytes"], 65536)
+        self.assertEqual(result["projection_operand_peak_bytes"], 4 * (16384 + 2048 + 8))
+        self.assertEqual(result["state_tile_bytes"], 17 * 128 * 4)
+        self.assertEqual(result["tile_transfers"], 9 * 18 * 16 * 8)
+        self.assertEqual(result["recurrent_and_history_capacity_bytes"],
+                         2 * 18 * (16 * 128**2 + 3 * 6144) * 4)
+        self.assertEqual(result["kv_capacity_bytes"], 8 * 6 * 2 * 512 * 4)
+        self.assertEqual(result["elements"], 4_255_744)
+        self.assertEqual((clean / "embedding.bin").read_bytes(), (out / "embedding.bin").read_bytes())
+        weights = 0
+        for name in [*(f"layer-{i}" for i in range(24)), "head"]:
+            # Only parameter tensors and one gathered embedding row are
+            # read per step. The comparison snapshots are not parameters.
+            for entry in read(ROOT / name / "manifest.json")["tensors"]:
+                if "." in entry["name"]:
+                    weights += entry["bytes"]
+            report = read(out / name / "result.json")
+            self.assertEqual(report["aborted"], 1)
+            self.assertTrue(report["rollback_verified"])
+            self.assertEqual((clean / name / "actual.bin").read_bytes(),
+                             (out / name / "actual.bin").read_bytes())
+        weights += 4 * 1024
+        recurrence = 18 * 16 * 128**2 * 4
+        history = 18 * 3 * 6144 * 4
+        kv_row = 6 * 2 * 512 * 4
+        # Eight queries re-read the two groups per earlier position.
+        kv_history = 6 * 8 * 2 * 256 * 4
+        terms = dict(weight_read_bytes=9 * weights, state_read_bytes=9 * recurrence,
+                     state_write_bytes=9 * recurrence, history_read_bytes=9 * history,
+                     history_write_bytes=9 * history, kv_write_bytes=9 * kv_row,
+                     kv_read_bytes=kv_history * (sum(range(8)) + 3), kv_clear_bytes=kv_row)
+        for key, value in terms.items():
+            self.assertEqual(result[key], value, key)
+        self.assertEqual(result["external_tensor_bytes"], sum(terms.values()))
+        self.assertEqual(result["aborted_tensor_bytes"],
+                         weights + 2 * (recurrence + history + kv_row) + 3 * kv_history)
+
     def assets(self):
         out = self.run_cli("--stack", ROOT)
         result = read(out / "result.json")

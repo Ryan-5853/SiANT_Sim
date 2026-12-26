@@ -29,18 +29,18 @@ LayerResult complete(Input x, const LayerWeights& w, Projections& mlp, Run atten
 } // namespace
 
 LayerResult layer_step(LinearBlock& block, Input x, const LinearWeights& a,
-                       const LayerWeights& w, Projections& mlp, Fault fault) {
+                       const LayerWeights& w, Projections& mlp, Fault fault, Ticket ticket) {
     return complete(x, w, mlp, [&](Input data, const BeforeCommit& finish) {
-        return block.step(data, a, fault, finish);
+        return block.step(data, a, fault, finish, ticket);
     });
 }
 
 LayerResult layer_step(FullBlock& block, Input x, const FullWeights& a,
-                       const LayerWeights& w, Projections& mlp, Fault fault) {
+                       const LayerWeights& w, Projections& mlp, Fault fault, Ticket ticket) {
     if ((fault.site != Fault::Site::none && fault.site != Fault::Site::commit) || fault.tile)
         throw std::invalid_argument("unsupported full attention fault");
     return complete(x, w, mlp, [&](Input data, const BeforeCommit& finish) {
-        return block.step(data, a, fault.site == Fault::Site::commit, finish);
+        return block.step(data, a, fault.site == Fault::Site::commit, finish, ticket);
     });
 }
 
@@ -53,6 +53,6 @@ void logits(Output values, Input rows, Input normalized, Projections& traffic) {
     if (normalized.size() != hidden)
         throw std::invalid_argument("normalized hidden width");
     kernel::checked(siant_qwen_project(kernel::out(values), kernel::in(rows), kernel::in(normalized)));
-    traffic.record(rows.size());
+    traffic.record(values.size(), normalized.size());
 }
 } // namespace siant::qwen

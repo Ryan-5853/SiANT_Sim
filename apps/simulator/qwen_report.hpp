@@ -30,10 +30,10 @@ Index number(std::string_view text) {
     return n;
 }
 
-Vec tensor(Index count) {
+Vec tensor(Index count, std::istream& stream = std::cin) {
     Vec data(count);
     auto* bytes = reinterpret_cast<char*>(data.data());
-    if (!std::cin.read(bytes, static_cast<std::streamsize>(count * sizeof(float))))
+    if (!stream.read(bytes, static_cast<std::streamsize>(count * sizeof(float))))
         throw std::invalid_argument("truncated attention input");
     if constexpr (std::endian::native != std::endian::little)
         for (Index i = 0; i < count; ++i)

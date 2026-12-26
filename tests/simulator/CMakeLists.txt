@@ -47,7 +47,11 @@ if(SIANT_QWEN_DECODER_DIR)
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
                 "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer"
                 "${SIANT_QWEN_DECODER_DIR}" "Decoder.assets")
-    set_tests_properties(p6.qwen_decoder_assets PROPERTIES
+    add_test(NAME p6.qwen_prefix_assets
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/qwen_layers.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-layer"
+                "${SIANT_QWEN_DECODER_DIR}" "Decoder.position")
+    set_tests_properties(p6.qwen_decoder_assets p6.qwen_prefix_assets PROPERTIES
         LABELS "p6;qwen-experiment;model-assets" TIMEOUT 3600 RUN_SERIAL TRUE)
 endif()
 set(SIANT_QWEN_DIR "" CACHE PATH "Optional directory of verified Qwen attention snapshots")

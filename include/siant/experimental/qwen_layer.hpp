@@ -17,9 +17,9 @@ struct LayerResult {
 // has completed both residuals and the entire MLP. A caller can retry a
 // failed position with the untouched state and original residual input.
 LayerResult layer_step(LinearBlock& block, Input residual, const LinearWeights& attention,
-                       const LayerWeights& weights, Projections& mlp, Fault fault = {});
+                       const LayerWeights& weights, Projections& mlp, Fault fault = {}, Ticket ticket = 0);
 LayerResult layer_step(FullBlock& block, Input residual, const FullWeights& attention,
-                       const LayerWeights& weights, Projections& mlp, Fault fault = {});
+                       const LayerWeights& weights, Projections& mlp, Fault fault = {}, Ticket ticket = 0);
 void final_norm(Output hidden_state, Input gain);
 // One output tile of the tied embedding, at most 16 contiguous rows.
 void logits(Output values, Input rows, Input normalized, Projections& traffic);

@@ -128,6 +128,39 @@ void layer() {
     down[0] = 2;
     const LayerWeights mlp{gain, gain, gate, up, down};
     Projections stats;
+    auto pending = [&](auto& block, const auto& w, auto verify) {
+        auto run = [&](Ticket ticket) { return layer_step(block, x, w, mlp, stats, {}, ticket); };
+        auto check = [&](Ticket id) {
+            EQ(block.past(), 1u);
+            CHECK(block.pending(id));
+            CHECK(!block.pending(id - 1));
+            CHECK(!block.pending(0));
+            rejects<std::invalid_argument>([&] { block.publish(id - 1); });
+            rejects<std::invalid_argument>([&] { block.discard(id + 1); });
+            rejects<std::invalid_argument>([&] { (void)run(0); });
+            rejects<std::invalid_argument>([&] { (void)run(id + 1); });
+            verify();
+        };
+        rejects<Injected>([&] {
+            (void)layer_step(block, x, w, mlp, stats, {Fault::Site::commit}, 2);
+        });
+        CHECK(!block.pending(2));
+        rejects<std::invalid_argument>([&] { (void)run(2); });
+        auto staged = run(3);
+        check(3);
+        block.discard(3);
+        verify();
+        rejects<std::invalid_argument>([&] { block.publish(3); });
+        rejects<std::invalid_argument>([&] { (void)run(3); });
+        auto retry = run(4);
+        check(4);
+        equal_view(staged.output, retry.output);
+        block.publish(4);
+        EQ(block.past(), 2u);
+        rejects<std::invalid_argument>([&] { block.discard(4); });
+        rejects<std::invalid_argument>([&] { block.publish(0); });
+        return retry;
+    };
     auto check_mlp = [&](const LayerResult& r) {
         const double a = 1.0 / std::sqrt(1.0 / 1024 + 1e-6);
         close(r.hidden_states[0], a);
@@ -160,7 +193,10 @@ void layer() {
         equal_view(block.state(), state);
         equal_view(block.history(), history);
         down.back() = 0;
-        auto retry = layer_step(block, x, w, mlp, stats);
+        auto retry = pending(block, w, [&] {
+            equal_view(block.state(), state);
+            equal_view(block.history(), history);
+        });
         auto target = layer_step(fresh, x, w, mlp, stats);
         equal_view(retry.output, target.output);
         equal_view(block.state(), fresh.state());
@@ -178,7 +214,11 @@ void layer() {
         EQ(block.past(), 1u);
         equal_view(block.values(), prior);
         gate[0] = 1.0f / 32;
-        check_mlp(layer_step(block, x, w, mlp, stats));
+        check_mlp(pending(block, w, [&] {
+            equal_view(block.values(), prior);
+            EQ(block.keys().size(), kv_width);
+        }));
+        EQ(block.traffic().kv_cleared_bytes, 2 * kv_width * sizeof(float));
         EQ(block.past(), 2u);
     }
     EQ(stats.maximum_bytes, 65536u);
@@ -201,7 +241,9 @@ void full() {
     FullWeights w{qg, k, v, gain, gain, out};
     FullBlock block(2);
     x[0] = 1;
-    block.step(x, w);
+    block.step(x, w, false, [&](const Result&) {
+        rejects<std::invalid_argument>([&] { block.step(x, w); });
+    });
     x[0] = -7;
     rejects<Injected>([&] { block.step(x, w, true); });
     EQ(block.past(), 1u);

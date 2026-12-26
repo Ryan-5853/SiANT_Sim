@@ -37,7 +37,7 @@ inline void project(Input matrix, Input x, Output y, Projections& traffic) {
         const auto n = std::min(rows, y.size() - first), count = n * x.size();
         std::copy_n(matrix.begin() + first * x.size(), count, tile.begin());
         checked(siant_qwen_project(out(y.subspan(first, n)), in(Input(tile).first(count)), in(x)));
-        traffic.record(count);
+        traffic.record(n, x.size());
     }
 }
 } // namespace siant::qwen::kernel
