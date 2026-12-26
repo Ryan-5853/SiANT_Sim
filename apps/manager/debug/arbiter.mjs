@@ -39,6 +39,7 @@ export class Arbiter extends EventEmitter {
   #revision = 0n;
   #fault = null;
   #pending = null;
+  #reservation = null;
   #pollAt = null;
   #interval = null;
   #lastChange = null;
@@ -60,9 +61,10 @@ export class Arbiter extends EventEmitter {
       requested_target: active?.binding.target_id ?? this.#fault?.target_id ?? null,
       confirmed_target: active?.binding.target_id ?? null,
       owner: active?.purpose ?? null, fault: this.#fault,
+      waiting_job: this.#reservation,
       poll: {
         target_id: this.pollTarget, period_ms: POLL_MS, measured_ms: this.#interval,
-        last_at_ms: this.#pollAt, paused: !!(active || this.#fault),
+        last_at_ms: this.#pollAt, paused: !!(active || this.#fault || this.#reservation),
         pending: this.#pending?.target_id ?? null,
       },
     };
@@ -76,13 +78,18 @@ export class Arbiter extends EventEmitter {
     this.cluster.publish('router.changed', targetId, state);
   }
 
-  #quarantine(targetId, message) {
+  isolate(targetId, message, actualUid) {
+    try { this.#quarantine(targetId, message, actualUid); }
+    catch (error) { if (error.code !== 'QUARANTINED') throw error; }
+  }
+
+  #quarantine(targetId, message, actualUid) {
     this.#session = null;
     const actual = this.adapter.inspect().selected;
     this.#fault = {
       target_id: targetId, message, actual: actual?.target_id ?? null,
       expected_uid: this.cluster.targets.get(targetId)?.expected_uid ?? null,
-      actual_uid: actual?.uid ?? null,
+      actual_uid: actualUid ?? actual?.uid ?? null,
     };
     this.#changed(targetId);
     throw conflict('QUARANTINED', message);
@@ -102,10 +109,11 @@ export class Arbiter extends EventEmitter {
     const { binding, mapping, role } = session;
     const id = binding.target_id;
     const target = this.cluster.targets.get(id);
+    const deployment = session.purpose === 'deployment';
     if (!target || target.mapping_revision !== mapping || this.cluster.revision !== mapping ||
         target.mode !== 'mock' || target.endpoint !== session.endpoint ||
-        target.uart_role !== role || target.terminal_reason ||
-        target.maintenance || (role === 'siant' && !target.safe_probe)) {
+        target.uart_role !== role || (!deployment && target.terminal_reason) ||
+        target.maintenance !== deployment || (!deployment && role === 'siant' && !target.safe_probe)) {
       this.#quarantine(id, '目标映射、权限或串口用途发生变化');
     }
     const { known, selected } = this.adapter.inspect();
@@ -125,18 +133,50 @@ export class Arbiter extends EventEmitter {
     }
   }
 
+  reserve(jobId, id) {
+    if (!jobId && !this.#reservation) return;
+    if (this.#reservation?.job_id === jobId && this.#reservation?.target_id === id) return;
+    this.#reservation = jobId ? { job_id: jobId, target_id: id } : null;
+    this.#changed(id);
+  }
+
+  hold(jobId, id) {
+    if (this.#reservation?.job_id !== jobId || this.#reservation?.target_id !== id) {
+      throw conflict('NOT_RESERVED', '此任务尚未预约共享通路');
+    }
+    return this.#acquire(id, this.cluster.get(id).uart_role, 'deployment');
+  }
+
+  assertHeld(session) {
+    if (!sameBinding(session, this.#session?.binding) || this.#session.purpose !== 'deployment' ||
+        session.token !== this.#session.token) throw conflict('STALE_SESSION', '作业已失去通路');
+    return this.#verify();
+  }
+
+  finish(session) {
+    this.assertHeld(session);
+    this.#release();
+  }
+
   acquire(id, role, purpose = 'terminal') {
+    if (this.#reservation) throw conflict('BUSY', '模拟更新作业已预约共享通路');
+    if (!['terminal', 'poll'].includes(purpose)) throw conflict('UNSUPPORTED', '未授权的会话用途');
+    return this.#acquire(id, role, purpose);
+  }
+
+  #acquire(id, role, purpose) {
     const target = this.cluster.get(id);
     this.#expire();
     if (this.#fault) throw conflict('QUARANTINED', this.#fault.message);
     if (this.#session) throw conflict('BUSY', '共享通路正由另一会话独占');
+    const deployment = purpose === 'deployment';
+    const unsafePort = target.terminal_reason || !['siant', 'console'].includes(role) ||
+      (role === 'siant' && !target.safe_probe) || (purpose === 'poll' && role !== 'siant');
     if (target.mode !== 'mock' || target.mapping_revision !== this.cluster.revision ||
-        target.terminal_reason || target.maintenance || target.uart_role !== role ||
-        !['siant', 'console'].includes(role) || (role === 'siant' && !target.safe_probe) ||
-        (purpose === 'poll' && role !== 'siant')) {
+        target.maintenance !== deployment || target.uart_role !== role || (!deployment && unsafePort)) {
       throw conflict('UNSUPPORTED', target.terminal_reason ?? '此目标或模式无法申请调试');
     }
-    this.#checkConsole(target);
+    if (!deployment) this.#checkConsole(target);
     const binding = { session_id: randomUUID(), target_id: id, generation: String(++this.#generation) };
     const session = {
       binding, role, purpose, endpoint: target.endpoint, mapping: target.mapping_revision, token: randomUUID(),
@@ -160,7 +200,7 @@ export class Arbiter extends EventEmitter {
   #authorized(binding, token) {
     this.#expire();
     const session = this.#session;
-    if (!session || !sameBinding(session.binding, binding)) {
+    if (!session || session.purpose === 'deployment' || !sameBinding(session.binding, binding)) {
       throw conflict('STALE_SESSION', '会话、目标或选路代次已失效');
     }
     if (session.token !== token) throw new Problem(403, 'FORBIDDEN', '仅本会话持有者可操作');
@@ -175,7 +215,8 @@ export class Arbiter extends EventEmitter {
   }
 
   #expire() {
-    if (this.#session && this.#session.expires <= this.cluster.clock()) this.#release();
+    if (this.#session && this.#session.purpose !== 'deployment' &&
+        this.#session.expires <= this.cluster.clock()) this.#release();
   }
 
   #release() {
@@ -212,7 +253,7 @@ export class Arbiter extends EventEmitter {
   // The full binding travels with a callback, never just the reopened serial reference.
   receive(binding, bytes, messageId) {
     this.#expire();
-    if (!sameBinding(this.#session?.binding, binding)) return false;
+    if (this.#session?.purpose === 'deployment' || !sameBinding(this.#session?.binding, binding)) return false;
     const target = this.#verify();
     let report;
     if (target.uart_role === 'siant') {
@@ -270,7 +311,7 @@ export class Arbiter extends EventEmitter {
     if (this.#fault) throw conflict('QUARANTINED', this.#fault.message);
     this.#pending ??= { request_id: randomUUID(), target_id: id };
     const request = this.#pending;
-    if (this.#session) {
+    if (this.#session || this.#reservation) {
       this.#changed(id);
       return { ...request, queued: true, reason: '通路独占中，已合并排队，释放后刷新' };
     }
@@ -281,7 +322,7 @@ export class Arbiter extends EventEmitter {
   // Exactly one timer per service, independent of the number of observers.
   tick() {
     this.#expire();
-    if (this.#session || this.#fault || !this.pollTarget) return;
+    if (this.#session || this.#reservation || this.#fault || !this.pollTarget) return;
     const now = this.cluster.clock();
     if (!this.#pending && now < this.due) return;
     const target = this.cluster.get(this.pollTarget);

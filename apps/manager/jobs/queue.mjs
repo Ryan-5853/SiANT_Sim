@@ -1,0 +1,396 @@
+import { randomUUID } from 'node:crypto';
+import { Problem } from '../cluster.mjs';
+import { Firmware, digest, validateArtifact } from './firmware.mjs';
+import { Journal } from './journal.mjs';
+
+const phases = ['identity', 'writing', 'verify', 'reset', 'startup', 'self_test'];
+const terminal = ['passed', 'failed', 'skipped', 'not_run', 'review'];
+const conflict = (code, message) => new Problem(409, code, message);
+const invalid = message => new Problem(400, 'INVALID_PLAN', message);
+
+function mapping(target) {
+  const { target_id, board_id, mcu_slot, node_id, endpoint, part, board_revision,
+    expected_uid, mapping_revision, router_id, uart_role, profile } = target;
+  return { target_id, board_id, mcu_slot, node_id, endpoint, part, board_revision,
+    expected_uid, mapping_revision, router_id, uart_role, profile };
+}
+
+function verified(target, build, now) {
+  const running = target.fields.running_build, check = target.fields.self_check;
+  return running?.value === build && check?.value === '模拟命令自检通过' &&
+    now - running.received_at_ms < running.ttl_ms && now - check.received_at_ms < check.ttl_ms;
+}
+
+function summary(job) {
+  const { job_id, revision, status, created_ms, retry_of, scenario, cancel_requested, preview_id } = job;
+  const counts = { total: job.items.length, passed: 0, failed: 0, skipped: 0, not_run: 0, review: 0 };
+  for (const item of job.items) {
+    if (terminal.includes(item.phase)) counts[item.phase]++;
+  }
+  return { job_id, preview_id, revision, status, created_ms, retry_of, scenario, cancel_requested, counts };
+}
+
+function ensureIds(list) {
+  if (!Array.isArray(list) || list.some(id => typeof id !== 'string')) throw invalid('目标必须来自设备清单');
+}
+
+function samePlan(job, data, retryOf) {
+  if (job.preview_id !== data.preview_id || job.plan_digest !== data.plan_digest || job.retry_of !== retryOf) {
+    throw conflict('IDEMPOTENCY_CONFLICT', '同一幂等键已用于另一个计划');
+  }
+}
+
+// The queue owns each server-side job. A page, socket or terminal lease cannot
+// cancel the running stage. The timer schedules demonstrations, never MCU cost.
+export class Queue {
+  #previews = new Map();
+  #jobs = new Map();
+  #held = null;
+
+  constructor(cluster, router, { journal = new Journal(), firmware = new Firmware() } = {}) {
+    this.cluster = cluster;
+    this.router = router;
+    this.db = journal;
+    this.firmware = firmware;
+    for (const job of journal.history()) {
+      this.#jobs.set(job.job_id, job);
+      this.#restore(job);
+    }
+    this.#summarize();
+    this.#reserve();
+  }
+
+  #summarize() {
+    this.cluster.jobs = [...this.#jobs.values()].reverse().slice(0, 25).map(summary);
+  }
+
+  #save(job, item = null, key = null) {
+    job.revision = String(BigInt(job.revision) + 1n);
+    if (key) this.db.create(job, key);
+    else this.db.save(job);
+    this.#jobs.set(job.job_id, job);
+    this.#summarize();
+    this.cluster.publish('job.changed', item?.target_id ?? null, summary(job));
+  }
+
+  #step(item, phase, code, evidence = {}) {
+    item.steps.push({
+      phase, code, evidence, at_ms: this.cluster.clock(), generation: item.generation ?? null,
+    });
+  }
+
+  #restore(job) {
+    // A crash between committing "writing" and receiving evidence is ambiguous.
+    // Conservatively stop this group instead of blindly continuing at startup.
+    if (job.status === 'running') {
+      const current = job.items.find(item => phases.includes(item.phase));
+      if (current) {
+        this.#step(current, current.phase, 'RESTART_UNKNOWN');
+        current.phase = 'review';
+        current.error = 'RESTART_UNKNOWN';
+        this.#stop(job, 'needs_review');
+        this.#save(job, current);
+      }
+    }
+    for (const item of job.items) {
+      if (item.phase === 'review') {
+        this.router.isolate(item.target_id, '上次操作结果未知，需先复查模拟目标');
+        this.cluster.maintenance(item.target_id, true);
+      }
+      if (!this.cluster.targets.has(item.target_id)) continue;
+      this.cluster.get(item.target_id).planned_build = item.artifact.build_id;
+      for (const [key, field] of Object.entries(item.diagnostics ?? {})) {
+        this.cluster.observe(item.target_id, 'diagnostic', { [key]: field.value }, field.at_ms, false);
+      }
+    }
+  }
+
+  catalog() { return this.firmware.catalog(); }
+
+  #lookup(id) {
+    const job = this.#jobs.get(id);
+    if (!job) throw new Problem(404, 'NO_JOB', '没有对应的模拟任务');
+    return job;
+  }
+
+  get(id) {
+    const job = this.#lookup(id);
+    return structuredClone({ ...job, counts: summary(job).counts });
+  }
+
+  #targets(data) {
+    const boards = data.board_ids ?? [], targets = data.target_ids ?? [];
+    ensureIds(boards);
+    ensureIds(targets);
+    const unique = new Set(targets);
+    for (const boardId of boards) {
+      const board = this.cluster.boards.find(b => b.board_id === boardId);
+      if (!board) throw invalid('未登记的计算板');
+      for (const id of board.target_ids) unique.add(id);
+    }
+    if (!unique.size) throw invalid('请至少选择一颗 MCU');
+    // Canonical inventory order also fixes the target of a requested fault.
+    const ordered = [...this.cluster.targets.values()].filter(t => unique.has(t.target_id));
+    if (ordered.length !== unique.size || ordered.some(t => t.mode !== 'mock')) {
+      throw invalid('只能使用已登记的模拟目标');
+    }
+    if (data.retry_of) {
+      const old = this.#lookup(data.retry_of);
+      if (!['failed', 'cancelled'].includes(old.status) || ordered.some(t =>
+        !old.items.some(item => item.target_id === t.target_id && ['failed', 'not_run'].includes(item.phase)))) {
+        throw conflict('NOT_RETRYABLE', '仅可重试已停止任务的失败或未执行目标');
+      }
+    }
+    return ordered;
+  }
+
+  preview(data) {
+    if (data.profile !== 'command') throw invalid('仅有命令节点能力，缺少数据与推理功能集');
+    const targets = this.#targets(data);
+    const scenario = data.scenario ?? 'normal';
+    if (!['normal', 'wrong_uid', 'self_test_failure'].includes(scenario) ||
+        (scenario !== 'normal' && targets.length < 2)) throw invalid('故障演示需要至少两颗 MCU');
+    if (this.router.status().fault) throw conflict('QUARANTINED', '共享组已隔离，需先复查原任务');
+    const catalog = this.catalog();
+    const items = targets.map(target => {
+      const item = mapping(target);
+      if (!item.expected_uid || item.profile !== data.profile || item.mapping_revision !== this.cluster.revision) {
+        throw conflict('INCOMPATIBLE', '目标身份、映射或功能集不兼容');
+      }
+      const result = this.firmware.stage('preflight', item, null);
+      if (!result.ok) throw conflict('PREFLIGHT_FAILED', result.code);
+      validateArtifact(item, result.artifact, catalog);
+      const running = target.fields.running_build;
+      const current = running && this.cluster.clock() - running.received_at_ms < running.ttl_ms
+        ? running.value : null;
+      return {
+        ...item, current, skip: verified(target, result.artifact.build_id, this.cluster.clock()),
+        artifact: result.artifact, preflight: result.evidence,
+      };
+    });
+    const plan = {
+      mode: 'mock', inventory_revision: this.cluster.revision, firmware_revision: catalog.firmware_revision,
+      profile: data.profile, retry_of: data.retry_of ?? null, strategy: 'pause', scenario, items,
+    };
+    const preview = {
+      ...plan, preview_id: randomUUID(), plan_digest: digest(plan),
+      expires_ms: this.cluster.clock() + 600000, owner: this.router.status().owner,
+    };
+    if (this.#previews.size >= 100) this.#previews.delete(this.#previews.keys().next().value);
+    this.#previews.set(preview.preview_id, preview);
+    return structuredClone(preview);
+  }
+
+  #checkMapping(item) {
+    const target = this.cluster.get(item.target_id);
+    if (target.mode !== 'mock' || target.mapping_revision !== this.cluster.revision ||
+        digest(mapping(target)) !== digest(mapping(item))) {
+      throw conflict('MAPPING_CHANGED', '映射已改变，请重新预检');
+    }
+    return target;
+  }
+
+  submit(data, retryOf = null) {
+    const key = data.idempotency_key;
+    if (typeof key !== 'string' || !/^[\w-]{8,80}$/.test(key)) throw invalid('需要有效幂等键');
+    const existing = this.db.lookup(key);
+    if (existing) {
+      samePlan(existing, data, retryOf);
+      return this.get(existing.job_id);
+    }
+    const plan = this.#previews.get(data.preview_id);
+    if (!plan || plan.expires_ms <= this.cluster.clock()) throw conflict('EXPIRED', '预检已失效，请重新预检');
+    samePlan(plan, data, retryOf);
+    if (this.router.status().fault) throw conflict('QUARANTINED', '共享组已隔离');
+    if (plan.firmware_revision !== this.catalog().firmware_revision) {
+      throw conflict('FIRMWARE_CHANGED', '固件配置发生变化，请重新预检');
+    }
+    for (const item of plan.items) this.#checkMapping(item);
+    if ([...this.#jobs.values()].some(j => j.preview_id === plan.preview_id)) {
+      throw conflict('SUBMITTED', '此预检已提交');
+    }
+    const job = {
+      ...structuredClone(plan), job_id: randomUUID(), operator: 'local-mock',
+      revision: '0', created_ms: this.cluster.clock(), status: 'queued', cancel_requested: false,
+    };
+    for (const item of job.items) {
+      item.phase = item.skip ? 'skipped' : 'queued';
+      item.steps = [];
+      item.writes = 0;
+      this.#step(item, 'preflight', item.skip ? 'ALREADY_CURRENT' : 'OK', item.preflight);
+    }
+    if (job.items.every(item => item.skip)) job.status = 'completed';
+    this.#save(job, null, key);
+    for (const item of job.items) {
+      this.cluster.get(item.target_id).planned_build = item.artifact.build_id;
+      this.cluster.observe(item.target_id, 'diagnostic', {});
+    }
+    this.#reserve();
+    return this.get(job.job_id);
+  }
+
+  #active() {
+    return [...this.#jobs.values()].find(j => ['queued', 'running'].includes(j.status));
+  }
+
+  #current(job) { return job.items.find(item => !terminal.includes(item.phase)); }
+
+  #reserve() {
+    const job = this.#active();
+    if (this.router.status().fault) return;
+    const item = job && this.#current(job);
+    this.router.reserve(item ? job.job_id : null, item?.target_id ?? null);
+  }
+
+  #stop(job, status) {
+    job.status = status;
+    for (const item of job.items) {
+      if (item.phase === 'queued') item.phase = 'not_run';
+    }
+  }
+
+  cancel(id) {
+    const job = this.#lookup(id);
+    if (!['queued', 'running'].includes(job.status) || job.cancel_requested) return this.get(id);
+    job.cancel_requested = true;
+    const current = this.#current(job);
+    if (current?.phase === 'queued') this.#stop(job, 'cancelled');
+    else {
+      // Already selected. Do not switch away until a safe end of this target.
+      for (const item of job.items) if (item.phase === 'queued') item.phase = 'not_run';
+    }
+    this.#save(job, current);
+    this.#reserve();
+    return this.get(id);
+  }
+
+  #diagnose(item, values) {
+    item.diagnostics ??= {};
+    const at_ms = this.cluster.clock();
+    for (const [key, value] of Object.entries(values)) item.diagnostics[key] = { value, at_ms };
+    this.cluster.observe(item.target_id, 'diagnostic', values, at_ms);
+  }
+
+  #unlock(item) {
+    if (this.#held) this.router.finish(this.#held);
+    this.#held = null;
+    this.cluster.maintenance(item.target_id, false);
+  }
+
+  #fail(job, item, code, review) {
+    item.error = code;
+    item.phase = review ? 'review' : 'failed';
+    if (review) {
+      this.router.isolate(item.target_id, '身份或执行结果异常，需复查模拟目标', item.actual_uid);
+      this.#held = null;
+    } else this.#unlock(item);
+    this.#stop(job, review ? 'needs_review' : 'failed');
+  }
+
+  #run(job, item) {
+    const target = this.#checkMapping(item);
+    const second = job.items.indexOf(item) === 1;
+    if (item.phase === 'queued') {
+      if (this.router.status().owner) return false;
+      if (verified(target, item.artifact.build_id, this.cluster.clock())) {
+        item.phase = 'skipped';
+        this.#step(item, 'preflight', 'ALREADY_CURRENT');
+        if (!this.#current(job)) job.status = 'completed';
+        return true;
+      }
+      if (job.firmware_revision !== this.catalog().firmware_revision) {
+        throw conflict('FIRMWARE_CHANGED', '执行前固件配置发生变化');
+      }
+      this.cluster.maintenance(item.target_id, true);
+      this.#held = this.router.hold(job.job_id, item.target_id);
+      item.generation = this.#held.generation;
+      item.actual_uid = second && job.scenario === 'wrong_uid' ? 'DEMO-UID-MISMATCH' : target.expected_uid;
+      this.#step(item, 'select', 'OK');
+      item.phase = 'identity';
+      job.status = 'running';
+      return true;
+    }
+
+    this.router.assertHeld(this.#held);
+    if (job.cancel_requested && !item.writes) {
+      this.#step(item, item.phase, 'CANCELLED_BEFORE_WRITE');
+      this.#unlock(item);
+      item.phase = 'not_run';
+      this.#stop(job, 'cancelled');
+      return true;
+    }
+    const fault = second && job.scenario === 'self_test_failure' && item.phase === 'self_test'
+      ? 'SELF_TEST_FAILED' : null;
+    const previous = item.phase === 'identity' ? item.preflight : item.steps.at(-1).evidence;
+    const result = this.firmware.stage(item.phase, item, previous, fault);
+    this.#step(item, item.phase, result.code, result.evidence);
+    if (!result.ok) {
+      if (item.phase === 'self_test') this.#diagnose(item, { self_check: '模拟自检失败' });
+      this.#fail(job, item, result.code, item.phase !== 'self_test');
+      return true;
+    }
+    if (item.phase === 'writing') {
+      item.writes++;
+      this.#diagnose(item, { last_written: item.artifact.build_id, running_build: null, self_check: null });
+    }
+    if (item.phase === 'startup') this.#diagnose(item, { running_build: item.artifact.build_id });
+    if (item.phase === 'self_test') {
+      this.#diagnose(item, { self_check: '模拟命令自检通过' });
+      this.#unlock(item);
+      item.phase = 'passed';
+      if (job.cancel_requested) this.#stop(job, 'cancelled');
+      else if (!this.#current(job)) job.status = 'completed';
+    } else item.phase = phases[phases.indexOf(item.phase) + 1];
+    return true;
+  }
+
+  tick() {
+    const job = this.#active();
+    if (!job || this.router.status().fault) return;
+    const item = this.#current(job);
+    try {
+      if (!this.#run(job, item)) return;
+    } catch (error) {
+      const code = error.code ?? 'EXECUTOR_ERROR';
+      this.#step(item, item.phase, code);
+      this.#fail(job, item, code, !!this.#held || !!this.router.status().fault);
+    }
+    this.#save(job, item);
+    this.#reserve();
+  }
+
+  review(id, data) {
+    const job = this.#lookup(id);
+    if (job.status !== 'needs_review' || data.confirmed !== true || data.plan_digest !== job.plan_digest) {
+      throw conflict('REVIEW_REQUIRED', '请先核对原始计划和模拟记录');
+    }
+    const item = job.items.find(row => row.phase === 'review');
+    const target = this.#checkMapping(item);
+    const preflight = this.firmware.stage('preflight', mapping(target), null);
+    if (!preflight.ok || digest(preflight.artifact) !== digest(item.artifact)) {
+      throw conflict('FIRMWARE_CHANGED', '模拟镜像摘要不符，保持隔离');
+    }
+    this.router.recover();
+    try {
+      this.router.reserve(job.job_id, item.target_id);
+      this.#held = this.router.hold(job.job_id, item.target_id);
+      const identity = this.firmware.stage('identity', {
+        ...mapping(target), artifact: item.artifact, actual_uid: target.expected_uid, generation: this.#held.generation,
+      }, preflight.evidence);
+      if (!identity.ok) throw conflict('REVIEW_FAILED', '身份复核失败');
+      this.#step(item, 'review', 'IDENTITY_RECHECKED', {
+        actual_uid: target.expected_uid, generation: this.#held.generation, image_sha256: item.artifact.image_sha256,
+      });
+      this.#unlock(item);
+    } catch (error) {
+      this.router.isolate(item.target_id, '复核未完成，保持隔离');
+      this.#held = null;
+      throw error;
+    }
+    item.phase = 'failed';
+    job.status = 'failed';
+    this.#save(job, item);
+    this.#reserve();
+    return this.get(id);
+  }
+}

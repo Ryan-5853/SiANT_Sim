@@ -28,6 +28,7 @@ export class Cluster extends EventEmitter {
   targets = new Map();
   boards = [];
   routers = [];
+  jobs = [];
   sample = 0;
 
   constructor({ clock = Date.now, historySize = 128 } = {}) {
@@ -91,11 +92,19 @@ export class Cluster extends EventEmitter {
     if (publish) this.publish('device.observed', id, target);
   }
 
+  maintenance(id, enabled) {
+    const target = this.get(id);
+    if (target.maintenance === enabled) return;
+    target.maintenance = enabled;
+    target.revision = String(BigInt(target.revision) + 1n);
+    this.publish('device.observed', id, target);
+  }
+
   hostTick(onlyId) {
-    if (!onlyId || onlyId === 'sim-a') this.sample++;
+    if ((!onlyId || onlyId === 'sim-a') && !this.get('sim-a').maintenance) this.sample++;
     for (const target of this.targets.values()) {
       if (onlyId && onlyId !== target.target_id) continue;
-      if (target.refresh !== 'host') continue;
+      if (target.refresh !== 'host' || target.maintenance) continue;
       const values = {};
       for (const [name, field] of Object.entries(target.fields)) {
         if (field.source === 'host') values[name] = field.value;
@@ -107,6 +116,7 @@ export class Cluster extends EventEmitter {
 
   refresh(id) {
     const target = this.get(id);
+    if (target.maintenance) throw new Problem(409, 'MAINTENANCE', '目标处于模拟维护中');
     if (target.refresh !== 'host') throw new Problem(409, 'UNSAFE_QUERY', target.refresh_reason);
     this.hostTick(id);
     return { request_id: randomUUID(), queued: false, reason: '模拟 Host 已返回观测' };
@@ -115,7 +125,7 @@ export class Cluster extends EventEmitter {
   publish(event_type, target_id, object) {
     const event = {
       service_id: this.serviceId, cursor: String(++this.cursor), event_type,
-      target_id, observed_at_ms: this.clock(), revision: object.revision,
+      target_id, job_id: object.job_id, observed_at_ms: this.clock(), revision: object.revision,
       payload: structuredClone(object),
     };
     this.history.push(event);
@@ -136,7 +146,7 @@ export class Cluster extends EventEmitter {
       service_id: this.serviceId, cursor: String(this.cursor), mode: 'mock',
       server_time_ms: this.clock(), inventory_revision: this.revision,
       cluster_id: 'LAB-01', boards: this.boards, targets: [...this.targets.values()],
-      routers: this.routers, jobs: [],
+      routers: this.routers, jobs: this.jobs,
     });
   }
 }
