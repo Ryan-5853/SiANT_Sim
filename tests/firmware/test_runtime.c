@@ -212,6 +212,26 @@ static void stream(void)
     CHECK(!feed(&s, prefix, sizeof prefix, 21));
     CHECK(!feed(&s, request, 52, 22));
     CHECK(fw_stream_take(&s, &ep, 42, 20, out) == 52 && !s.used);
+    /* The second S owns a fresh timeout even when the old S just expired. */
+    CHECK(!feed(&s, request, 1, 50));
+    CHECK(feed(&s, request, 52, 70) == 1);
+    CHECK(!feed(&s, request, 1, UINT32_MAX - 9));
+    CHECK(feed(&s, request, 52, 10) == 1);
+    /* A bad CRC covers 20 bytes of the next request. Preserve their real age. */
+    CHECK(!feed(&s, request, 32, 100));
+    CHECK(!feed(&s, request, 20, 119));
+    CHECK(feed(&s, request + 20, 32, 120) == 1);
+    CHECK(!feed(&s, request, 32, 200));
+    CHECK(!feed(&s, request, 20, 219));
+    CHECK(!feed(&s, request + 20, 32, 239));
+    CHECK(feed(&s, request, 52, 240) == 1);
+    /* Arbitrary late bytes cannot prolong an incomplete frame indefinitely. */
+    CHECK(!feed(&s, request, 8, 300));
+    for (uint32_t i = 1; i <= 20; ++i) {
+        const uint8_t zero = 0;
+        CHECK(!feed(&s, &zero, 1, 300 + i));
+    }
+    CHECK(!s.used);
 }
 
 int main(void)

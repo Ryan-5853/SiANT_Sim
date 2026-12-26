@@ -6,7 +6,8 @@
 struct fw_stream {
     uint8_t bytes[FW_REQUEST_BYTES];
     unsigned used;
-    uint32_t started_ms;
+    /* A resync candidate may start inside the previously buffered frame. */
+    uint32_t received_ms[FW_REQUEST_BYTES];
 };
 
 /* Initialize used to zero. Append each received byte then call take until it
