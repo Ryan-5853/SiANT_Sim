@@ -78,6 +78,7 @@ class Fabric {
 public:
     explicit Fabric(Storage spec = {}, bool numeric = true);
     Ddr& ddr() { return ddr_; }
+    const Ddr& ddr() const { return ddr_; }
     Windows& windows() { return windows_; }
     Storage spec() const { return windows_.spec_; }
     std::uint32_t epoch() const { return windows_.epoch_; }

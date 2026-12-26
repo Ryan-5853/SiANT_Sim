@@ -11,6 +11,7 @@ add_library(siant_core
     src/runtime/runtime.cpp
     src/runtime/cluster.cpp
     src/runtime/w8a8.cpp
+    src/runtime/session.cpp
     src/scheduler/plan.cpp
     src/scheduler/model.cpp
     src/scheduler/transformer.cpp

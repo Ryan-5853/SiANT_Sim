@@ -61,7 +61,8 @@ struct DependencyGraph {
 } // namespace
 
 Schedule run_cluster(std::span<Endpoint* const> endpoints,
-                     std::span<const LogicalBatch> plan, Hardware hardware, Policy policy) {
+                     std::span<const LogicalBatch> plan, Hardware hardware, Policy policy,
+                     LinkHistory* history, const ReplyInjection& injection) {
     if (plan.empty() || plan.size() >= UINT32_MAX || endpoints.empty() ||
         !hardware.records || hardware.records > max_records || !policy.timeout_ns)
         return {Status::plan, 0, 0, {}};
@@ -84,6 +85,10 @@ Schedule run_cluster(std::span<Endpoint* const> endpoints,
     Clock clock;
     Links shared;
     std::array<Links, 32> local;
+    if (history) {
+        shared.directions = history->shared;
+        for (std::size_t i = 0; i < local.size(); ++i) local[i].directions = history->local[i];
+    }
     std::size_t finished = 0;
     std::function<void(std::uint32_t)> submit = [&](std::uint32_t index) {
         const auto& batch = plan[index];
@@ -97,7 +102,8 @@ Schedule run_cluster(std::span<Endpoint* const> endpoints,
         auto& links = endpoint.is_fabric() ? shared : local.at(id);
         const Route route{id, epoch, sequences[id]++};
         active[index] = std::make_unique<detail::Exchange>(
-            endpoint, hardware, policy, route, batch.records, ReplyFilter{}, links.directions,
+            endpoint, hardware, policy, route, batch.records,
+            injection ? injection(index + 1, batch) : ReplyFilter{}, links.directions,
             clock, links.command, links.data, index + 1);
         active[index]->start([&, index](Status status) {
             if (status != Status::ok) {
@@ -117,6 +123,10 @@ Schedule run_cluster(std::span<Endpoint* const> endpoints,
     while (result.status == Status::ok && clock.step()) {}
     if (result.status == Status::ok && finished != plan.size()) result.status = Status::plan;
     result.elapsed = clock.now();
+    if (history) {
+        history->shared = shared.directions;
+        for (std::size_t i = 0; i < local.size(); ++i) history->local[i] = local[i].directions;
+    }
     result.transactions.resize(plan.size());
     for (std::size_t i = 0; i < plan.size(); ++i) {
         if (!active[i]) continue;

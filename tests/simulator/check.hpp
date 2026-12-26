@@ -48,4 +48,7 @@ void quantize();
 void attention();
 void llama_layout();
 void transformer_plan();
+void tiny_zero();
+void tiny_dense();
+void session();
 } // namespace test
