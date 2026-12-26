@@ -56,7 +56,8 @@ void windows() {
     EQ(fabric.reset(2).status, Status::state);
     EQ(fabric.begin(owner, get).status, Status::window);
     EQ(w.check_dma(node, read).status, Status::window);
-    CHECK(fabric.finish(get));
+    EQ(fabric.finish({0x80, 1, 9}, get).status, Status::window);
+    CHECK(fabric.finish(owner, get));
     EQ(w.state(0), WindowState::input_ready);
     EQ(w.check_dma({1, 1, 1}, read).status, Status::window);
     EQ(w.check_dma({0, 2, 1}, read).status, Status::window);
@@ -65,7 +66,16 @@ void windows() {
     EQ(w.check_dma(node, bad).status, Status::window);
     CHECK(w.start_dma(node, read, m));
     EQ(w.state(0), WindowState::reading);
-    CHECK(w.finish_dma(read, m));
+    auto other = read;
+    other.a[0] += 32;
+    Memory wrong;
+    EQ(w.finish_dma(node, read, wrong).status, Status::window);
+    EQ(w.finish_dma(node, other, m).status, Status::window);
+    EQ(w.finish_dma({1, 1, 1}, read, m).status, Status::window);
+    EQ(w.finish_dma({0, 1, 2}, read, m).status, Status::window);
+    EQ(m.fill({axi, 1}, 42).status, Status::hazard);
+    EQ(w.state(0), WindowState::reading);
+    CHECK(w.finish_dma(node, read, m));
     CHECK(w.idle());
     EQ(m.readable({axi, 4}).status, Status::hazard);
     EQ(m.fill({axi + 31, 1}, 1).status, Status::hazard);
@@ -77,14 +87,14 @@ void windows() {
     EQ(fabric.begin(owner, flush).status, Status::window);
     CHECK(w.start_dma(node, store, m));
     EQ(fabric.begin(owner, flush).status, Status::window);
-    CHECK(w.finish_dma(store, m));
+    CHECK(w.finish_dma(node, store, m));
     EQ(w.state(0), WindowState::output_ready);
     CHECK(fabric.ddr().observe({128, 4}).empty());
     EQ(fabric.begin(owner, {Op::flush, {0, 2, 0, 0, 4}}).status, Status::range);
     CHECK(fabric.begin(owner, flush));
     EQ(w.state(0), WindowState::draining);
     CHECK(fabric.ddr().observe({128, 4}).empty());
-    CHECK(fabric.finish(flush));
+    CHECK(fabric.finish(owner, flush));
     EQ(hex(fabric.ddr().observe({128, 4})), "01020304");
     CHECK(w.idle());
     CHECK(fabric.begin({0x81, 1, 1}, {Op::reserve, {0, 3, 4}}));
@@ -93,7 +103,12 @@ void windows() {
     CHECK(fabric.reset(2));
     CHECK(fabric.ddr().observe({128, 4}).empty());
     CHECK(fabric.begin({0x80, 2, 1}, get));
-    EQ(fabric.finish(get, {Status::io, 9}).status, Status::io);
+    EQ(fabric.finish(owner, get).status, Status::window);
+    CHECK(fabric.finish({0x80, 2, 1}, get));
+    CHECK(w.start_dma({0, 2, 1}, read, m));
+    EQ(w.finish_dma(node, read, m).status, Status::window);
+    EQ(m.readable({axi, 1}).status, Status::hazard);
+    EQ(w.finish_dma({0, 2, 1}, read, m, {Status::io, 9}).status, Status::io);
     EQ(w.state(0), WindowState::poisoned);
     EQ(fabric.begin({0x80, 2, 2}, get).status, Status::window);
 }

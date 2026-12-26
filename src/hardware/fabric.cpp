@@ -121,17 +121,24 @@ Check Windows::start_dma(Route route, const Instruction& inst, Memory& memory) {
     if (!is_load(inst.op))
         if (auto c = memory.readable(region); !c) return c;
     if (auto c = memory.lock(region); !c) return c;
-    table_.at(inst.a[1]).state = is_load(inst.op) ? WindowState::reading : WindowState::writing;
+    auto& w = table_.at(inst.a[1]);
+    w.active_route = route;
+    w.active_command = inst;
+    w.active_memory = &memory;
+    w.state = is_load(inst.op) ? WindowState::reading : WindowState::writing;
     return {};
 }
 
-Check Windows::finish_dma(const Instruction& inst, Memory& memory, Check outcome) {
-    auto& w = table_.at(inst.a[1]);
+Check Windows::finish_dma(Route route, const Instruction& inst, Memory& memory, Check outcome) {
+    auto it = table_.find(inst.a[1]);
+    if (it == table_.end()) return {Status::window, inst.a[1]};
+    auto& w = it->second;
     const bool load = is_load(inst.op);
     const Region r{inst.a[0], inst.a[3]};
     if (w.state != (load ? WindowState::reading : WindowState::writing) ||
-        w.generation != inst.a[2] || w.length != r.size)
-        throw std::logic_error("completing a DMA with a stale ticket");
+        w.active_route != route || w.active_command != inst || w.active_memory != &memory)
+        return {Status::window, inst.a[1]};
+    w.active_memory = nullptr;
     // Completion is atomic in the event loop. An async transfer returns the
     // line to the event slot, so CPU access stays forbidden through WAIT.
     memory.unlock(r);
@@ -223,18 +230,22 @@ Check Fabric::begin(Route route, const Instruction& inst) {
     } else {
         w.length = inst.a[4];
         w.ddr = shared(inst);
+        w.active_route = route;
+        w.active_command = inst;
         w.state = inst.op == Op::prefetch ? WindowState::filling : WindowState::draining;
         if (inst.op == Op::flush) ddr_.invalidate(w.ddr);
     }
     return {};
 }
 
-Check Fabric::finish(const Instruction& inst, Check outcome) {
-    auto& w = windows_.table_.at(inst.a[0]);
+Check Fabric::finish(Route route, const Instruction& inst, Check outcome) {
+    auto it = windows_.table_.find(inst.a[0]);
+    if (it == windows_.table_.end()) return {Status::window, inst.a[0]};
+    auto& w = it->second;
     const bool read = inst.op == Op::prefetch;
     if (w.state != (read ? WindowState::filling : WindowState::draining) ||
-        w.generation != inst.a[1] || w.ddr.address != shared(inst).address ||
-        w.length != inst.a[4]) throw std::logic_error("DDR completion does not match active ticket");
+        w.active_route != route || w.active_command != inst)
+        return {Status::window, inst.a[0]};
     if (!outcome) {
         w.state = WindowState::poisoned;
         return outcome;

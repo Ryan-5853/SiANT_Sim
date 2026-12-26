@@ -45,6 +45,9 @@ struct Window {
     std::uint8_t owner = 0;
     Bytes data;
     SharedRegion ddr{};
+    Route active_route{};
+    Instruction active_command{};
+    const Memory* active_memory = nullptr; // identity only, never serialized
 };
 
 // MCU-facing interface. This type has no references to DDR or Host buffers.
@@ -52,7 +55,7 @@ class Windows {
 public:
     Check check_dma(Route route, const Instruction& dma) const;
     Check start_dma(Route route, const Instruction& dma, Memory& memory);
-    Check finish_dma(const Instruction& dma, Memory& memory, Check outcome = {});
+    Check finish_dma(Route route, const Instruction& dma, Memory& memory, Check outcome = {});
     WindowState state(std::uint32_t index) const;
     bool idle() const;
     bool busy() const;
@@ -77,7 +80,7 @@ public:
     Check reset(std::uint32_t epoch);
     Check validate(Route route, const Instruction& command) const;
     Check begin(Route route, const Instruction& command);
-    Check finish(const Instruction& command, Check outcome = {});
+    Check finish(Route route, const Instruction& command, Check outcome = {});
 
 private:
     Ddr ddr_;

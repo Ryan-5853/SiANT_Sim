@@ -1,34 +1,11 @@
 #include "siant/endpoint.hpp"
+#include "siant/dot.hpp"
 
 #include <algorithm>
 #include <stdexcept>
 
 namespace siant {
 namespace {
-Check fields(const Instruction& inst) {
-    std::size_t used = 0;
-    switch (inst.op) {
-    case Op::nop: case Op::halt: case Op::reset: case Op::report:
-        break;
-    case Op::copy: case Op::fill:
-        used = 3;
-        break;
-    default:
-        return {Status::opcode, static_cast<std::uint8_t>(inst.op)};
-    }
-    if (inst.fmt) return {Status::format, 1};
-    if (inst.flags) return {Status::format, 2};
-    if (inst.reserved) return {Status::format, 3};
-    for (std::size_t i = used; i < inst.a.size(); ++i)
-        if (inst.a[i]) return {Status::format, static_cast<std::uint32_t>(4 + 4 * i)};
-    if (inst.op == Op::fill) {
-        if (!inst.a[1]) return {Status::shape, 1};
-        if (inst.a[2] > 255) return {Status::shape, 2};
-    }
-    if (inst.op == Op::copy && !inst.a[2]) return {Status::shape, 2};
-    return {};
-}
-
 Region destination(const Instruction& inst) {
     return {inst.a[0], inst.op == Op::fill ? inst.a[1] : inst.a[2]};
 }
@@ -40,32 +17,20 @@ Endpoint::Endpoint(std::uint8_t id, Pools pools, bool numeric, std::uint16_t lim
         throw std::invalid_argument("invalid MCU id or batch limit");
 }
 
-Result Endpoint::report() const {
-    const auto pools = memory_.pools();
-    return {Status::ok, no_index, 1, 0, {static_cast<std::uint32_t>(state_), epoch_,
-            next_seq_, pools.axi_bytes, pools.dtcm_bytes}};
+Endpoint::Endpoint(Windows& windows, std::uint8_t id, Pools pools, bool numeric, std::uint16_t limit)
+    : Endpoint(id, pools, numeric, limit) {
+    windows_ = &windows;
 }
 
-Result Endpoint::preflight(const FrameView& frame) const {
-    // Shadow only the write sets. Pending bytes can feed later instructions,
-    // without copying an MCU's tensors or exposing uncommitted data.
-    std::vector<Region> writes;
-    for (std::uint16_t i = 0; i < frame.count; ++i) {
-        const auto inst = frame.instruction(i);
-        auto check = fields(inst);
-        if (!check) return {check.status, i, 0, check.detail};
-        if (((inst.op == Op::report || inst.op == Op::reset) && frame.count != 1) ||
-            (inst.op == Op::halt && i + 1 != frame.count))
-            return {Status::state, i, 0, static_cast<std::uint32_t>(state_)};
-        if (inst.op == Op::fill)
-            check = memory_.writable(destination(inst));
-        if (inst.op == Op::copy)
-            check = memory_.can_copy(inst.a[0], {inst.a[1], inst.a[2]}, writes);
-        if (!check) return {check.status, i, 0, check.detail};
-        if (inst.op == Op::fill || inst.op == Op::copy)
-            writes.push_back(destination(inst));
-    }
-    return {};
+Endpoint::Endpoint(Fabric& fabric, std::uint8_t owner) : Endpoint(owner, {}, false, 1) {
+    id_ = static_cast<std::uint8_t>(0x80 + owner);
+    fabric_ = &fabric;
+}
+
+Result Endpoint::report() const {
+    const auto a = is_fabric() ? fabric_->spec().windows : memory_.pools().axi_bytes;
+    const auto b = is_fabric() ? fabric_->spec().window_bytes : memory_.pools().dtcm_bytes;
+    return {Status::ok, no_index, 1, 0, {static_cast<std::uint32_t>(state_), epoch_, next_seq_, a, b}};
 }
 
 Reception Endpoint::receive(View raw) {
@@ -105,6 +70,11 @@ Reception Endpoint::receive(View raw) {
     if (reset) {
         // A malformed RESET cannot supersede a live epoch or its replay cache.
         if (auto c = fields(first); !c) return reject(c.status, c.detail, 0);
+        if (is_fabric()) {
+            if (route.epoch < fabric_->epoch()) return reject(Status::sequence, next_seq_);
+            if (fabric_->windows().busy())
+                return reject(Status::state, static_cast<std::uint32_t>(State::running));
+        }
     } else {
         ++next_seq_; // Accepted normal requests consume a sequence even on preflight errors.
     }
@@ -129,6 +99,44 @@ Bytes Endpoint::finish(Result result) {
     return cached_;
 }
 
+bool Endpoint::events_empty() const {
+    return std::none_of(slots_.begin(), slots_.end(), [](const auto& s) { return s.occupied; });
+}
+
+bool Endpoint::waiting() const {
+    return busy() && current().op == Op::wait && !slots_.at(current().a[0] - 1).ready;
+}
+
+Check Endpoint::begin_transfer() {
+    if (inflight_) throw std::logic_error("channel already occupied");
+    const auto inst = current();
+    const auto result = is_fabric() ? fabric_->begin(route_, inst)
+                                     : windows_->start_dma(route_, inst, memory_);
+    if (!result) return result;
+    inflight_ = Transfer{inst, index_};
+    if (is_async(inst.op)) {
+        slots_.at(inst.a[4] - 1) = {true, false, {inst.a[0], inst.a[3]}, index_};
+        ++index_; // Release issue position, but do not count completion yet.
+    }
+    return {};
+}
+
+Bytes Endpoint::end_transfer(Check execution) {
+    if (!inflight_) throw std::logic_error("no active transfer");
+    const auto [inst, origin] = *inflight_;
+    inflight_.reset();
+    const auto result = is_fabric() ? fabric_->finish(route_, inst, execution)
+                                     : windows_->finish_dma(route_, inst, memory_, execution);
+    if (!is_async(inst.op)) return complete(result);
+    if (!result) {
+        state_ = State::fault;
+        return finish({result.status, origin, origin, result.detail});
+    }
+    ++completed_;
+    slots_.at(inst.a[4] - 1).ready = true;
+    return {};
+}
+
 Bytes Endpoint::complete(Check execution) {
     if (!busy()) throw std::logic_error("completed an idle endpoint");
     const auto& inst = current();
@@ -140,14 +148,40 @@ Bytes Endpoint::complete(Check execution) {
         case Op::copy:
             execution = memory_.copy(inst.a[0], {inst.a[1], inst.a[2]});
             break;
+        case Op::wait: {
+            auto& event = slots_.at(inst.a[0] - 1);
+            if (!event.ready) throw std::logic_error("WAIT completed before DMA");
+            if (event.line.size) memory_.unlock(event.line);
+            event = {};
+            break;
+        }
+        case Op::signal:
+            slots_.at(inst.a[0] - 1) = {true, true, {}, index_};
+            break;
+        case Op::dot: case Op::gemv: {
+            DotLayout layout;
+            execution = dot_layout(inst, layout);
+            if (execution) execution = execute_dot(layout, memory_);
+            break;
+        }
+        case Op::reserve: case Op::drop:
+            execution = fabric_->begin(route_, inst);
+            break;
+        case Op::prefetch: case Op::flush: case Op::load: case Op::store:
+            // Synchronous transfers publish their results in end_transfer().
+            break;
         case Op::halt:
             state_ = State::halted;
             break;
         case Op::reset:
+            if (is_fabric()) {
+                execution = fabric_->reset(route_.epoch);
+                if (!execution) break;
+            }
             epoch_ = route_.epoch;
             next_seq_ = 1;
             memory_.reset();
-            slots_.fill(false);
+            slots_.fill({});
             completed_ = link_errors_ = 0;
             state_ = State::ready;
             return finish({Status::ok, no_index, 1});
@@ -161,8 +195,19 @@ Bytes Endpoint::complete(Check execution) {
     }
     if (!execution) {
         if (inst.op == Op::fill || inst.op == Op::copy) memory_.invalidate(destination(inst));
+        if (is_dot(inst.op)) {
+            DotLayout layout;
+            if (dot_layout(inst, layout)) memory_.invalidate(layout.dest);
+        }
+        auto completed = index_;
+        if (inflight_) {
+            const auto& [dma, origin] = *inflight_;
+            completed = origin;
+            windows_->finish_dma(route_, dma, memory_, {Status::io, 0});
+            inflight_.reset();
+        }
         state_ = State::fault;
-        return finish({execution.status, index_, index_, execution.detail});
+        return finish({execution.status, index_, completed, execution.detail});
     }
     ++completed_;
     if (++index_ < batch_.size()) return {};
