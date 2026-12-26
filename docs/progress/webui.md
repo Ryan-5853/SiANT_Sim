@@ -114,9 +114,9 @@ node apps/manager/server.mjs --simulation "$RUN"
 打开[仿真结果](http://127.0.0.1:8787/#/simulation)。也可选择 P1 的 `p1-fill.json` 或 P2 的 `p2-gemv.json`，每次运行指定新的空目录。未指定 `--simulation` 时仍可使用演示管理台，报告页展示离线启动方法。若显式指定空目录、非法结果或不相符的一对文件，服务拒绝启动。
 
 - 进入报告页会停止订阅演示设备事件。此页只请求 `GET /api/v1/simulation`，没有终端、固件更新或设备勾选操作。仿真节点不会加入 LAB-01 清单。返回集群总览重新取快照。已提交的模拟更新仍由服务独立处理。
-- 顶部给出来源、模式、虚拟耗时和运行状态。Full 与 Functional 按报告的数值校验字段显示结果。Timing 固定显示“仅时序”，不返回数值结论。P3 展示流量、窗口、吞吐、CPU 与 DMA 占用、等待及重叠时间，展开节点可看分配行、指令和内存峰值。缺失项显示未知。多轮执行只展示 `result.json` 顶层所记录的末次执行，不求平均值。时间和带宽基于合成参数。
+- 顶部给出来源、模式、虚拟耗时和运行状态。Full 与 Functional 按报告的数值校验字段显示结果。Timing 固定显示“仅时序”，不返回数值结论。P3 展示流量、窗口、吞吐、CPU 与 DMA 占用、等待及重叠时间，展开节点可看分配行、指令和内存峰值。缺失项显示未知。多轮默认展示末次执行，可由选择器逐次检查。时间和带宽基于合成参数。
 - 无目录时接口返回 `{"available":false}`。有目录时返回 `available=true`、`source=siant-sim`、`measured_hardware=false`、工作负载和选定摘要。数值沿用结果字段名和单位。数据缺失时指标为 `null`，无分节点数据时 `nodes=[]`，节点总数取清单。Timing 的 `numeric_checked=false`、`numeric_valid=null`。原始帧、向量、日志、主机路径和任意扩展字段不进入响应。
-- 仅支持 Linux 本地目录，启动时固定打开 `manifest.json` 和 `result.json`，分别限 256 KiB 和 16 MiB。校验普通文件、目录与文件链接、UTF-8、重复键、嵌套层数、合成来源、实验标识、模式、单位和节点编号。摘要只接受非负安全整数计数和有限的有效比率。浏览器不能指定路径、切换目录、运行仿真或读取其他文件。重读只取管理服务启动时的摘要，切换报告需重启。
+- 仅支持 Linux 本地目录，启动时固定读取 `manifest.json` 和 `result.json`，分别限 256 KiB 和 16 MiB。开启跟踪时也可读取受限的 `trace.json`。校验普通文件、目录与文件链接、UTF-8、重复键、嵌套层数、合成来源、实验标识、模式、单位和节点编号。摘要只接受非负安全整数计数和有限的有效比率。浏览器不能指定路径、运行仿真或读取其他文件。重读只取服务启动时载入的报告，切换目录需重启。
 
 浏览器测试默认使用临时数据，不要求已构建模拟器。如需生成真实四节点截图，停止上面的服务后在同一命令行运行以下测试，或把 `RUN` 设为已有四节点 Full 结果目录的绝对路径。
 
@@ -143,6 +143,32 @@ node apps/manager/server.mjs --simulation "$SWEEP"
 - 在 Linux 用八组实际结果检查，四节点串行和流水线分别为 126,518,249 ns 与 104,242,505 ns。八节点分别为 65,184,236 ns 与 56,105,814 ns，后者需要 16 个窗口，前者只用 8 个。两者的共享 DDR 上限均为 320 MB/s。切换选项不会触发运行或修改模拟设备。
 
 运行 `SIANT_WEBUI_COMPARISON="$SWEEP" npm test --prefix apps/manager` 可在 `tests/webui/test-results` 生成 `simulation-comparison.png`、`simulation-comparison-mobile.png` 和全页截图。八组对照新增 5 项独立测试，覆盖分离摘要、伪造字段、路径拒绝、浏览器切换和窄屏显示。
+
+## 仿真轮次与时间线
+
+结果包含 `repetitions` 时可逐轮查看，末次需与顶层记录一致。服务最多接受 64 轮，根摘要的 `rounds` 只列轮次、执行状态、虚拟耗时和数值检查标记。`GET /api/v1/simulation/rounds/{n}` 按已登记序号读取该轮的完整摘要。
+
+- 具有有效 `trace.json` 的 P3 显示“资源时间线”。可筛选单个节点、所有轨道或共享窗口，缩放到 256 倍并平移。点击色块或使用左右方向键查看起止和持续纳秒、节点、批次、指令、窗口、字节与等待原因。每个节点视图都包含所有节点共用的控制口和 DDR。右侧占比按整轮统计，独立轨道可以重叠。
+- 只保留批次时刻的 P2 和 P3 显示“端点批次时间线”。端点区间包含帧、等待及执行，只用于观测批次，不能拆分成 CPU 或 DMA 忙时。无时间区间的报告不显示时间线。
+- 按需展开时分别读取 `GET /api/v1/simulation/timeline`、`GET /api/v1/simulation/rounds/{n}/timeline` 或 `GET /api/v1/simulation/runs/{id}/timeline`。服务从跟踪文件的整数纳秒字段构造区间，核对微秒导出、各轨道互斥、资源忙时和等待总量。跟踪文件上限 16 MiB、65,536 条事件。批次视图每轮最多 16,384 项。响应只有选定字段，不包含轨迹元数据、向量或命令帧。
+
+在 Linux 生成可复现的三轮报告。测试会选取第 1 轮，逐段检查、缩放后再切换节点和轮次。
+
+```sh
+ROUNDS=$(mktemp -d "$PWD/tests/webui/build/rounds.XXXXXX")
+python3 - "$ROUNDS" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path('configs/experiments/p3-w8a8.json')
+ex = json.loads(p.read_text())
+ex.update(hardware=str((p.parent / ex['hardware']).resolve()), repetitions=3, trace=True)
+(Path(sys.argv[1]) / 'experiment.json').write_text(json.dumps(ex))
+PY
+tests/webui/build/bin/siant-sim --experiment "$ROUNDS/experiment.json" --output "$ROUNDS/run"
+SIANT_WEBUI_ROUNDS="$ROUNDS/run" npm test --prefix apps/manager
+```
+
+Linux 的 `integration.simulation_view` 和 `webui.offline` 均通过，后者共 57 项通过、0 失败、0 跳过。三轮四节点 Full 各有 30 条轨道、2,948 个区间。另核对超时、尾块、串行和 Timing 等实际报告。桌面及手机截图为 `simulation-timeline.png`、`simulation-timeline-mobile.png`，均位于 `tests/webui/test-results`。
 
 ## 待验证
 

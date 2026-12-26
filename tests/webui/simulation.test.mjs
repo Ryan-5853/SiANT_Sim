@@ -27,8 +27,8 @@ test('P1 and P2 keep missing information unknown and distinguish zero traffic', 
 test('P3 projects counters and synthetic provenance, excluding raw payloads and paths', t => {
   const { manifest, result, write } = fixture(t, 'functional');
   manifest.experiment.hardware = '../../ignored.json';
-  result.batches = [{ request_hex: 'unsafe' }];
-  result.repetitions = [{ error: 'unsafe' }];
+  result.batches = [{ request_hex: 'unsafe', batch: 1, endpoint: 0, start_ns: 0, end_ns: 25, status: 'OK' }];
+  result.error = 'unsafe';
   result.output_hex = result.output_f32 = result.nodes[0].extra = 'unsafe';
   result.nodes.reverse();
   result.macs = 16777216;

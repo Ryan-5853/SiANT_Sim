@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createManager } from '../../apps/manager/server.mjs';
 import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
+import { rounds } from './timeline-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
@@ -42,6 +43,38 @@ async function capture(page, name) {
   await page.screenshot({ path: evidence + name + '.png', fullPage: ['desktop', 'mobile'].includes(name) });
   if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
 }
+
+test('resource timeline keeps round identity, exact intervals and keyboard navigation', async t => {
+  const real = process.env.SIANT_WEBUI_ROUNDS;
+  const { page } = await open(t, 1440, 960, real || rounds(t).directory, '/#/simulation');
+  const selector = page.locator('.round-picker select');
+  assert.equal(await selector.inputValue(), '3');
+  await selector.selectOption('1');
+  await page.locator('.run-flags').filter({ hasText: '第 1 次执行' }).waitFor();
+  await page.locator('#sim-timeline summary').click();
+  await page.locator('.timeline-board').waitFor();
+  const plot = page.locator('.timeline-lane.active');
+  const status = page.locator('.event-choice b');
+  assert.match(await status.innerText(), /CPU.*1 \//);
+  await plot.locator('svg').press('ArrowRight');
+  assert.match(await status.innerText(), /CPU.*2 \//);
+  await page.getByRole('button', { name: '上一段' }).click();
+  await page.getByLabel('时间线缩放').selectOption('16');
+  assert.equal(await page.locator('.timeline-tools input').isEnabled(), true);
+  await page.locator('#sim-timeline').evaluate(el => el.scrollIntoView());
+  if (real) await capture(page, 'simulation-timeline');
+  await page.getByLabel('时间线范围').selectOption('3');
+  await page.getByLabel('时间线缩放').selectOption('4');
+  assert.match(await status.innerText(), /N3/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#sim-timeline').evaluate(el => el.scrollIntoView());
+  if (real) await capture(page, 'simulation-timeline-mobile');
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await selector.selectOption('2');
+  await page.locator('.run-flags').filter({ hasText: '第 2 次执行' }).waitFor();
+  assert.equal(await page.locator('.event-detail').count(), 0);
+});
 
 test('comparison switches among eight diagnostics without mixing selected resources', async t => {
   const real = process.env.SIANT_WEBUI_COMPARISON;

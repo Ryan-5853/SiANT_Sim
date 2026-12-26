@@ -1,4 +1,6 @@
 import { basename, dirname } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { timelines } from './timeline.mjs';
 import { check, object, nonnegative, fraction, fields, readJSON, hasEntry, inDirectory } from './report-files.mjs';
 import { compare } from './comparison.mjs';
 
@@ -54,24 +56,46 @@ function summary(manifest, result) {
   };
 }
 
-function readRun(dir) {
+function readRun(dir, extras, comparison = false) {
   const manifest = readJSON(dir, 'manifest.json', 256 * 1024);
-  const result = readJSON(dir, 'result.json', 16 * 1024 * 1024);
-  return { manifest, report: summary(manifest, result) };
+  const { repetitions, ...latest } = readJSON(dir, 'result.json', 16 * 1024 * 1024);
+  const records = repetitions ?? [latest];
+  check(Array.isArray(records) && records.length > 0 && records.length <= 64 &&
+    (!comparison || records.length === 1) && isDeepStrictEqual(latest, records.at(-1)), 'repetitions');
+  const reports = records.map((record, i) => {
+    check(object(record) && (repetitions == null || record.repetition === i + 1), 'repetition');
+    return summary(manifest, record);
+  });
+  const tracks = timelines(dir, manifest, records, reports);
+  const report = { ...reports.at(-1) };
+  if (tracks.at(-1)) extras.set(comparison ? `runs/${report.id}/timeline` : 'timeline', tracks.at(-1));
+  if (repetitions) {
+    report.rounds = reports.map((r, i) => {
+      const path = `rounds/${r.repetition}`;
+      extras.set(path, r);
+      if (tracks[i]) extras.set(path + '/timeline', tracks[i]);
+      return {
+        repetition: r.repetition, status: r.status, sim_time_ns: r.sim_time_ns,
+        numeric_checked: r.numeric_checked, numeric_valid: r.numeric_valid,
+      };
+    });
+  }
+  return { manifest, report };
 }
 
 export function openSimulation(path) {
   const runs = new Map();
+  const extras = new Map();
   let index = { available: false };
   if (path !== undefined) {
     check(typeof path === 'string' && path.trim(), 'directory');
     const file = basename(path) === 'comparison.json';
     index = inDirectory(file ? dirname(path) : path, dir => {
-      if (file || hasEntry(dir, 'comparison.json')) return compare(dir, readRun, runs);
-      return readRun(dir).report;
+      if (file || hasEntry(dir, 'comparison.json')) return compare(dir, child => readRun(child, extras, true), runs);
+      return readRun(dir, extras).report;
     });
   }
-  return { index, runs };
+  return { index, runs, extras };
 }
 
 export const loadSimulation = path => openSimulation(path).index;

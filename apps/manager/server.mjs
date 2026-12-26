@@ -18,6 +18,7 @@ const routes = new Map([
   ['/configuration.mjs', 'configuration.mjs'], ['/configuration.css', 'configuration.css'],
   ['/simulation.mjs', 'simulation.mjs'], ['/simulation.css', 'simulation.css'],
   ['/comparison.mjs', 'comparison.mjs'], ['/comparison.css', 'comparison.css'],
+  ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
 
@@ -81,6 +82,8 @@ export function createManager({
         if (path === '/api/v1/simulation') return json(res, reports.index);
         const run = /^\/api\/v1\/simulation\/runs\/((?:serial|pipeline)-[1248])$/.exec(path);
         if (run && reports.runs.has(run[1])) return json(res, reports.runs.get(run[1]));
+        const key = path.slice('/api/v1/simulation/'.length);
+        if (reports.extras.has(key)) return json(res, reports.extras.get(key));
         throw new Problem(404, 'NO_RUN', '没有此项离线报告');
       }
       if (path === '/api/v1/snapshot') return json(res, cluster.snapshot());

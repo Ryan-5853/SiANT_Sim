@@ -1,0 +1,60 @@
+.timeline summary, .timeline-tools, .event-choice, .round-picker { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 14px 22px; }
+.timeline summary { cursor: pointer; list-style: none; }
+.timeline summary::-webkit-details-marker { display: none; }
+.timeline summary:hover { background: #f8faff; }
+.timeline summary::after { content: '展开'; margin-left: auto; font-size: 13px; color: var(--primary); }
+.timeline[open] summary::after { content: '收起'; }
+.timeline[open] summary { border-bottom: 1px solid var(--line); }
+.timeline-tools { background: #f7f9fd; gap: 10px; }
+.timeline-tools input { min-width: 80px; flex: 1; accent-color: var(--primary); }
+.timeline-tools select { height: 32px; }
+.timeline-plot { padding: 12px 22px 15px; }
+.timeline-lane { display: grid; grid-template-columns: 105px minmax(0,1fr) 54px; gap: 10px; align-items: center; min-height: 32px; }
+.timeline-lane > span:last-child { justify-self: end; }
+#simulation-report .timeline-lane.active span { color: #164c9f; font-weight: 620; }
+.timeline-lane svg { width: 100%; height: 24px; background: repeating-linear-gradient(to right, #e1e7f1 0 1px, #f5f7fb 1px 25%); cursor: crosshair; }
+.timeline-lane svg rect { fill: #5694e5; }
+.timeline-lane [data-channel="cpu"] rect, .timeline-lane [data-channel="mcu_endpoint"] rect { fill: #346ad3; }
+.timeline-lane [data-channel="data"] rect, .timeline-lane [data-channel="ddr"] rect { fill: #11a78f; }
+.timeline-lane [data-channel="control"] rect, .timeline-lane [data-channel="control_endpoint"] rect { fill: #675dc1; }
+.timeline-lane [data-channel="window"] rect { fill: #6094a3; stroke: white; stroke-width: .7; }
+.timeline-lane [data-channel="wait"] rect { fill: #e7a03c; }
+.timeline-lane svg rect.interrupted { fill: #c63a48; }
+.timeline-lane svg rect.inspected, .timeline-lane svg rect:hover { fill: #102642; stroke: #102642; stroke-width: 2; }
+.time-scale > div { display: flex; justify-content: space-between; }
+.time-scale span { font-family: var(--mono); }
+.event-panel { background: #f4f8ff; border-top: 1px solid var(--line); }
+.event-choice { padding-block: 12px 6px; }
+.event-choice b { margin-right: auto; color: #1a4e9e; font: 600 13px var(--mono); }
+.event-choice button { height: 30px; }
+.event-detail { padding: 4px 22px 13px; }
+.event-durations { display: grid; gap: 8px; grid-template-columns: repeat(3,1fr); }
+.event-durations b { display: block; font: 600 14px/1.75 var(--mono); }
+.event-info { display: flex; flex-wrap: wrap; gap: 3px 14px; margin-top: 6px; }
+.event-info span { white-space: nowrap; }
+.round-picker { justify-content: space-between; }
+.round-picker label { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.round-picker > span { line-height: 1.7; }
+#round-detail { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; }
+@media (max-width: 800px) {
+  .timeline summary, .timeline-tools, .event-choice, .timeline-plot, .event-detail, .round-picker { padding-inline: 14px; }
+  .timeline-lane { grid-template-columns: 88px minmax(0,1fr) 40px; gap: 6px; }
+  .time-scale span:nth-child(even) { display: none; }
+  .event-choice { gap: 6px; }
+  .event-choice b { font-size: 12px; }
+}
+@media (max-width: 560px) {
+  .timeline summary { gap: 3px 9px; }
+  .timeline summary h2 { font-size: 15px; }
+  .timeline summary::after, #simulation-report .timeline summary span { font-size: 11px; }
+  .timeline-tools { gap: 8px; }
+  .timeline-tools > span { width: 100%; }
+  .timeline-lane { grid-template-columns: 83px minmax(0,1fr) 35px; }
+  #simulation-report .timeline-lane span { font-size: 11px; }
+  .time-scale > div span:nth-child(3) { display: none; }
+  .event-choice b { width: 100%; line-height: 1.5; }
+  .event-durations { grid-template-columns: 1fr; gap: 4px; }
+  .event-durations > div { display: flex; gap: 18px; align-items: center; }
+  .event-durations b { font-size: 12px; }
+  .round-picker select { max-width: 100%; }
+}

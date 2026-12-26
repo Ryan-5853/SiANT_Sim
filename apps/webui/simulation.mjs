@@ -1,4 +1,5 @@
 import { comparison } from './comparison.mjs';
+import { timeline } from './timeline.mjs';
 
 const $ = selector => document.querySelector(selector);
 const num = value => value == null ? '未知' : value.toLocaleString('en-US');
@@ -153,6 +154,47 @@ function resources(r) {
   return group;
 }
 
+function panels(api, run, path) {
+  const cards = [overview(run)];
+  if (run.timeline) cards.push(timeline(api, run, path));
+  return [...cards, nodes(run), resources(run)];
+}
+
+function showRounds(report, data, api, current) {
+  const panel = el('section', 'panel round-picker');
+  const label = el('label', '', '选择执行轮次');
+  const selector = el('select');
+  const times = data.rounds.map(r => r.sim_time_ns).filter(Number.isFinite);
+  const detail = el('div');
+  detail.id = 'round-detail';
+  for (const row of data.rounds) selector.add(new Option(
+    `第 ${row.repetition} 次 · ${millis(row.sim_time_ns)} · ${row.status}`, row.repetition));
+  selector.value = data.repetition;
+  label.append(selector);
+  const stats = [`共 ${data.rounds.length} 轮`];
+  if (times.length) stats.push(`最短 ${unit(Math.min(...times), 'ns')}`, `最长 ${unit(Math.max(...times), 'ns')}`);
+  panel.append(label, el('span', '', stats.join(' · ')));
+  detail.append(...panels(api, data, '/simulation'));
+  report.append(panel, detail);
+  let revision = 0;
+  selector.onchange = async () => {
+    const request = ++revision;
+    const path = '/simulation/rounds/' + selector.value;
+    const alive = () => current() && detail.isConnected && request === revision;
+    detail.replaceChildren(el('p', 'panel run-empty', '正在读取实验轮次…'));
+    try {
+      const run = await api(path);
+      if (!alive()) return;
+      const row = data.rounds[Number(selector.value) - 1];
+      if (run.id !== data.id || run.mode !== data.mode || run.repetition !== row.repetition ||
+          run.sim_time_ns !== row.sim_time_ns || run.status !== row.status) throw new Error();
+      detail.replaceChildren(...panels(api, run, path));
+    } catch {
+      if (alive()) detail.replaceChildren(el('p', 'panel run-empty', '无法核实当前轮次，请重读摘要。'));
+    }
+  };
+}
+
 function showComparison(report, data, api, current) {
   const detail = el('div');
   detail.id = 'run-detail';
@@ -174,7 +216,7 @@ function showComparison(report, data, api, current) {
       const run = await api('/simulation/runs/' + row.id);
       if (!alive()) return;
       if (run.id !== row.id || run.sim_time_ns !== row.sim_time_ns) throw new Error();
-      detail.replaceChildren(label, overview(run), nodes(run), resources(run));
+      detail.replaceChildren(label, ...panels(api, run, '/simulation/runs/' + row.id));
     } catch {
       if (alive()) detail.replaceChildren(label,
         el('p', 'panel run-empty', '无法核实当前实验，请重读摘要。'));
@@ -199,7 +241,8 @@ export async function showSimulation(api, current) {
       $('[data-scroll="run-detail"]').hidden = data.kind !== 'comparison';
       for (const target of ['sim-nodes', 'sim-traffic']) $(`[data-scroll="${target}"]`).hidden = false;
       if (data.kind === 'comparison') showComparison(report, data, api, current);
-      else report.append(overview(data), nodes(data), resources(data));
+      else if (data.rounds) showRounds(report, data, api, current);
+      else report.append(...panels(api, data, '/simulation'));
       $('#simulation-nav').hidden = false;
     } else {
       const empty = el('section', 'panel run-empty');
