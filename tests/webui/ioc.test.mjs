@@ -72,7 +72,9 @@ test('project archive is byte-identical to native source export, bound to verifi
   assert.match(download.headers.get('content-disposition'), /^attachment; filename="h723-lab-[0-9a-f]{12}\.zip"$/);
   const archive = Buffer.from(await download.arrayBuffer());
   const expected = execFileSync('python3', ['-B', 'tools/firmware/siant-fw', 'preview-project'], {
-    cwd: root, input: JSON.stringify({ schema_version: 1, sample: 'h723-lab', settings }),
+    cwd: root, input: JSON.stringify({
+      schema_version: 1, sample: 'h723-lab', settings, expected_input_sha256: input_sha256,
+    }),
   });
   assert.deepEqual(archive, expected);
   // These archives are held in memory only, never extracted.

@@ -62,6 +62,7 @@ export class PreviewService {
         const reply = decode(result.stderr);
         if (reply?.ok === false && reply.error) {
           const { code, message, field, owners, candidates } = reply.error;
+          if (code === 'STALE_PREVIEW' || code === 'SOURCE_CHANGED') throw changed();
           const problem = new Problem(422, code, message);
           problem.details = { field, owners, candidates };
           throw problem;
@@ -103,7 +104,7 @@ export class PreviewService {
   async project(settings, digest) {
     settingsOnly(settings, true);
     if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw changed();
-    const input = JSON.stringify({ schema_version: 1, sample, settings });
+    const input = JSON.stringify({ schema_version: 1, sample, settings, expected_input_sha256: digest });
     const zip = await this.#run([firmware, 'preview-project'], input, 4 * 1024 * 1024);
     const receipt = decode(await this.#run(['-I', 'apps/manager/verify_project.py'], zip, 8192));
     if (receipt.build_id !== digest) throw changed();

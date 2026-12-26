@@ -176,7 +176,7 @@ Linux 的 `integration.simulation_view` 和 `webui.offline` 均通过，后者�
 
 1. 用“载入登记样例”预览 `h723-lab.ioc`，确认 PB11 / PB10、DMA1 Stream 2 / 3、921600 baud。选择或分析另一文件会撤下先前结果。候选设置只读，可导出附带映射的 JSON。
 2. 点击“采用候选并复核原生配置”。只将七项受支持参数交给原生检查器，比对输入 SHA-256。之后才能下载原生源码工程。未映射的外设不会随之导入。使用前需单独核对板型和沿用的配置。
-3. “下载工程 ZIP”由 `siant-fw preview-project` 导出。管理服务在内存核对归档大小、常规文件、单层 `project/` 路径、扩展名、CRC、目标和清单构建标识。只下载源码与配置，禁止二进制、用户 .ioc 原文和外部路径。ZIP 不加入模拟更新队列。
+3. “下载工程 ZIP”由 `siant-fw preview-project` 导出。生成器通过 `expected_input_sha256` 在生成前锁定预览摘要。管理服务在下载前独立核对归档大小、常规文件、单层 `project/` 路径、扩展名、CRC、目标和清单构建标识。只下载源码与配置，禁止二进制、用户 .ioc 原文和外部路径。ZIP 不加入模拟更新队列。
 
 `POST /api/v1/firmware/import-ioc` 需要 `mode=mock`、`inventory_revision` 和 `sample=h723-lab` 或 `ioc` 文本二选一。限 UTF-8 128 KiB，JSON 请求体上限 256 KiB。`POST /api/v1/firmware/preview-project` 需要相同模式与清单版本、完整 `settings` 和已复核的 `input_sha256`。成功返回 `application/zip`，配置过期为 HTTP 409。两项操作均禁用额外字段、查询参数和自定义命令。
 
