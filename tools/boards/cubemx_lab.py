@@ -175,7 +175,7 @@ def inspect_calls(disassembly, symbols, strong, rx):
     return checked
 
 
-def audit_binary(build, rx):
+def audit_binary(build, rx, *, layout_check=None):
     elf, binary, ihex = (build/(NAME+"."+ext) for ext in ("elf", "bin", "hex"))
     for fmt, path in (("binary", binary), ("ihex", ihex)):
         subprocess.run(["arm-none-eabi-objcopy", "-O", fmt, elf, path], check=True)
@@ -188,20 +188,25 @@ def audit_binary(build, rx):
     calls = inspect_calls(disassembly, symbols, strong, rx)
     row = subprocess.check_output(["arm-none-eabi-size", elf], text=True).splitlines()[-1].split()
     text, data, bss = map(int, row[:3])
-    require(text+data <= 524288 and data+bss <= 131072, "firmware memory limit")
+    require(text+data <= 524288, "firmware Flash limit")
+    extra = {}
+    if layout_check is None:
+        require(data+bss <= 131072, "initialization RAM limit")
+    else:
+        extra["runtime"] = layout_check(elf, binary, tables, data+bss)
     return dict(flash_bytes=text+data, ram_data_bss_bytes=data+bss, bin_bytes=binary.stat().st_size,
                 core_vectors={str(k): v for k, v in CORE_HANDLERS.items()}, irq_vectors=vectors,
-                linked_branches=calls, sha256={p.name: digest(p) for p in (elf, binary, ihex)})
+                linked_branches=calls, sha256={p.name: digest(p) for p in (elf, binary, ihex)}, **extra)
 
 
-def build(source, build_dir, rx):
+def build(source, build_dir, rx, *, layout_check=None):
     with (build_dir.parent/"compile.log").open("xb") as log:
         for args in (["cmake", "-S", source, "-B", build_dir, "-G", "Ninja",
                       f"-DCMAKE_TOOLCHAIN_FILE={source}/cmake/gcc-arm-none-eabi.cmake",
                       "-DCMAKE_BUILD_TYPE=Release"],
                      ["cmake", "--build", build_dir, "-j4"]):
             subprocess.run(args, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=240)
-    return audit_binary(build_dir, rx)
+    return audit_binary(build_dir, rx, layout_check=layout_check)
 
 
 def run(root, dest, rx):

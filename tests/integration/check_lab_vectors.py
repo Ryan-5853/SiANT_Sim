@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/"tools/boards"))
 import cubemx_lab as lab
+import cubemx_command as command
 
 
 class Laboratory(unittest.TestCase):
@@ -73,6 +74,29 @@ class Laboratory(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "archive"):
                 lab.install(data, Path(root)/"install")
             self.assertFalse((Path(root)/"install").exists())
+
+    def test_never_build_an_arbitrary_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            generated = root/lab.NAME
+            generated.mkdir()
+            (root/(lab.NAME+".ioc")).write_bytes(lab.input_config(0))
+            (generated/"CMakeLists.txt").write_text("message(FATAL_ERROR unexpected)")
+            sentinel = root.parent/(root.name+"-missing")
+            with self.assertRaisesRegex(ValueError, "pinned generated"):
+                command.build(root, root, sentinel, 0)
+            self.assertFalse(sentinel.exists())
+            with self.assertRaisesRegex(ValueError, "different lab input"):
+                command.build(root, root, sentinel, 2)
+            with self.assertRaisesRegex(ValueError, "new output"):
+                command.build(root, root, generated/"build", 0)
+            (generated/"alias").symlink_to(generated/"CMakeLists.txt")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                command.signature(generated, vendor=True)
+        with self.assertRaisesRegex(ValueError, "one marker"):
+            command.substitute("xx", "x", "a")
+        with self.assertRaisesRegex(ValueError, "one marker"):
+            command.linker("unrecognized linker script")
 
     def test_process_boundary(self):
         cmd = lab.command(Path("/opt/st"), Path("/opt/fw"), Path("/run/lab"), Path("/run/lab/home"))

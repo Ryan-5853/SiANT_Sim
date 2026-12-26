@@ -54,7 +54,7 @@ def build(work, name, action, target):
     (fixtures / (name + ".json")).write_text(json.dumps(data))
 
 
-def run_isolated(wheel, fixtures, entry=None):
+def run_isolated(wheel, fixtures, entry=None, *, capture=False):
     """Run an in-tree test model in an isolated child. All MMIO is synthetic."""
     model = HERE / "m7/boot_model.py"
     entry = Path(entry).resolve() if entry is not None else model
@@ -69,7 +69,8 @@ def run_isolated(wheel, fixtures, entry=None):
                 "--ro-bind", model, "/boot_model.py", "--ro-bind", entry, "/entry.py",
                 "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--chdir", "/tmp",
                 "/usr/bin/python3", "-I", "-B", "-S", "/entry.py"]
-        subprocess.run(args, check=True, stdin=subprocess.DEVNULL, timeout=60)
+        return subprocess.run(args, check=True, stdin=subprocess.DEVNULL, timeout=60,
+                              stdout=subprocess.PIPE if capture else None).stdout
 
 
 def main():

@@ -70,6 +70,20 @@ set_tests_properties(integration.tiny_replay PROPERTIES LABELS "p4;p7;integratio
 add_test(NAME integration.lab_vectors
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_lab_vectors.py")
 set_tests_properties(integration.lab_vectors PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
+set(SIANT_HAL_BOARDS_DIR "" CACHE PATH "Optional directory with two verified hal-tick-rx{0,2} CubeMX runs")
+if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_HAL_BOARDS_DIR)
+    if(NOT SIANT_FW_ST_ROOT)
+        message(FATAL_ERROR "SIANT_HAL_BOARDS_DIR also needs the verified SIANT_FW_ST_ROOT")
+    endif()
+    set(hal_options --boards "${SIANT_HAL_BOARDS_DIR}" --st-root "${SIANT_FW_ST_ROOT}")
+    if(SIANT_FW_UNICORN_WHEEL)
+        list(APPEND hal_options --wheel "${SIANT_FW_UNICORN_WHEEL}")
+    endif()
+    add_test(NAME integration.cubemx_command
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_cubemx_runtime.py" ${hal_options})
+    set_tests_properties(integration.cubemx_command PROPERTIES
+        LABELS "fw-config;fw-build;fw-boot;integration" TIMEOUT 240)
+endif()
 
 add_test(NAME integration.isa
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_endpoints.py" ${endpoint_drivers})
