@@ -163,7 +163,7 @@ Bytes Endpoint::complete(Check execution) {
         case Op::signal:
             slots_.at(inst.a[0] - 1) = {true, true, {}, index_};
             break;
-        case Op::dot: case Op::gemv: {
+        case Op::dot: case Op::gemv: case Op::gemm: {
             DotLayout layout;
             execution = dot_layout(inst, layout);
             if (execution) execution = execute_dot(layout, memory_);

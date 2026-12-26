@@ -30,13 +30,14 @@ enum class State : std::uint32_t { idle, ready, running, halted, fault };
 enum class Op : std::uint8_t {
     nop = 0, halt = 1, reset = 2, report = 3, wait = 4, signal = 5,
     load = 0x10, store = 0x11, copy = 0x12, fill = 0x13,
-    load_async = 0x14, store_async = 0x15, dot = 0x20, gemv = 0x21, dequantize = 0x2b,
+    load_async = 0x14, store_async = 0x15, dot = 0x20, gemv = 0x21, gemm = 0x22,
+    dequantize = 0x2b,
     prefetch = 0x80, reserve = 0x81, flush = 0x82, drop = 0x83
 };
 constexpr bool is_load(Op op) { return op == Op::load || op == Op::load_async; }
 constexpr bool is_async(Op op) { return op == Op::load_async || op == Op::store_async; }
 constexpr bool is_dma(Op op) { return is_load(op) || op == Op::store || op == Op::store_async; }
-constexpr bool is_dot(Op op) { return op == Op::dot || op == Op::gemv; }
+constexpr bool is_dot(Op op) { return op == Op::dot || op == Op::gemv || op == Op::gemm; }
 enum class Kind : std::uint8_t { request = 1, success = 0x81, failure = 0xff };
 struct Route {
     std::uint8_t endpoint = 0;

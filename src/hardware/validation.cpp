@@ -104,8 +104,10 @@ Result Endpoint::preflight(const FrameView& frame) const {
         } else if (op == Op::dequantize) {
             DequantLayout layout;
             if (auto c = dequant_layout(inst, layout); !c) return c;
-            for (auto r : {layout.dest, layout.input, layout.scale, layout.activation})
+            for (auto r : {layout.dest, layout.input, layout.scale, layout.activation}) {
+                if (!r.size) continue;
                 if (auto c = accessible(r); !c) return c;
+            }
             if (auto c = check_dequant(layout, memory_, writes); !c) return c;
             writes.push_back(layout.dest);
         } else if (is_dma(op)) {

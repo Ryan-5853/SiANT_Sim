@@ -41,4 +41,5 @@ void quantized();
 void arbitration();
 void plan();
 void w8a8();
+void gemm();
 } // namespace test

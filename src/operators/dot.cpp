@@ -37,22 +37,25 @@ Check dot_layout(const Instruction& inst, DotLayout& layout) {
     if (inst.flags & ~1) return {Status::format, 2};
     if (inst.reserved) return {Status::format, 3};
     const auto dot = inst.op == Op::dot;
-    for (unsigned i = dot ? 4 : 5; i < 7; ++i)
+    const auto gemm = inst.op == Op::gemm;
+    const unsigned k_arg = dot ? 3u : gemm ? 5u : 4u;
+    for (unsigned i = k_arg + 1; i < 7; ++i)
         if (inst.a[i]) return {Status::format, 4 + 4 * i};
-    const auto m = dot ? 1u : inst.a[3], k = inst.a[dot ? 3 : 4];
+    const auto m = dot ? 1u : inst.a[3], k = inst.a[k_arg], t = gemm ? inst.a[4] : 1u;
     if (!m) return {Status::shape, 3};
-    if (!k) return {Status::shape, dot ? 3u : 4u};
+    if (!t) return {Status::shape, 4};
+    if (!k) return {Status::shape, k_arg};
     // The product of two u32 fits in u64. Check the byte count before
     // scaling the storage width or narrowing it to the ISA local length.
-    const auto elements = std::uint64_t{m} * k;
     const auto width = inst.fmt == 2 ? 1u : 4u;
-    if (m > UINT32_MAX / 4) return {Status::range, m * 4};
-    if (elements > UINT32_MAX / width)
-        return {Status::range, static_cast<std::uint32_t>(elements) * width};
+    if (std::uint64_t{t} * m > UINT32_MAX / 4) return {Status::range, t * m * 4};
+    for (auto n : {m, t})
+        if (std::uint64_t{n} * k > UINT32_MAX / width)
+            return {Status::range, n * k * width};
     for (int i = 0; i < (inst.fmt == 2 ? 1 : 3); ++i)
         if (inst.a[i] % 4) return {Status::align, 4};
-    layout = {{inst.a[0], m * 4}, {inst.a[1], m * k * width}, {inst.a[2], k * width},
-              m, k, (inst.flags & 1) != 0, inst.fmt == 2};
+    layout = {{inst.a[0], t * m * 4}, {inst.a[1], m * k * width}, {inst.a[2], t * k * width},
+              m, k, (inst.flags & 1) != 0, inst.fmt == 2, t};
     return {};
 }
 
@@ -78,15 +81,17 @@ Check execute_dot(const DotLayout& layout, Memory& memory) {
         memory.invalidate(layout.dest);
         return Check{Status::numeric, index};
     };
-    for (std::uint32_t row = 0; row < layout.rows; ++row) {
+    for (std::uint32_t row = 0; row < layout.tokens * layout.rows; ++row) {
+        const auto row_w = row % layout.rows * layout.columns;
+        const auto row_x = row / layout.rows * layout.columns;
         if (layout.quantized) {
             std::int64_t sum = layout.accumulate ? read_i32(prior, row) : 0;
             for (std::uint32_t k = 0; k < layout.columns; ++k) {
-                const auto index = row * layout.columns + k;
+                const auto index = row_w + k;
                 const auto w = std::bit_cast<std::int8_t>(matrix[index]);
-                const auto x = std::bit_cast<std::int8_t>(vector[k]);
+                const auto x = std::bit_cast<std::int8_t>(vector[row_x + k]);
                 if (w == -128) return numeric_fault(index);
-                if (x == -128) return numeric_fault(k);
+                if (x == -128) return numeric_fault(row_x + k);
                 sum += w * x;
                 if (sum < INT32_MIN || sum > INT32_MAX) return numeric_fault(row);
             }
@@ -97,11 +102,11 @@ Check execute_dot(const DotLayout& layout, Memory& memory) {
         float sum = layout.accumulate ? read_f32(prior, row) : 0.0f;
         if (!std::isfinite(sum)) return numeric_fault(row);
         for (std::uint32_t k = 0; k < layout.columns; ++k) {
-            auto index = row * layout.columns + k;
+            auto index = row_w + k;
             const float w = read_f32(matrix, index);
-            const float x = read_f32(vector, k);
+            const float x = read_f32(vector, row_x + k);
             if (!std::isfinite(w)) return numeric_fault(index);
-            if (!std::isfinite(x)) return numeric_fault(k);
+            if (!std::isfinite(x)) return numeric_fault(row_x + k);
             // Separate IEEE-754 rounding, compiled with -ffp-contract=off.
             const float product = w * x;
             sum = sum + product;

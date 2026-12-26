@@ -24,7 +24,7 @@ std::uint64_t cycles(const Instruction& inst, const Hardware& hw) {
         charge(inst.a[0], inst.a[2]);
         charge(inst.a[1], inst.a[2]);
         break;
-    case Op::dot: case Op::gemv: {
+    case Op::dot: case Op::gemv: case Op::gemm: {
         DotLayout d;
         if (!dot_layout(inst, d)) throw std::invalid_argument("invalid dot-product layout");
         for (auto r : {d.dest, d.matrix, d.vector}) charge(r.address, r.size);
@@ -35,7 +35,7 @@ std::uint64_t cycles(const Instruction& inst, const Hardware& hw) {
     case Op::dequantize: {
         DequantLayout d;
         if (!dequant_layout(inst, d)) throw std::invalid_argument("invalid dequantization layout");
-        for (auto r : {d.dest, d.input, d.scale, d.activation}) charge(r.address, r.size);
+        for (auto r : {d.dest, d.input, d.scale, d.activation}) if (r.size) charge(r.address, r.size);
         n = std::uint64_t{4} * d.rows * d.columns;
         break;
     }
