@@ -1,6 +1,6 @@
 #include "check.hpp"
 #include "siant/dot.hpp"
-#include "siant/experimental/qwen_device.hpp"
+#include "siant/experimental/qwen_bounded.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -42,6 +42,51 @@ void limits() {
     l = {};
     l.pools.axi_bytes += 1;
     rejects([&] { Device d(l); });
+}
+
+void catalog() {
+    for (auto bits : {8u, 4u}) {
+        Limits limits;
+        const Model m(limits, bits, 32);
+        EQ(m.weight_bytes, bits == 8 ? 756481536u : 507674112u);
+        EQ(m.layout.size(), bits == 8 ? 810733184u : 561925760u);
+        EQ(m.tied.bits, 8u);
+        EQ(m.parameters.size(), 320 + 187u);
+        std::uint64_t end = 0;
+        for (const auto& object : m.layout.entries()) {
+            EQ(object.range.address, end);
+            EQ(object.range.address % 32, 0u);
+            end += object.range.size;
+        }
+        EQ(end, m.layout.size());
+        for (unsigned i = 0; i < 24; ++i) {
+            const auto& block = m.blocks.at(i);
+            EQ(block.linear, i % 4 != 3);
+            EQ(block.q.bits, bits);
+            if (block.linear) {
+                EQ(block.states[0].size, 1u << 20);
+                EQ(block.history[1].size, 73728u);
+            } else EQ(block.values.size, 512 * 512 * 4u);
+        }
+        limits.ddr_bytes = end;
+        EQ(Model(limits, bits, 128).layout.size(), end);
+        --limits.ddr_bytes;
+        rejects([&] { Model shortfall(limits, bits, 32); });
+        limits = {};
+        limits.context = 8;
+        EQ(Model(limits, bits, 8).layout.size(), end - 504u * (6 * 4096 + 256));
+        Device device(limits);
+        Local slots(device, bits);
+        EQ(device.axi_objects().size(), bits == 8 ? 184832u : 250368u);
+        EQ(device.dtcm_objects().size(), 6144 + 32 + 4096 + 32 + 1024 + 128u);
+        limits.pools.axi_bytes = static_cast<unsigned>(device.axi_objects().size()) - 1;
+        Device small(limits);
+        rejects([&] { Local invalid(small, bits); });
+    }
+    rejects([] { Model f32({}, 32, 32); });
+    rejects([] { Model tail({}, 4, 17); });
+    rejects([] { Model uneven({}, 8, 24); });
+    rejects([] { Model small({8, 1ull << 30, {}, 16384}, 8, 64); });
 }
 
 void transfers() {
@@ -116,7 +161,7 @@ void transfers() {
 } // namespace
 
 int main() {
-    try { limits(); transfers(); }
+    try { limits(); catalog(); transfers(); }
     catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
