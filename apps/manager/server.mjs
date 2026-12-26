@@ -8,7 +8,7 @@ import { Arbiter } from './debug/arbiter.mjs';
 import { Queue } from './jobs/queue.mjs';
 import { defaultJournal } from './jobs/journal.mjs';
 import { previewConfiguration } from './preview.mjs';
-import { loadSimulation } from './simulation.mjs';
+import { openSimulation } from './simulation.mjs';
 
 const routes = new Map([
   ['/', 'index.html'], ['/style.css', 'style.css'], ['/app.mjs', 'app.mjs'],
@@ -17,6 +17,7 @@ const routes = new Map([
   ['/jobs.mjs', 'jobs.mjs'], ['/jobs.css', 'jobs.css'],
   ['/configuration.mjs', 'configuration.mjs'], ['/configuration.css', 'configuration.css'],
   ['/simulation.mjs', 'simulation.mjs'], ['/simulation.css', 'simulation.css'],
+  ['/comparison.mjs', 'comparison.mjs'], ['/comparison.css', 'comparison.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
 
@@ -55,7 +56,7 @@ async function body(req) {
 export function createManager({
   cluster = new Cluster(), tickMs = 2000, stageMs = 400, journal, firmware, simulation,
 } = {}) {
-  const report = loadSimulation(simulation);
+  const reports = openSimulation(simulation);
   const router = new Arbiter(cluster);
   const queue = new Queue(cluster, router, { journal, firmware });
   async function handle(req, res) {
@@ -75,9 +76,12 @@ export function createManager({
     const target = /^\/api\/v1\/targets\/([\w-]+)$/.exec(path);
     const job = /^\/api\/v1\/jobs\/([\w-]+)(?:\/(cancel|retry|review))?$/.exec(path);
     if (req.method === 'GET') {
-      if (path === '/api/v1/simulation') {
+      if (path === '/api/v1/simulation' || path.startsWith('/api/v1/simulation/')) {
         if (req.url !== path) throw new Problem(400, 'NO_PARAMETERS', '仿真结果不接受查询参数');
-        return json(res, report);
+        if (path === '/api/v1/simulation') return json(res, reports.index);
+        const run = /^\/api\/v1\/simulation\/runs\/((?:serial|pipeline)-[1248])$/.exec(path);
+        if (run && reports.runs.has(run[1])) return json(res, reports.runs.get(run[1]));
+        throw new Problem(404, 'NO_RUN', '没有此项离线报告');
       }
       if (path === '/api/v1/snapshot') return json(res, cluster.snapshot());
       if (path === '/api/v1/routers') return json(res, cluster.routers);

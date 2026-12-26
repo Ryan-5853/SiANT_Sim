@@ -1,3 +1,5 @@
+import { comparison } from './comparison.mjs';
+
 const $ = selector => document.querySelector(selector);
 const num = value => value == null ? '未知' : value.toLocaleString('en-US');
 const unit = (value, suffix) => value == null ? '未知' : num(value) + ' ' + suffix;
@@ -151,6 +153,36 @@ function resources(r) {
   return group;
 }
 
+function showComparison(report, data, api, current) {
+  const detail = el('div');
+  detail.id = 'run-detail';
+  let revision = 0;
+  const chart = comparison(data, async row => {
+    const request = ++revision;
+    const alive = () => current() && detail.isConnected && request === revision;
+    for (const target of ['sim-nodes', 'sim-traffic']) {
+      $(`[data-scroll="${target}"]`).hidden = !row.detail_available;
+    }
+    const label = el('h2', '', '选中实验 · ' + row.id);
+    if (!row.detail_available) {
+      detail.replaceChildren(label, el('p', 'panel run-empty',
+        '只有对照摘要，未载入本次实验的详细报告。数值校验和分节点数据未知。'));
+      return;
+    }
+    detail.replaceChildren(label, el('p', 'panel run-empty', '正在读取选中实验…'));
+    try {
+      const run = await api('/simulation/runs/' + row.id);
+      if (!alive()) return;
+      if (run.id !== row.id || run.sim_time_ns !== row.sim_time_ns) throw new Error();
+      detail.replaceChildren(label, overview(run), nodes(run), resources(run));
+    } catch {
+      if (alive()) detail.replaceChildren(label,
+        el('p', 'panel run-empty', '无法核实当前实验，请重读摘要。'));
+    }
+  });
+  report.append(chart, detail);
+}
+
 export async function showSimulation(api, current) {
   const report = $('#simulation-report');
   const connection = $('#connection');
@@ -164,7 +196,10 @@ export async function showSimulation(api, current) {
     const data = await api('/simulation');
     if (!current()) return;
     if (data.available) {
-      report.append(overview(data), nodes(data), resources(data));
+      $('[data-scroll="run-detail"]').hidden = data.kind !== 'comparison';
+      for (const target of ['sim-nodes', 'sim-traffic']) $(`[data-scroll="${target}"]`).hidden = false;
+      if (data.kind === 'comparison') showComparison(report, data, api, current);
+      else report.append(overview(data), nodes(data), resources(data));
       $('#simulation-nav').hidden = false;
     } else {
       const empty = el('section', 'panel run-empty');

@@ -7,6 +7,7 @@ import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createManager } from '../../apps/manager/server.mjs';
 import { fixture } from './report-fixture.mjs';
+import { sweep } from './comparison-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
@@ -41,6 +42,30 @@ async function capture(page, name) {
   await page.screenshot({ path: evidence + name + '.png', fullPage: ['desktop', 'mobile'].includes(name) });
   if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
 }
+
+test('comparison switches among eight diagnostics without mixing selected resources', async t => {
+  const real = process.env.SIANT_WEBUI_COMPARISON;
+  const { page, service } = await open(t, 1440, 960, real || sweep(t).directory, '/#/simulation');
+  await page.locator('#run-detail .run-node').first().waitFor();
+  assert.equal(await page.locator('.compare-group button').count(), 8);
+  assert.equal(await page.locator('#run-detail .run-node').count(), 4);
+  if (real) await capture(page, 'simulation-comparison');
+  await page.locator('[data-run="serial-1"]').click();
+  await page.locator('.run-meta h2').filter({ hasText: 'serial-1' }).waitFor();
+  assert.equal(await page.locator('.run-node').count(), 1);
+  await page.getByLabel('对比指标').selectOption('speedup');
+  assert.match(await page.locator('[data-run="pipeline-1"] b').innerText(), /1\.00×/);
+  await page.locator('[data-run="pipeline-8"]').click();
+  await page.locator('.run-meta h2').filter({ hasText: 'pipeline-8' }).waitFor();
+  assert.match(await page.locator('.pair-note').innerText(), /16 个窗口.*预算不同/);
+  assert.equal(await page.locator('.run-node').count(), 8);
+  assert.equal(await page.locator('#tree details').count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  if (real) await capture(page, 'simulation-comparison-mobile');
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(service.cluster.jobs.length, 0);
+});
 
 test('P3 report is independent of device inventory on desktop and mobile', async t => {
   // Point this offline test at an actual four-node full-mode P3 run for evidence.

@@ -1,0 +1,97 @@
+import { openSync, closeSync, constants, fstatSync, readSync, realpathSync, lstatSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
+export const object = item => item && typeof item === 'object' && !Array.isArray(item);
+export const nonnegative = value => Number.isSafeInteger(value) && value >= 0;
+export const fraction = value => Number.isFinite(value) && value >= 0 && value <= 1;
+
+export function check(valid, field) {
+  if (!valid) throw new Error(`仿真结果无效（${field}）`);
+}
+
+// JSON.parse accepts duplicate keys and keeps only the last. Check for those
+// (including escaped spellings), excessive nesting and non-finite numbers.
+function parse(text, name) {
+  // Bound nesting before allocating the object graph in JSON.parse.
+  const stack = [];
+  const tokens = /"(?:[^"\\]|\\.)*"(\s*:)?|[\[\]{}]|-?\d+(?:\.\d+)?(?:[Ee][-+]?\d+)?/gu;
+  for (const [token, key] of text.matchAll(tokens)) {
+    if (key) {
+      const field = JSON.parse(token.slice(0, -key.length));
+      const keys = stack.at(-1);
+      check(!keys.has(field) && keys.size < 512, name);
+      keys.add(field);
+    } else if (token === '{' || token === '[') {
+      check(stack.length < 32, name);
+      stack.push(token === '{' ? new Set() : null);
+    } else if (token === '}' || token === ']') stack.pop();
+    else if (token[0] !== '"') check(Number.isFinite(Number(token)), name);
+  }
+  const value = JSON.parse(text);
+  check(object(value), name);
+  return value;
+}
+
+// The CLI selects a trusted local directory once. Pin its descriptor while
+// opening fixed names on Linux. Never follow report links, named
+// pipes, manifest references or a filename received from the HTTP client.
+export function readJSON(dir, name, limit) {
+  let fd;
+  try {
+    fd = openSync(`/proc/self/fd/${dir}/${name}`, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const stat = fstatSync(fd);
+    check(stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= limit, name);
+    const data = Buffer.alloc(stat.size + 1);
+    let size = 0;
+    while (size < data.length) {
+      const count = readSync(fd, data, size, data.length - size);
+      if (!count) break;
+      size += count;
+    }
+    check(size === stat.size, name);
+    return parse(new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, size)), name);
+  } catch {
+    throw new Error(`仿真结果无效，检查 ${name} 的文件类型、大小、UTF-8 与 JSON 格式`);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+export function fields(record, keys, accepts = nonnegative) {
+  return Object.fromEntries(keys.map(key => {
+    const value = record[key] ?? null;
+    check(value === null || accepts(value), key);
+    return [key, value];
+  }));
+}
+
+const openFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
+const entry = (dir, name) => `/proc/self/fd/${dir}/${name}`;
+
+export function hasEntry(dir, name) {
+  return !!lstatSync(entry(dir, name), { throwIfNoEntry: false });
+}
+
+export function inDirectory(path, callback) {
+  let dir;
+  try {
+    const location = resolve(path);
+    check(realpathSync(location) === location, 'directory');
+    dir = openSync(location, openFlags);
+  } catch {
+    throw new Error('仿真结果目录无效，请指定可读取且不含符号链接的本地目录');
+  }
+  try { return callback(dir); }
+  finally { closeSync(dir); }
+}
+
+// Callers supply literal components or one of the eight enumerated run IDs.
+export function inChild(dir, name, callback) {
+  check(/^[a-z]+(?:-[1248])?$/.test(name), 'directory');
+  let child;
+  try { child = openSync(entry(dir, name), openFlags); }
+  catch { throw new Error('仿真结果子目录无效，不接受符号链接'); }
+  try { return callback(child); }
+  finally { closeSync(child); }
+}

@@ -126,6 +126,24 @@ SIANT_WEBUI_P3="$RUN" npm test --prefix apps/manager
 
 Linux 已核对 P1、P2、P3 Full，P3 Timing、超时结果与无参数启动。四节点 Full 样例的虚拟耗时为 104,242,505 ns，乘加 16,777,216 次，数值校验通过。真实报告参与的 48 个 Node 测试全部通过，包含 13 项 Chromium 交互。首次返回总览测试过早检查节点数量，已改为等待设备行可见再断言。桌面 1440×960 和手机 390×844 截图位于 `tests/webui/test-results/simulation.png`、`simulation-mobile.png`，对应全页截图名带 `-full` 后缀。另在 320 px 宽度检查展开节点后无横向溢出。
 
+## P3 · W8A8 八组对照
+
+管理服务的 `--simulation` 也接受 `tools/experiments/compare_w8a8.py` 的输出目录或目录内的 `comparison.json`。
+
+```sh
+SWEEP=$(mktemp -d "$PWD/tests/webui/build/sweep.XXXXXX")
+python3 tools/experiments/compare_w8a8.py --simulator tests/webui/build/bin/siant-sim --output "$SWEEP"
+node apps/manager/server.mjs --simulation "$SWEEP"
+```
+
+同一个[仿真结果入口](http://127.0.0.1:8787/#/simulation)显示 1、2、4、8 节点的串行与流水线两种调度。选择条形图中的某次实验，下方可看详细报告。可切换耗时、加速比、并行效率、CPU、DMA、DDR、窗口占用率、等待和节点内存峰值。每种调度以自己的单节点耗时计算加速比。总节点时间为虚拟耗时乘以节点数。功耗与货币成本未知。
+
+- `GET /api/v1/simulation` 在对照模式返回 `kind=comparison`，含共享与每节点资源参数及 `results`。每项包含可选取的固定 ID 和 `detail_available`。`GET /api/v1/simulation/runs/{id}` 只从内存映射取已载入的 `serial-1` 至 `pipeline-8` 八个登记实验，未知 ID 和路径无效。
+- 独立对照文件最多 256 KiB。服务校验八项组合、调度、虚拟耗时、加速比、效率、占用和窗口预算。存在子目录时与其 `run/manifest.json` 和 `run/result.json` 的构建、配置、执行状态、数值检查、计数及内存峰值交叉核对。子目录和文件均不跟随链接。仅有对照文件时可查看图表，无详细报告的实验不宣称数值校验通过。
+- 在 Linux 用八组实际结果检查，四节点串行和流水线分别为 126,518,249 ns 与 104,242,505 ns。八节点分别为 65,184,236 ns 与 56,105,814 ns，后者需要 16 个窗口，前者只用 8 个。两者的共享 DDR 上限均为 320 MB/s。切换选项不会触发运行或修改模拟设备。
+
+运行 `SIANT_WEBUI_COMPARISON="$SWEEP" npm test --prefix apps/manager` 可在 `tests/webui/test-results` 生成 `simulation-comparison.png`、`simulation-comparison-mobile.png` 和全页截图。八组对照新增 5 项独立测试，覆盖分离摘要、伪造字段、路径拒绝、浏览器切换和窄屏显示。
+
 ## 待验证
 
 FW4 尚未接入 CubeMX 或在网页中执行工程生成和交叉编译。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
