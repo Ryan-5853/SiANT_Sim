@@ -26,3 +26,5 @@ add_test(NAME firmware.mock COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOU
 set_tests_properties(firmware.mock PROPERTIES LABELS "firmware;offline;fw-mock" TIMEOUT 90)
 add_test(NAME firmware.preview COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_preview.py" -v)
 set_tests_properties(firmware.preview PROPERTIES LABELS "firmware;offline;fw-config;fw-preview" TIMEOUT 90)
+add_test(NAME firmware.ioc COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_ioc.py" -v)
+set_tests_properties(firmware.ioc PROPERTIES LABELS "firmware;offline;fw-config;fw-preview;fw-ioc" TIMEOUT 90)

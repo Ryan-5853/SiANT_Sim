@@ -10,17 +10,30 @@ from project import build, generate, identity, protect_project, toolchain
 
 
 def main():
-    parser = argparse.ArgumentParser(description="SiANT H723 合成命令板离线工具，不连接设备")
-    parser.add_argument("action", choices=["check", "generate", "build", "mock-stage", "preview"])
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="SiANT H723 合成命令板离线工具，不连接设备")
+    parser.add_argument("action", choices=["check", "generate", "build", "mock-stage", "preview",
+                                           "preview-project", "import-ioc"])
     parser.add_argument("--target", type=Path, help="目标 JSON")
     parser.add_argument("--output", type=Path, help="输出到新目录或空目录")
+    parser.add_argument("--input", type=Path, help="本机 .ioc 文件，只读")
     args = parser.parse_args()
     try:
-        if args.action in ("preview", "mock-stage"):
+        if args.action == "import-ioc":
+            from ioc import import_ioc
+            if args.target is not None:
+                raise Invalid("ARGUMENT", "target", "导入仅针对固定样例")
+            sys.stdout.write(encode(import_ioc(sys.stdin.buffer, args.input, args.output)))
+            return 0
+        if args.input is not None:
+            raise Invalid("ARGUMENT", "input", "该操作不接收输入文件")
+        if args.action in ("preview", "mock-stage", "preview-project"):
             from mock_stage import read_stage
-            from panel import preview
+            from panel import preview, project_archive
             if args.target is not None or args.output is not None:
                 raise Invalid("ARGUMENT", args.action, "此操作只接收 stdin JSON")
+            if args.action == "preview-project":
+                sys.stdout.buffer.write(project_archive(sys.stdin.buffer))
+                return 0
             handle = preview if args.action == "preview" else read_stage
             sys.stdout.write(encode(handle(sys.stdin.buffer)))
             return 0

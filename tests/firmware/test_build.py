@@ -1,5 +1,6 @@
 """Independent clean rebuild, rerouting and negative artifact tests, no devices."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "tools/firmware/siant-fw"
@@ -56,6 +58,24 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual((project / "main.c").read_text(), "// hand edited")
         self.assertEqual(self.run_cli("build", "no-tools", 3, env)["error"]["code"], "TOOL")
         self.assertFalse((self.work / "no-tools").exists())
+
+    def test_native_zip_from_ioc_builds_with_identical_image(self):
+        report = json.loads(subprocess.check_output([CLI, "import-ioc", "--input", self.board.with_suffix(".ioc")]))
+        request = dict(schema_version=1, sample="h723-lab", settings=report["settings"])
+        raw = subprocess.check_output([CLI, "preview-project"], input=json.dumps(request).encode())
+        folder = self.work / "isolated"
+        with ZipFile(io.BytesIO(raw)) as archive:
+            archive.extractall(folder)
+        project, binary = folder / "project", folder / "build"
+        for cmd in (["cmake", "-S", project, "-B", binary, "-G", "Ninja"], ["cmake", "--build", binary]):
+            subprocess.run(cmd, cwd=folder, check=True, capture_output=True, timeout=90)
+        verified = inspect_image(project, binary)
+        self.assertEqual(verified["build_id"], report["input_sha256"])
+        self.board.write_text(json.dumps(report["resolved"]["board"]))
+        native = self.run_cli("build", "reference")["build"]
+        for ext in ("bin", "hex"):
+            key = "siant-command." + ext
+            self.assertEqual(verified["sha256"][key], native["sha256"][key])
 
     def test_relocatable_rebuild(self):
         result = self.run_cli("build", "original")

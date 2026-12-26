@@ -36,7 +36,10 @@ def preview(stream):
     fields(request, "preview", "schema_version sample settings")
     choose(request["schema_version"], "schema_version", 1)
     choose(request["sample"], "sample", "h723-lab")
-    selected = request["settings"]
+    return candidate(request["settings"])
+
+
+def candidate(selected):
     if type(selected) is not dict:
         raise Invalid("TYPE", "settings", "需要 JSON 对象")
     for name in selected:
@@ -60,8 +63,29 @@ def preview(stream):
 
     report = resolve(data)
     fingerprint, _ = identity(report)
-    report.update(sample=request["sample"], choices=choices, settings=settings,
+    report.update(sample=board["board_id"], choices=choices, settings=settings,
                   changes=list(differences(original, settings)),
                   resource_changes=list(differences(baseline["resources"], report["resources"])),
                   input_sha256=fingerprint, deployable=False, hardware_verified=False)
     return report
+
+
+def project_archive(stream):
+    """Generate only from native whitelist values. Never accept a filename or tool argument."""
+    from io import BytesIO
+    from tempfile import TemporaryDirectory
+    from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+    from project import generate
+
+    report = preview(stream)
+    fingerprint, hashes = identity(report)
+    if fingerprint != report["input_sha256"]:
+        raise Invalid("SOURCE_CHANGED", "project", "生成过程中源文件发生变化")
+    archive = BytesIO()
+    with TemporaryDirectory() as tmp, ZipFile(archive, "w") as output:
+        project = generate(Path(tmp), report, fingerprint, hashes)
+        for path in sorted(project.iterdir()):
+            item = ZipInfo("project/" + path.name)
+            item.external_attr = 0o100644 << 16
+            output.writestr(item, path.read_bytes(), compress_type=ZIP_DEFLATED)
+    return archive.getvalue()
