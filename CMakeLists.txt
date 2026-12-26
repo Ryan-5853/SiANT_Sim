@@ -41,6 +41,11 @@ target_include_directories(siant_qwen_experiment PUBLIC include)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(siant_qwen_experiment PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
 endif()
+add_executable(siant-qwen-engine apps/simulator/qwen.cpp)
+target_link_libraries(siant-qwen-engine PRIVATE siant_qwen_experiment)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant-qwen-engine PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+endif()
 
 # The standard-library CLI and the native engine form a relocatable pair.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
@@ -54,6 +59,10 @@ endif()
 configure_file(apps/simulator/siant_sim.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
     FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
                      WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
+configure_file(apps/simulator/siant_qwen.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-attention"
+    FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                     WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
+add_custom_target(siant-qwen-attention DEPENDS siant-qwen-engine)
 configure_file(apps/simulator/siant_profile.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_profile.py"
     COPYONLY)
 configure_file(tools/models/siant_image.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_image.py"
