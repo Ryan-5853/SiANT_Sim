@@ -154,6 +154,34 @@ class Language(unittest.TestCase):
         self.run_model("tiny-dense", schedule="pipeline", nodes=8, windows_per_node=1, **opts)
         self.assertEqual(logits, [s["logits"] for s in self.validation["steps"]])
 
+    def paired(self):
+        options = dict(tile_rows=3, kv_block=2, trace=False, precision="w8a8")
+        old = self.run_model("tiny-dense", schedule="pipeline", **options)
+        baseline = self.validation["steps"]
+        for nodes in (2, 4):
+            changes = dict(schedule="paired", nodes=nodes, **options)
+            full = self.run_model("tiny-dense", **changes)
+            self.assertEqual(full["windows_per_node"], 2)
+            self.assertEqual(full["schedule"], "paired")
+            for key in ("macs", "kv_write_bytes", "kv_read_bytes", "data_write_bytes"):
+                self.assertEqual(full[key], old[key])
+            if nodes == 4:
+                self.assertLess(full["mcu_request_frames"], old["mcu_request_frames"])
+                self.assertLess(full["data_read_bytes"], old["data_read_bytes"])
+            for ref, got in zip(baseline, self.validation["steps"], strict=True):
+                self.assertEqual(ref["logits"], got["logits"])
+                for a, b in zip(ref["layers"], got["layers"], strict=True):
+                    for field in ("q", "q_rope", "k", "v", "heads", "h", "x"):
+                        self.assertEqual(a[field], b[field])
+            for mode in ("timing", "functional"):
+                replay = self.run_model("tiny-dense", mode=mode, **changes)
+                self.assertEqual(full["batches"], replay["batches"])
+                self.assertEqual(full["nodes"], replay["nodes"])
+                self.assertEqual(full["sim_time_ns"], replay["sim_time_ns"])
+        self.run_model("tiny-dense", schedule="paired", nodes=1, code=2)
+        self.run_model("tiny-dense", schedule="paired", nodes=8, code=2)
+        self.run_model("tiny-dense", schedule="paired", windows_per_node=1, code=2)
+
     def norm(self):
         options = dict(precision="w8a8", schedule="pipeline", trace=False, tile_rows=5)
         streamed = self.run_model("tiny-dense", norm_policy="distributed", **options)

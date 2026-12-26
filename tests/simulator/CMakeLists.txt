@@ -79,6 +79,18 @@ set_tests_properties(p7.cost_cli PROPERTIES LABELS "p7;offline" TIMEOUT 180)
 add_test(NAME p6.decoder_schedule COMMAND siant-tests decoder_schedule)
 add_test(NAME p6.paired_schedule COMMAND siant-tests paired_schedule)
 set_tests_properties(p6.paired_schedule PROPERTIES LABELS "p6" TIMEOUT 240)
+add_test(NAME p6.paired_cli
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/language.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
+            "${PROJECT_SOURCE_DIR}/configs/experiments" "Language.paired")
+set_tests_properties(p6.paired_cli PROPERTIES LABELS p6 TIMEOUT 300)
+if(SIANT_MODEL_DIR)
+    add_test(NAME p6.paired_assets
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/decoder.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim" "${PROJECT_SOURCE_DIR}/configs/experiments"
+                "${SIANT_MODEL_DIR}" "Decoder.paired")
+    set_tests_properties(p6.paired_assets PROPERTIES LABELS "p6;model-assets" TIMEOUT 1800 RUN_SERIAL TRUE)
+endif()
 set_tests_properties(p6.decoder_schedule PROPERTIES LABELS "p6" TIMEOUT 240)
 add_test(NAME p6.schedule_cli
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/language.py"

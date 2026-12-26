@@ -82,6 +82,35 @@ class Decoder(unittest.TestCase):
         file.write_text('{"schema_version":"0.1","schema_version":"0.1"}')
         self.assertIn("duplicate", self.invoke(2)["error"])
 
+    def paired(self):
+        self.ex.update(prompt_ids=[504], forced_ids=[], max_new_tokens=0, ledger="digest")
+        original = self.invoke(0, schedule="pipeline")
+        baseline = read(self.folder / "validation.json")["steps"][0]
+        for nodes in (2, 4):
+            self.hw["node_count"] = nodes
+            paired = self.invoke(0, schedule="paired")
+            actual = read(self.folder / "validation.json")["steps"][0]
+            self.assertEqual(actual["logits"], baseline["logits"])
+            for x, y in zip(actual["layers"], baseline["layers"], strict=True):
+                for key in ("q", "q_rope", "k", "v", "heads", "h", "x"):
+                    self.assertEqual(x[key], y[key])
+            for key in ("macs", "weight_read_bytes", "kv_read_bytes", "kv_write_bytes",
+                        "data_write_bytes", "host_ddr_read_bytes", "ddr_allocated_bytes"):
+                self.assertEqual(paired[key], original[key])
+            if nodes == 4:
+                self.assertLess(paired["sim_time_ns"], original["sim_time_ns"])
+                self.assertLess(paired["command_bytes"], original["command_bytes"])
+                self.assertLess(paired["mcu_request_frames"], original["mcu_request_frames"])
+                self.assertLess(paired["data_read_bytes"], original["data_read_bytes"])
+                self.assertEqual(paired["mcu_request_frames"], 3057)
+                self.assertEqual(paired["submitted_batches"], 9586)
+            timing = self.invoke(0, schedule="paired", mode="timing")
+            for key in ("sim_time_ns", "batches_sha256", "nodes", "submitted_batches",
+                        "kv_read_bytes", "kv_write_bytes", "weight_read_bytes"):
+                self.assertEqual(timing[key], paired[key])
+        self.hw["command"]["max_records"] = 7
+        self.assertIn("max_records", self.invoke(2, schedule="paired")["error"])
+
     def assets(self):
         self.ex.update(prompt_ids=[504], forced_ids=[], max_new_tokens=1)
         self.assertIn("precision", self.invoke(2, precision="w4a8")["error"])
