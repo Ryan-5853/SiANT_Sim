@@ -13,7 +13,8 @@ from contextlib import ExitStack
 
 from siant_image import load_manifest
 from siant_language import compact, describe_access, host_events, norm_traffic
-from siant_profile import OPS, STARTS, intersection, ratio, throughput, trace_writer
+from siant_profile import (OPS, STARTS, PRIMARY, PENDING, account, intersection,
+                           metrics as resource_totals, ratio, service, throughput, trace_writer)
 
 FRAME_COUNTS = ("request_bytes", "response_bytes", "request_frames", "response_frames",
                 "instructions")
@@ -138,13 +139,16 @@ class Metrics:
     """Calculate CPU/DMA overlap per transaction, bounded by its in-frame WAIT."""
 
     def __init__(self, nodes, trace, allocations, resident):
+        self.objects = allocations
+        self.accounted = [0] * len(nodes)
         self.trace = trace
         self.nodes = nodes
         self.weights = {o["id"]: o["valid_bytes"] for o in allocations if o["initial"] == "image"}
         self.resident = resident
         self.norms = {o["id"] for o in allocations if o.get("role") == "norm"}
         for n in nodes:
-            n.update(dict.fromkeys((*COUNTS, *NODE_TIMES), 0))
+            n.update(dict.fromkeys((*COUNTS, *NODE_TIMES, "longest_window_ns"), 0))
+            n["primary_ns"] = dict.fromkeys(PRIMARY, 0)
         self.live = {}
         self.occupied = 0
         self.count = Counter(dict.fromkeys((*COUNTS, "kv_read_bytes", "kv_write_bytes",
@@ -169,7 +173,9 @@ class Metrics:
         return n
 
     def release(self, window, end, event):
-        start = self.live.pop(window)
+        start, node = self.live.pop(window)
+        n = self.nodes[node]
+        n["longest_window_ns"] = max(n["longest_window_ns"], end - start)
         self.occupied += end - start
         if self.trace:
             i, gen = window
@@ -190,12 +196,23 @@ class Metrics:
             self.count["kv_read_bytes"] += tx["ddr_read_bytes"]
             self.count["kv_write_bytes"] += tx["ddr_write_bytes"]
         windows = {w["instruction"]: (w["window"], w["generation"]) for w in row["windows"]}
-        compute, dma = [], []
+        compute, dma, parts = [], [], []
+        node = row["node"]
+        low = tx["start_ns"]
+        high = min(tx["end_ns"], limit)
+        previous = self.accounted[node]
+        if low < previous:
+            raise RuntimeError("overlapping decoder positions")
+        when = min(low, max(previous, tx["ready_ns"]))
+        gate = row["predecessors"] or row["position"]
+        n["primary_ns"]["barrier" if gate else "idle"] += when - previous
+        n["primary_ns"]["port_busy"] += low - when
         for lane, ready, start, finish, i in row["services"]:
             end = min(limit, finish)
             duration = end - start
             if duration < 0 or start < ready:
                 raise RuntimeError("invalid native service interval")
+            service(parts, lane, ready, start, end, low)
             if lane in ("control", "ddr"):
                 op = row["records"][0]["op"]
                 ticket = windows[0]
@@ -203,9 +220,9 @@ class Metrics:
                 self.count[lane + "_wait_ns"] += start - ready
                 if lane == "control" and op == 129 and tx["instructions"] and ticket not in self.live:
                     # RESERVE owns its output window when the request arrives.
-                    self.live[ticket] = end
+                    self.live[ticket] = (end, node)
                 elif lane == "ddr" and op == 128:
-                    self.live[ticket] = start
+                    self.live[ticket] = (start, node)
                 elif lane == "ddr" and op == 130 and finish <= limit:
                     self.release(ticket, end, row)
             elif lane == "data":
@@ -232,6 +249,8 @@ class Metrics:
             else:
                 raise RuntimeError(f"unknown service {lane}")
         n["overlap_ns"] += intersection(compute, dma)
+        account(parts, low, high, n["primary_ns"], PENDING)
+        self.accounted[node] = high
 
     def position(self, step, size):
         if step["host_start_ns"] is not None:
@@ -239,11 +258,22 @@ class Metrics:
             self.count["ddr_busy_ns"] += duration
             self.count["host_read_ns"] += duration
             self.count["host_ddr_read_bytes"] += size
+            for n in self.nodes:
+                node = n["node"]
+                last = self.accounted[node]
+                if last > step["host_start_ns"]:
+                    raise RuntimeError("Host read before all node chains drained")
+                if last > step["start_ns"]:
+                    n["primary_ns"]["barrier"] += step["end_ns"] - last
+                else:
+                    n["primary_ns"]["idle"] += step["host_start_ns"] - last
+                    n["primary_ns"]["barrier"] += duration
+                self.accounted[node] = step["end_ns"]
             self.count["ddr_read_bytes"] += size
         if self.trace:
             self.trace.finish_position(step, size)
 
-    def finish(self, run):
+    def finish(self, run, model):
         elapsed = run["sim_time_ns"]
         if self.live and run["status"] == "OK":
             raise RuntimeError("unreleased window in successful decoder run")
@@ -251,6 +281,8 @@ class Metrics:
             self.release(ticket, elapsed, {"incomplete": True})
         run.update(self.count)
         for n in self.nodes:
+            remaining = elapsed - self.accounted[n["node"]]
+            n["primary_ns"]["idle"] += remaining
             n["cpu_utilization"] = ratio(n["cpu_busy_ns"], elapsed)
             n["dma_utilization"] = ratio(n["dma_busy_ns"], elapsed)
             n["overlap_fraction"] = ratio(n["overlap_ns"], n["dma_busy_ns"])
@@ -275,8 +307,7 @@ class Metrics:
         # every projection, norm and per-row scale, even for prefill tokens.
         run["distinct_weight_bytes"] = sum(self.weights.values()) if run["past"] else None
         run["weight_read_factor"] = ratio(run["weight_read_bytes"], run["distinct_weight_bytes"])
-        run["cpu_busy_max_over_mean"] = ratio(max(n["cpu_busy_ns"] for n in self.nodes)
-                                              * len(self.nodes), run["cpu_busy_ns"])
+        resource_totals(run, self.objects, model)
 
 
 class BatchLedger:
@@ -408,9 +439,14 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
     run.update(batches_file=ledger.file, **ledger.metadata())
     if run["startup"] is not None:
         startup = run["startup"]
-        metrics.frame(startup)
+        node = metrics.frame(startup)
+        # Startup has only a frame record. Attribute the observed wire
+        # interval, without inferring a CPU or DMA service inside it.
+        node["primary_ns"]["idle"] += startup["start_ns"]
+        node["primary_ns"]["frame_serial"] += startup["end_ns"] - startup["start_ns"]
+        metrics.accounted[node["node"]] = startup["end_ns"]
         run.update(failed_index=startup["failed_index"], detail=startup["detail"])
-    metrics.finish(run)
+    metrics.finish(run, model)
     if repetition == 1:
         plan = dict(schema_version="0.1", workload=ex["workload"], model=model,
                     schedule=run["schedule"], windows_per_node=run["windows_per_node"],

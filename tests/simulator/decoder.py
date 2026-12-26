@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from resource_checks import resource_checks
+
 BINARY = Path(sys.argv.pop(1)).resolve()
 CONFIGS = Path(sys.argv.pop(1)).resolve()
 ASSETS = Path(sys.argv.pop(1)).resolve()
@@ -45,6 +47,7 @@ class Decoder(unittest.TestCase):
             self.assertFalse((self.folder / "validation.json").exists())
         else:
             self.assertEqual(run["status"], "OK" if code == 0 else "TIMEOUT")
+            resource_checks(self, run, "smol")
             self.assertFalse(run["numeric_checked"])
             self.assertIsNone(run["numeric_valid"])
             self.assertNotIn("batches", run)

@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from resource_checks import resource_checks
+
 BINARY = Path(sys.argv.pop(1))
 CONFIGS = Path(sys.argv.pop(1))
 sys.path.insert(0, str(BINARY.parent))
@@ -47,6 +49,7 @@ class Language(unittest.TestCase):
             self.assertFalse((self.folder / "events.jsonl").exists())
             return result
         self.assertEqual(result["status"], "OK" if not code else "TIMEOUT")
+        resource_checks(self, result, "tiny")
         summary = load(self.folder / "summary.json")
         self.assertNotIn("batches", summary)
         self.assertEqual(summary["sim_time_ns"], result["sim_time_ns"])

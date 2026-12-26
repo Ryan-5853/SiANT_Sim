@@ -10,6 +10,8 @@ import unittest
 from collections import defaultdict
 from pathlib import Path
 
+from resource_checks import interval_cases, resource_checks
+
 SIM = Path(sys.argv.pop(1))
 EXPERIMENT = Path(sys.argv.pop(1))
 
@@ -47,6 +49,8 @@ class Cluster(unittest.TestCase):
             self.assertTrue((self.output / "plan.json").exists())
         else:
             self.assertTrue(proc.stderr.strip())
+        if code != 2:
+            resource_checks(self, result, 'gemv')
         return result
 
     def numbers(self, run):
@@ -71,6 +75,7 @@ class Cluster(unittest.TestCase):
             self.assertLessEqual(node["axi_high_water_bytes"], self.hw["mcu"]["axi_pool_bytes"])
 
     def timeline(self):
+        interval_cases(self, SIM.parent)
         run = self.run_model(standard=True)
         self.numbers(run)
         self.assertEqual(run["output_f32"][:5], [-512, -256, 768, 2560, 5120])
