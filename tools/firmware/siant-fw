@@ -6,19 +6,36 @@ from pathlib import Path
 
 from config import Invalid, encode, export, publish
 from h723 import check
+from project import build, generate, identity, protect_project, toolchain
 
 
 def main():
     parser = argparse.ArgumentParser(description="SiANT H723 合成命令板离线工具，不连接设备")
-    parser.add_argument("action", choices=["check"])
+    parser.add_argument("action", choices=["check", "generate", "build"])
     parser.add_argument("--target", type=Path, required=True, help="目标 JSON")
     parser.add_argument("--output", type=Path, help="输出到新目录或空目录")
     args = parser.parse_args()
     try:
         report = check(args.target)
-        if args.output:
-            with publish(args.output) as folder:
+        if args.action == "check":
+            if args.output:
+                with publish(args.output) as folder:
+                    export(folder, report)
+        else:
+            tools = toolchain() if args.action == "build" else None
+            build_id, hashes = identity(report)
+            cap = report["capabilities"]
+            destination = args.output or (Path("out/firmware") / cap["board_id"] / cap["target_id"] /
+                                          build_id[:16] / args.action)
+            protect_project(destination, build_id)
+            with publish(destination) as folder:
+                project = generate(folder, report, build_id, hashes)
+                if tools:
+                    report["build"] = build(project, tools)
+                    cap["status"] = "linked"
+                    cap["artifact_sha256"] = report["build"]["sha256"]
                 export(folder, report)
+            report["output"] = str(destination)
         sys.stdout.write(encode(report))
         return 0
     except (Invalid, OSError) as exc:

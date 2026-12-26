@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.22)
+set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/arm-none-eabi.cmake")
+project(siant_command LANGUAGES C ASM)
+find_program(ARM_OBJCOPY arm-none-eabi-objcopy REQUIRED)
+find_program(ARM_SIZE arm-none-eabi-size REQUIRED)
+
+set(arch -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard)
+add_executable(siant-command.elf startup.S board.c main.c command.c stream.c)
+target_compile_features(siant-command.elf PRIVATE c_std_11)
+target_compile_definitions(siant-command.elf PRIVATE STM32H723xx)
+target_compile_options(siant-command.elf PRIVATE ${arch} @OPT@ -g3
+    -ffreestanding -ffunction-sections -fdata-sections -fno-tree-loop-distribute-patterns
+    -fno-fast-math -ffp-contract=off -Wall -Wextra -Werror
+    "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
+    "-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=./build")
+target_link_options(siant-command.elf PRIVATE ${arch} -nostdlib
+    "-T${CMAKE_CURRENT_SOURCE_DIR}/h723.ld"
+    -Wl,--gc-sections,--build-id=none,-Map=siant-command.map)
+set_property(TARGET siant-command.elf APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/h723.ld")
+add_custom_command(TARGET siant-command.elf POST_BUILD
+    COMMAND "${ARM_OBJCOPY}" -O ihex siant-command.elf siant-command.hex
+    COMMAND "${ARM_OBJCOPY}" -O binary siant-command.elf siant-command.bin
+    COMMAND "${ARM_SIZE}" -A siant-command.elf
+    BYPRODUCTS siant-command.hex siant-command.bin siant-command.map
+    VERBATIM)
