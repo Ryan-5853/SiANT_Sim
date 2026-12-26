@@ -55,5 +55,30 @@ void arbitration() {
     EQ(stale.failed_batch, 2u);
     CHECK(stale.transactions[2].request.empty());
     CHECK(stale.transactions[3].request.empty());
+
+    // While control request 1 is on the wire, request 0 times out and
+    // waits for the link. Its reply is ready before that grant. The reply
+    // must cancel the unsent retry and no new timer may outlive the batch.
+    Fabric queued;
+    Endpoint q2(queued, 0), q3(queued, 1);
+    std::array<Endpoint*, 2> pair{&q2, &q3};
+    for (auto* device : pair) {
+        Runtime link(*device, {}, {});
+        EQ(link.reset(1).status, Status::ok);
+    }
+    CHECK(queued.ddr().allocate({0, 32}, false, Bytes(32, 10)));
+    const std::vector<LogicalBatch> small{
+        {128, {{Op::prefetch, {0, 1, 0, 0, 32}}}, {}},
+        {129, {{Op::prefetch, {1, 1, 0, 0, 32}}}, {}}
+    };
+    auto delayed = run_cluster(pair, small, {}, {1600, 1});
+    EQ(delayed.status, Status::ok);
+    EQ(delayed.elapsed, 6080u);
+    for (const auto& tx : delayed.transactions) {
+        EQ(tx.status, Status::ok);
+        EQ(tx.request_frames, 1u);
+        EQ(tx.response_frames, 1u);
+        EQ(tx.ddr_read_bytes, 32u);
+    }
 }
 } // namespace test

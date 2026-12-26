@@ -73,6 +73,18 @@ private:
                                   endpoint_.memory().valid_bytes(), attempt, cost, clock_.step_number()});
     }
 
+    void retry_when_free() {
+        // The half-duplex control queue can acquire a response reservation
+        // while a retry waits for its turn. Recheck at every wakeup so that
+        // a reply can still cancel an unsent retry before it takes the wire.
+        if (outbound_.available() > clock_.now()) {
+            retry_ = clock_.post(outbound_.available(), Phase::arbitrate, key_,
+                                 [this] { retry_when_free(); });
+        } else {
+            send();
+        }
+    }
+
     void send() {
         const auto attempt = tx_.request_frames + 1;
         ++pending_;
@@ -86,8 +98,7 @@ private:
                 timer_ = clock_.post(deadline, Phase::timeout, key_, [this, s, deadline, attempt] {
                     record("timeout", "host", {s.start, s.start, deadline}, attempt);
                     if (attempt <= policy_.max_retries) {
-                        retry_ = clock_.post(std::max(outbound_.available(), deadline), Phase::arbitrate, key_,
-                                             [this] { send(); });
+                        retry_when_free();
                     } else {
                         tx_.status = Status::timeout;
                         notify();

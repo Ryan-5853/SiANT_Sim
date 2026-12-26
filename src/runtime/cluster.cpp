@@ -118,8 +118,16 @@ Schedule run_cluster(std::span<Endpoint* const> endpoints,
     if (result.status == Status::ok && finished != plan.size()) result.status = Status::plan;
     result.elapsed = clock.now();
     result.transactions.resize(plan.size());
-    for (std::size_t i = 0; i < plan.size(); ++i)
-        if (active[i]) result.transactions[i] = active[i]->take();
+    for (std::size_t i = 0; i < plan.size(); ++i) {
+        if (!active[i]) continue;
+        auto& tx = result.transactions[i];
+        tx = active[i]->take();
+        if (result.status != Status::ok && !tx.end_ns) {
+            tx.cancelled = true;
+            tx.end_ns = result.elapsed;
+            tx.elapsed = tx.end_ns - tx.ready_ns;
+        }
+    }
     return result;
 }
 } // namespace siant
