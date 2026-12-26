@@ -144,7 +144,13 @@ class Generation(unittest.TestCase):
         inputs = ("--prompt-ids=248319", "--context=2", "--max-new-tokens=2", "--no-eos",
                   "--save-logits", "--interrupt=0:head:commit", "--axi-bytes=250368",
                   "--dtcm-bytes=11456", "--ddr-bytes=549261440")
+        short = self.temp / "one byte short"
+        message = self.run_cli(*inputs[:-1], "--ddr-bytes=549261439", output=short, code=2)
+        self.assertIn("pool capacity exceeded by scratch.logits", message)
+        self.assertFalse((short / "logits.bin").exists())
+        self.assertFalse((short / "logits.partial").exists())
         out, report = self.run_cli(*inputs, output=empty)
+        self.assertFalse((out / "logits.partial").exists())
         self.grouped(out, report, *inputs, "--wire-log")
         self.assertEqual(report["generated_ids"], [7, 7])
         self.assertEqual(report["top1"], [7, 7])

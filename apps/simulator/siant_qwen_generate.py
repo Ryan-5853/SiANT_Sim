@@ -82,8 +82,10 @@ def generate(args, out):
     if result["host_logits_read_bytes"] != size:
         raise Failure(5, "unexpected host logits read count")
     if args.save_logits:
-        with checked_open(out / "logits.bin", size=size) as raw:
+        pending = out / "logits.partial"
+        with checked_open(pending, size=size) as raw:
             result.update(logits_file="logits.bin", logits_sha256=digest(raw))
+        pending.rename(out / "logits.bin")
     save(out / "result.json", result)
     print(f"{precision}, {result['positions']} positions, {result['stop_reason']}, "
           f"generated IDs {result['generated_ids']}")

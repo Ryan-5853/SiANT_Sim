@@ -149,17 +149,14 @@ struct Greedy {
     Index maximum, eos;
     std::vector<Index> generated, top;
     std::ofstream raw;
-    bool stopped = false;
+    bool stopped = false, save_logits = false;
 
     Greedy(char** args, Index remaining)
         : maximum(number(args[0])), eos(number(args[1])) {
         require(maximum <= remaining + 1 && eos <= vocabulary, "generation exceeds context or vocabulary");
         const Index save = number(args[2]);
         require(save <= 1, "invalid save-logits flag");
-        if (save) {
-            raw.exceptions(std::ios::failbit | std::ios::badbit);
-            raw.open("logits.bin", std::ios::binary);
-        }
+        save_logits = save != 0;
     }
     void sample(siant::View row, Index prompt, std::vector<Index>& input) {
         require(row.size() == vocabulary * 4 && !stopped, "invalid sampler state");
@@ -173,8 +170,14 @@ struct Greedy {
                 best = i;
             }
         }
-        if (raw.is_open())
+        if (save_logits) {
+            if (!raw.is_open()) {
+                // Do not publish a fragment on a capacity failure or an interrupted prefix.
+                raw.exceptions(std::ios::failbit | std::ios::badbit);
+                raw.open("logits.partial", std::ios::binary);
+            }
             raw.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(row.size()));
+        }
         top.push_back(best);
         if (top.size() < prompt || !maximum) return;
         generated.push_back(best);
