@@ -1,7 +1,58 @@
 #include "kernel_fixture.hpp"
+#include "siant/llama.hpp"
 
 namespace test {
+namespace {
+// OPERATORS §8.1. A contiguous group of three query heads shares one
+// KV head. Zero keys give equal probabilities even for distinct queries.
+void grouped_queries(bool numeric) {
+    KernelFixture f(numeric);
+    llama::Model model;
+    model.heads = 6;
+    model.kv_heads = 2;
+    model.dim = 2;
+    model.hidden = model.dim * model.heads;
+    const auto group = model.group();
+    EQ(group, 3u);
+    constexpr auto queries = axi, keys = axi + 128, values = axi + 256;
+    constexpr auto state = dtcm, first = dtcm + 256, second = dtcm + 384;
+    for (unsigned h = 0; h < model.heads; ++h)
+        f.floats(queries + h * 8, {float(h + 1), -float(h + 1)});
+    f.floats(keys, {0, 0, 0, 0, 0, 0, 0, 0});
+    f.floats(values, {1, 1});
+    f.floats(values + 16, {2, 2});
+    for (unsigned p = 0; p < 2; ++p) {
+        if (p) {
+            f.floats(values + 8, {3, 3});
+            f.floats(values + 24, {8, 8});
+        }
+        for (unsigned h = 0; h < model.heads; ++h) {
+            const auto slot = state + 16 * h, cache = 16 * (h / group);
+            const auto result = (p ? second : first) + 8 * h;
+            auto tx = f.send({{Op::att_step, {slot, queries + 8 * h, keys + cache, values + cache,
+                                              p + 1, model.dim, bits(1)}, 1, 8},
+                              {Op::att_end, {result, slot, model.dim}, 1}});
+            EQ(tx.macs, 4u * (p + 1));
+            CHECK(f.mem.readable({result, 8}));
+            CHECK(f.mcu.attention_empty());
+        }
+        if (numeric) {
+            f.expect(first, {1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2});
+            if (p) f.expect(second, {2, 2, 2, 2, 2, 2, 5, 5, 5, 5, 5, 5});
+        }
+    }
+    for (auto invalid : {0u, 4u, 7u}) {
+        model.kv_heads = invalid;
+        bool rejected = false;
+        try { (void)model.group(); } catch (const std::invalid_argument&) { rejected = true; }
+        CHECK(rejected);
+    }
+}
+} // namespace
+
 void attention() {
+    grouped_queries(true);
+    grouped_queries(false);
     constexpr auto q = axi, k = axi + 64, v = axi + 128, a = dtcm, d = dtcm + 128;
     const Instruction whole{Op::att_step, {a, q, k, v, 2, 2, bits(1)}, 1, 8};
     const Instruction first{Op::att_step, {a, q, k, v, 1, 2, bits(1)}, 1, 8};

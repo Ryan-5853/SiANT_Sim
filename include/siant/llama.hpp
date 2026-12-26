@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 namespace siant::llama {
@@ -22,7 +23,11 @@ struct Model {
     Size dim = 8, vocabulary = 64, capacity = 16;
     float theta = 10000.0f, epsilon = 0.00001f;
     bool external = false;
-    Size group() const { return heads / kv_heads; }
+    Size group() const {
+        if (!heads || !kv_heads || heads % kv_heads)
+            throw std::invalid_argument("invalid GQA head ratio");
+        return heads / kv_heads;
+    }
     bool quantized() const { return precision != Precision::f32; }
 };
 Model tiny(std::string id, Precision precision = Precision::f32);
