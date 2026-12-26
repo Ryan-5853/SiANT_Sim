@@ -30,6 +30,20 @@ if(SIANT_MODEL_DIR)
     endforeach()
 endif()
 
+set(SIANT_REFERENCE_PYTHON "" CACHE FILEPATH "Linux Python with tools/reference/requirements.txt")
+if(SIANT_REFERENCE_PYTHON)
+    add_test(NAME p5.reference_contract
+        COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_oracle.py")
+    set_tests_properties(p5.reference_contract PROPERTIES LABELS "p5;reference" TIMEOUT 30)
+    if(SIANT_MODEL_DIR)
+        add_test(NAME p5.reference_decoder
+            COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_oracle.py"
+                    --images "${SIANT_MODEL_DIR}" --simulator "${simulator}")
+        set_tests_properties(p5.reference_decoder PROPERTIES LABELS "p5;reference;integration"
+            TIMEOUT 360 ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+    endif()
+endif()
+
 if(SIANT_TEST_FIRMWARE)
     list(APPEND endpoint_drivers "$<TARGET_FILE:siant-fw-endpoint>")
     list(APPEND compute_drivers --driver "$<TARGET_FILE:siant-fw-compute>")

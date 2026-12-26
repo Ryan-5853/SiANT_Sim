@@ -1,0 +1,27 @@
+{
+  "id": "siant-en-short-v1",
+  "automatic_bos": false,
+  "prompt": "The capital of France is",
+  "prompt_ids": [
+    504,
+    3575,
+    282,
+    4649,
+    314
+  ],
+  "forced_ids": [
+    7042,
+    30
+  ],
+  "max_new_tokens": 4,
+  "samples": [
+    "The capital of France is Paris.",
+    "The quick brown fox jumps over the lazy dog.",
+    "Once upon a time there was a small wooden boat.",
+    "On Monday morning the train arrived ten minutes late.",
+    "Water freezes at zero degrees Celsius under normal conditions.",
+    "A computer stores instructions and data in memory.",
+    "If the sky stays clear, we will see the stars tonight.",
+    "A wheel rolled down the hill and stopped by the fence."
+  ]
+}

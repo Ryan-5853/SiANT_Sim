@@ -1,6 +1,7 @@
 """SiANT decoder assets. No ML framework, network or external code at load time."""
 import hashlib
 import json
+import math
 import os
 import stat
 from pathlib import Path
@@ -51,9 +52,17 @@ def invalid_number(value):
     raise ValueError(f"nonfinite number: {value}")
 
 
+def finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        invalid_number(value)
+    return number
+
+
 def read_json(raw):
     try:
-        obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_number)
+        obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_number,
+                         parse_float=finite_float)
     except RecursionError as err:
         raise ValueError("JSON nesting too deep") from err
     require(isinstance(obj, dict), "object required")
