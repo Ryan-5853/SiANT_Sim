@@ -2,9 +2,22 @@
 
 **SiANT（Silicon Ant）的 PC 端多 MCU 推理仿真平台**。目标是在真实集群搭好之前，先验证一份模型计划能否放进各节点的内存、算出正确结果，并找出限制吞吐的计算、搬运或同步环节。长期目标是让同一份经过验证的任务计划和指令批次可交给真实硬件后端。
 
-**v0.1 设计基线已确认，Linux 优先。** 当前交付只有开发文档，P1、FW1 和 UI1 均未开始。FPGA 型号、原型板、主控落点和 DDR 代际均由硬件配置描述。项目选择见[已确认的决策](#已确认的决策)，实施进度以[开发交接单](docs/HANDOFF.md)为准。
+**Linux 优先，原始设计见 Git 标签 `design-v0.1`。** 已确认的 D1–D7 保持不变。分支职责见[并行开发约定](docs/PARALLEL.md)，当前进度和未验证项见[交接单](docs/HANDOFF.md)。
 
-**下一会话从这里开始**。先读 [AGENTS.md](AGENTS.md) 和[交接单](docs/HANDOFF.md)，模拟器从 [Linux 开发手册](docs/DEVELOPMENT.md) 的 P1 开始，固件工具从 [STM32 工程生成手册](docs/FIRMWARE.md) 的 FW1 开始，WebUI 从[板卡管理手册](docs/WEBUI.md)的 UI1 开始。本文档集自包含，换机器无需原始聊天记录或附件。
+## 快速验证
+
+在 Linux 仓库根目录执行。C++20 编译器、CMake 3.22+、Ninja 和 Python 3.10+ 可完成以下离线检查。现有端点可以执行单节点命令，完整实验入口及模拟计时仍在开发。
+
+```sh
+cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build/debug --parallel 4
+ctest --test-dir build/debug --output-on-failure --no-tests=error
+python3 tests/integration/check_endpoints.py build/debug/bin/siant-endpoint-test
+tools/firmware/siant-fw check --target configs/targets/node0.json
+python3 -m unittest discover -s tests/firmware -v
+```
+
+板型样例只用于配置校验，不能直接部署。固件入口及限制见[固件进度](docs/progress/firmware.md)。
 
 ## 从哪里开始
 
@@ -42,7 +55,7 @@
 
 ## STM32 一键生成与部署
 
-新增的固件模块计划从板型和节点配置生成完整的 STM32 工程。**目标是在首次配置后，一次操作即可交叉编译。绑定目标板后，一次部署即可烧录、校验、复位并自检。** 该模块尚处于文档设计阶段。
+新增的固件模块计划从板型和节点配置生成完整的 STM32 工程。**目标是在首次配置后，一次操作即可交叉编译。绑定目标板后，一次部署即可烧录、校验、复位并自检。** 当前实现范围见[固件进度](docs/progress/firmware.md)。
 
 [固件手册](docs/FIRMWARE.md)建议以 STM32CubeH7 和经过验证的 H723 模板作为 Linux 主路径，另接入 CubeMX 的 .ioc 导入及无界面重生成。可配置外设实例、引脚、时钟、DMA 流与请求、MDMA 通道、中断、内存和节点号。先交付独立的命令节点，再对接交换协议、数据通路和推理算子。
 
