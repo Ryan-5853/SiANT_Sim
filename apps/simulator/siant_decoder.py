@@ -1,5 +1,6 @@
 """Bounded-memory archive for external decoder images and native transaction streams."""
 
+import hashlib
 import heapq
 import json
 import shutil
@@ -275,6 +276,44 @@ class Metrics:
                                               * len(self.nodes), run["cpu_busy_ns"])
 
 
+class BatchLedger:
+    """Hash precisely the UTF-8 + LF bytes a full archive would have stored."""
+
+    def __init__(self, stack, folder, suffix, mode):
+        self.mode = mode
+        self.file = None if mode == "digest" else f"batches{suffix}.jsonl"
+        self.output = stack.enter_context((folder / self.file).open("xb")) if self.file else None
+        self.total = hashlib.sha256()
+        self.step = hashlib.sha256()
+        self.size = self.step_size = 0
+
+    def add(self, row):
+        data = (encode(row) + "\n").encode("utf-8")
+        if self.output is not None:
+            self.output.write(data)
+        if self.mode:
+            self.total.update(data)
+            self.step.update(data)
+            self.size += len(data)
+            self.step_size += len(data)
+
+    def close_position(self, position, summary):
+        if self.mode:
+            first, last = position["first_batch"], position["last_batch"]
+            digest = dict(first_batch=first, last_batch=last, batch_count=last - first + 1,
+                          batches_bytes=self.step_size, batches_sha256=self.step.hexdigest())
+            summary.update(digest)
+            position.update(digest)
+            self.step = hashlib.sha256()
+            self.step_size = 0
+
+    def metadata(self):
+        if not self.mode:
+            return {}
+        return dict(ledger=self.mode, frame_replayable=self.file is not None,
+                    batches_bytes=self.size, batches_sha256=self.total.hexdigest())
+
+
 def consume(stream, folder, manifest, header, repetition, trace, save):
     """Consume a position plus its batches, retaining only one set of vectors."""
     ex, hw = manifest["experiment"], manifest["hardware"]
@@ -290,10 +329,9 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
     metrics = Metrics(header["nodes"], trace, allocations, header["norm_policy"] == "resident")
     order = Counter()
     suffix = "" if ex["repetitions"] == 1 else f"-{repetition}"
-    ledger = "batches" + suffix + ".jsonl"
     report_file = "validation" + suffix + ".json"
     run = dict(header, mode=ex["mode"], id=ex["id"], repetition=repetition, positions=[],
-               batch_count=0, batches_file=ledger, validation_file=report_file,
+               batch_count=0, validation_file=report_file,
                failed_batch=None, failed_index=None, detail=None, numeric_checked=False,
                numeric_valid=None)
     report = dict(schema_version="0.1", id=ex["id"], precision=ex["precision"], repetition=repetition,
@@ -317,9 +355,10 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
         steps.append(dict(summary, layers=[dict(layer=i["layer"], valid=None, max_abs_error=None,
                           producer_batch=i["producer_batch"]) for i in step["layers"] or []]))
         positions[-1]["last_batch"] = run["batch_count"]
+        ledger.close_position(positions[-1], summary)
 
     with ExitStack() as stack:
-        target = stack.enter_context((folder / ledger).open("x", encoding="utf-8"))
+        ledger = BatchLedger(stack, folder, suffix, ex.get("ledger"))
         validation = stack.enter_context((folder / report_file).open("x", encoding="utf-8"))
         validation.write('{"steps":[')
         if trace:
@@ -341,7 +380,7 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
                     run.update(failed_index=row["tx"]["failed_index"], detail=row["tx"]["detail"])
                 if row["records"][0]["op"] == 130 and row["tensor"].endswith(".x"):
                     producers[row["layer"]] = row["batch"]
-                target.write(encode(row) + "\n")
+                ledger.add(row)
             elif "position" in row:
                 finish_step()
                 step = row
@@ -363,6 +402,7 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
                    tentative_position_discarded=run["status"] != "OK" and step is not None)
         report["executed_numeric"] = run["executed_numeric"]
         validation.write("]," + encode(report)[1:] + "\n")
+    run.update(batches_file=ledger.file, **ledger.metadata())
     if run["startup"] is not None:
         startup = run["startup"]
         metrics.frame(startup)
@@ -373,7 +413,8 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
                     schedule=run["schedule"], windows_per_node=run["windows_per_node"],
                     norm_policy=run["norm_policy"],
                     hardware_id=hw["id"], isa_version=hw["isa_version"], allocations=allocations,
-                    positions=positions, batches_file=ledger, batch_count=run["batch_count"],
+                    positions=positions, batches_file=ledger.file, batch_count=run["batch_count"],
+                    **ledger.metadata(),
                     services=["resource", "ready_ns", "start_ns", "end_ns", "instruction_or_65535"])
         save(folder / "plan.json", plan)
     report["steps"] = steps

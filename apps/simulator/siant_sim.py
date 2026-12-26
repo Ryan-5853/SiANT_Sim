@@ -87,7 +87,7 @@ def experiment(path):
     extra = ("precision", "kv_block", "tile_rows", "prompt_ids", "forced_ids",
              "replay_ids", "max_new_tokens", "eos_id", "schedule", "windows_per_node", "norm_policy")
     if real:
-        extra += ("context", "sampling")
+        extra += ("context", "sampling", "ledger")
     fields(ex, path, ("schema_version", "id", "hardware", "workload", "mode", "seed",
                       "repetitions", "timeout_ns", "max_retries", "trace",
                       *(("model",) if real else ())),
@@ -112,6 +112,8 @@ def experiment(path):
         language_options(ex, path, 16, 64)
     if real:
         string(ex["model"], f"{path}.model")
+        if "ledger" in ex:
+            string(ex["ledger"], f"{path}.ledger", ("full", "digest"))
         integer(ex.setdefault("context", 512), f"{path}.context", 512, 512)
         string(ex.setdefault("sampling", "greedy"), f"{path}.sampling", ("greedy",))
         ex.setdefault("kv_block", 128)
