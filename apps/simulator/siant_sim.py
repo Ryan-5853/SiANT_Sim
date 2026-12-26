@@ -6,12 +6,18 @@ import json
 import platform
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 U32 = (1 << 32) - 1
 U64 = (1 << 64) - 1
 TINY = ("tiny-zero", "tiny-dense")
 REAL = ("decoder", "smollm2-135m")
+ADJUSTABLE = {
+    18: (0,), 19: (0,), 32: (1, 2), 33: (1, 2), 34: (1, 2), 35: (1, 3),
+    36: (1,), 37: (1,), 38: (1,), 39: (1,), 40: (1,), 41: (1,), 42: (2,),
+    43: (2, 3), 44: (1,), 45: (1,), 46: (4,),
+}
 BUILD = {"version": "@PROJECT_VERSION@", "revision": "@SIANT_REVISION@",
          "compiler": "@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@",
          "type": "@CMAKE_BUILD_TYPE@", "platform": platform.system(),
@@ -176,6 +182,60 @@ def shared_resources(hw, path, workload):
         integer(hw["host"]["dispatch_ns"], f"{path}.host.dispatch_ns", 0, 0)
 
 
+def cpu_coefficients(path, hw, manifest):
+    """Validate an external table before scheduling even the initial probe."""
+    cost = hw["cost"]
+    loc = f"{path}.cost"
+    if type(cost) is dict and cost.get("profile") == "external-v0.1":
+        fields(cost, loc, ("profile", "file"))
+        string(cost["file"], f"{loc}.file")
+    else:
+        fields(cost, loc, ("profile", "dispatch_cycles"))
+        string(cost["profile"], f"{loc}.profile", ("synthetic-v0.1",))
+        integer(cost["dispatch_cycles"], f"{loc}.dispatch_cycles")
+        return str(cost["dispatch_cycles"])
+
+    ref = Path(cost["file"])
+    path = path.parent / ref
+    if ref.is_absolute():
+        cost["file"] = ref.name
+    if not path.is_file():
+        raise ConfigError(f"{loc}.file: expected a regular CPU cost file")
+    profile = load(path)
+    pool_fields = ("axi_cycles_per_byte_ppm", "dtcm_cycles_per_byte_ppm")
+    fields(profile, path, ("schema_version", "id", "source", "provenance",
+                           "dispatch_cycles", *pool_fields, "ops"))
+    string(profile["schema_version"], f"{path}.schema_version", ("0.1",))
+    string(profile["source"], f"{path}.source", ("synthetic", "fitted"))
+    for key in ("id", "provenance"):
+        string(profile[key], f"{path}.{key}")
+    integer(profile["dispatch_cycles"], f"{path}.dispatch_cycles")
+    for key in pool_fields:
+        integer(profile[key], f"{path}.{key}", 1, 100_000_000)
+    entries = profile["ops"]
+    if type(entries) is not list:
+        raise ConfigError(f"{path}.ops: expected an array")
+    values = [profile["dispatch_cycles"], *(profile[k] for k in pool_fields)]
+    inherited = {(code, fmt) for code, formats in ADJUSTABLE.items() for fmt in formats}
+    for i, row in enumerate(entries):
+        at = f"{path}.ops[{i}]"
+        fields(row, at, ("op", "fmt", "scale_ppm", "extra_cycles"))
+        integer(row["op"], at + ".op", 0, 255)
+        integer(row["fmt"], at + ".fmt", 0, 255)
+        integer(row["scale_ppm"], at + ".scale_ppm", 1, 100_000_000)
+        integer(row["extra_cycles"], at + ".extra_cycles", 0)
+        pair = row["op"], row["fmt"]
+        if pair not in inherited:
+            raise ConfigError(f"{at}: duplicate or unsupported op/fmt {pair}")
+        inherited.remove(pair)
+        values.extend((*pair, row["scale_ppm"], row["extra_cycles"]))
+    manifest["cost_profile"] = profile
+    manifest["cost_defaults"] = dict(profile="synthetic-v0.1", scale_ppm=1_000_000,
+        extra_cycles=0, ops=[dict(op=o, fmt=f) for o, f in sorted(inherited)])
+    manifest["source"]["cpu"] = profile["source"]
+    return ",".join(map(str, values))
+
+
 def hardware(path, workload):
     hw = load(path)
     gemv = workload == "gemv-2x3"
@@ -210,9 +270,6 @@ def hardware(path, workload):
     integer(command["bits_per_byte"], f"{loc}.bits_per_byte", 10, 10)
     integer(command["max_records"], f"{loc}.max_records", 1, 16)
     integer(command["event_slots"], f"{loc}.event_slots", 8, 8)
-    fields(hw["cost"], f"{path}.cost", ("profile", "dispatch_cycles"))
-    string(hw["cost"]["profile"], f"{path}.cost.profile", ("synthetic-v0.1",))
-    integer(hw["cost"]["dispatch_cycles"], f"{path}.cost.dispatch_cycles")
     shared_resources(hw, path, workload)
     if cluster:
         for key in ("host", "scheduler"):
@@ -228,10 +285,10 @@ def hardware(path, workload):
     return hw
 
 
-def native_arguments(ex, hw, image="-"):
+def native_arguments(ex, hw, image="-", *, coefficients):
     mcu, cmd = hw["mcu"], hw["command"]
     args = (ex["mode"], mcu["axi_pool_bytes"], mcu["dtcm_pool_bytes"], mcu["clock_hz"],
-            cmd["baud"], cmd["bits_per_byte"], hw["cost"]["dispatch_cycles"],
+            cmd["baud"], cmd["bits_per_byte"], coefficients,
             cmd["max_records"], ex["timeout_ns"], ex["max_retries"], int(ex["trace"]),
             ex["workload"])
     if ex["workload"] in ("gemv-2x3", "gemv-4096-w8a8", *TINY, *REAL):
@@ -252,8 +309,8 @@ def native_arguments(ex, hw, image="-"):
     return [engine, *map(str, args)]
 
 
-def simulate(ex, hw):
-    process = subprocess.run(native_arguments(ex, hw), capture_output=True, text=True)
+def simulate(ex, hw, command):
+    process = subprocess.run(command(ex, hw), capture_output=True, text=True)
     if process.returncode == 2:
         raise ConfigError(process.stderr.strip())
     if process.returncode not in (0, 3, 4):
@@ -303,6 +360,8 @@ def execute(args):
         ex = experiment(args.experiment)
         ref = Path(ex["hardware"])
         hw = hardware(args.experiment.parent / ref, ex["workload"])
+        coefficients = cpu_coefficients(args.experiment.parent / ref, hw, manifest)
+        command = partial(native_arguments, coefficients=coefficients)
         manifest.update({"experiment": dict(ex, hardware=ref.name if ref.is_absolute() else str(ref)),
                          "hardware": hw, "mode": ex["mode"]})
         if ex["workload"] in REAL:
@@ -312,7 +371,7 @@ def execute(args):
                 manifest["experiment"]["model"] = model.name
             try:
                 return run_decoder(directory, args.experiment.parent / model, manifest,
-                                   native_arguments, save)
+                                   command, save)
             except ValueError as error:
                 raise ConfigError(str(error)) from error
         language = ex["workload"] in TINY
@@ -323,7 +382,7 @@ def execute(args):
         chrome = []
         result_code = 0
         for index in range(1, ex["repetitions"] + 1):
-            result_code, result = simulate(ex, hw)
+            result_code, result = simulate(ex, hw, command)
             if language:
                 from siant_language import unpack
                 model, steps = unpack(result)

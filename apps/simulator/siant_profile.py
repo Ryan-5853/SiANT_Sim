@@ -127,7 +127,7 @@ def trace_writer(repetition, count, emit):
                                "ts": 0, "name": "thread_name", "args": {"name": resource}})
             args = {key: event[key] for key in ("node", "batch", "block", "instruction",
                     "window", "generation", "bytes", "reason", "attempt", "incomplete",
-                    "position", "layer", "kv_head", "stage", "origin") if key in event}
+                    "position", "layer", "kv_head", "stage", "origin", "cost") if key in event}
             args.update({"repetition": repetition, "start_ns": begin, "end_ns": end,
                          "resource": resource})
             emit({"ph": "X", "pid": pid, "tid": thread_ids[key], "name": label,

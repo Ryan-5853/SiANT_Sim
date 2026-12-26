@@ -30,6 +30,10 @@ add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp
 target_link_libraries(siant-tests PRIVATE siant_core)
 add_test(NAME p7.cpu_cost COMMAND siant-tests cpu_cost)
 set_tests_properties(p7.cpu_cost PROPERTIES LABELS "p7;offline")
+add_test(NAME p7.cost_cli
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/cost_cli.py"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim" "${PROJECT_SOURCE_DIR}/configs")
+set_tests_properties(p7.cost_cli PROPERTIES LABELS "p7;offline" TIMEOUT 180)
 add_test(NAME p6.decoder_schedule COMMAND siant-tests decoder_schedule)
 set_tests_properties(p6.decoder_schedule PROPERTIES LABELS "p6" TIMEOUT 240)
 add_test(NAME p6.schedule_cli

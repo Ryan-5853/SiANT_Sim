@@ -1,0 +1,55 @@
+{
+  "schema_version": "0.1",
+  "isa_version": "0.1",
+  "id": "lab-4-external",
+  "node_count": 4,
+  "mcu": {
+    "device": "STM32H723",
+    "clock_hz": 520000000,
+    "vos": "VOS0",
+    "boost": false,
+    "tcm_axi_shared": "00",
+    "axi_pool_bytes": 262144,
+    "dtcm_pool_bytes": 98304,
+    "dma_alignment_bytes": 32
+  },
+  "command": {
+    "baud": 3000000,
+    "bits_per_byte": 10,
+    "max_records": 16,
+    "event_slots": 8
+  },
+  "cost": {
+    "profile": "external-v0.1",
+    "file": "cost/synthetic-example.json"
+  },
+  "fabric": {
+    "window_count": 8,
+    "window_bytes": 65536
+  },
+  "data": {
+    "bandwidth_Bps": 64000000,
+    "setup_ns": 2000,
+    "turnaround_ns": 500,
+    "channels_per_node": 1
+  },
+  "control": {
+    "bandwidth_Bps": 100000000,
+    "setup_ns": 1000,
+    "turnaround_ns": 0,
+    "servers": 1
+  },
+  "ddr": {
+    "capacity_bytes": 1073741824,
+    "bandwidth_Bps": 320000000,
+    "setup_ns": 200,
+    "turnaround_ns": 100,
+    "servers": 1
+  },
+  "scheduler": {
+    "policy": "ready-fifo"
+  },
+  "host": {
+    "dispatch_ns": 0
+  }
+}

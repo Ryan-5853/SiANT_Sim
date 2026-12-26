@@ -1,0 +1,23 @@
+{
+  "schema_version": "0.1",
+  "id": "cpu-synthetic-example",
+  "source": "synthetic",
+  "provenance": "Offline sensitivity example with invented cycle rates. No measured hardware.",
+  "dispatch_cycles": 57,
+  "axi_cycles_per_byte_ppm": 1250000,
+  "dtcm_cycles_per_byte_ppm": 333333,
+  "ops": [
+    {
+      "op": 33,
+      "fmt": 2,
+      "scale_ppm": 1500000,
+      "extra_cycles": 31
+    },
+    {
+      "op": 38,
+      "fmt": 1,
+      "scale_ppm": 1250000,
+      "extra_cycles": 11
+    }
+  ]
+}
