@@ -20,6 +20,10 @@ add_test(NAME integration.model_assets
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_model_assets.py")
 set_tests_properties(integration.model_assets PROPERTIES LABELS "p4;model-format" TIMEOUT 45)
 
+add_test(NAME integration.acceptance
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_acceptance.py")
+set_tests_properties(integration.acceptance PROPERTIES LABELS "integration;offline" TIMEOUT 20)
+
 add_test(NAME p5.rounding_trace
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_rounding_trace.py")
 set_tests_properties(p5.rounding_trace PROPERTIES LABELS "p5;reference;integration" TIMEOUT 30)
@@ -174,6 +178,10 @@ if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_HAL_BOARDS_DIR)
         LABELS "fw-config;fw-build;fw-boot;integration" TIMEOUT 240)
 endif()
 
+add_test(NAME integration.pin_review
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_pins.py")
+set_tests_properties(integration.pin_review PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
+
 add_test(NAME integration.link_map
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_board_suite.py")
 set_tests_properties(integration.link_map PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
@@ -182,6 +190,10 @@ if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_H723_SUITE)
     if(NOT SIANT_FW_ST_ROOT OR NOT SIANT_FW_UNICORN_WHEEL)
         message(FATAL_ERROR "SIANT_H723_SUITE requires SIANT_FW_ST_ROOT and SIANT_FW_UNICORN_WHEEL")
     endif()
+    add_test(NAME integration.pin_review_suite
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/boards/pin_review.py"
+                --suite "${SIANT_H723_SUITE}")
+    set_tests_properties(integration.pin_review_suite PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
     add_test(NAME integration.board_suite
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/boards/board_suite.py" verify
                 --st-root "${SIANT_FW_ST_ROOT}" --wheel "${SIANT_FW_UNICORN_WHEEL}" --suite "${SIANT_H723_SUITE}")
