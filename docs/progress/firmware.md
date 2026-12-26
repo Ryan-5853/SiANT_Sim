@@ -7,7 +7,7 @@ Linux 上直接执行以下命令。准备 Python 3.10+ 即可做配置检查。
 ```sh
 tools/firmware/siant-fw check --target configs/targets/node0.json --output out/check-node0
 cmake -S tests/firmware -B build/fw-tests
-ctest --test-dir build/fw-tests -R '^firmware.check
+ctest --test-dir build/fw-tests -L fw-config --output-on-failure
 python3 tests/firmware/test_check.py -v
 ```
 
