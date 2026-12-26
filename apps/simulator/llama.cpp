@@ -112,15 +112,26 @@ void checkpoints(const Step& step) {
 // byte-exact ledger and service intervals but stream rows as they retire.
 void services(const Transaction& tx, Time offset) {
     bool comma = false;
-    for (const auto& e : tx.events) {
-        if (e.type != "transfer_start" && e.type != "instruction_start" &&
-            e.type != "request_start" && e.type != "response_start") continue;
+    auto emit = [&](std::string_view lane, Slot slot, std::uint16_t index) {
         if (comma) std::cout << ',';
         comma = true;
-        std::cout << "[\"" << e.resource << "\"," << plus_ns(offset, e.slot.ready)
-                  << ',' << plus_ns(offset, e.slot.start) << ',' << plus_ns(offset, e.slot.end)
-                  << ',' << e.instruction << ']';
+        std::cout << "[\"" << lane << "\"," << plus_ns(offset, slot.ready)
+                  << ',' << plus_ns(offset, slot.start) << ',' << plus_ns(offset, slot.end)
+                  << ',' << index << ']';
+    };
+    const Observation* blocked = nullptr;
+    for (const auto& e : tx.events) {
+        if (e.type == "wait_start") blocked = &e;
+        if (e.type == "wait_end") {
+            emit("wait", e.slot, e.instruction);
+            blocked = nullptr;
+        }
+        if (e.type == "transfer_start" || e.type == "instruction_start" ||
+            e.type == "request_start" || e.type == "response_start")
+            emit(e.resource, e.slot, e.instruction);
     }
+    if (blocked)
+        emit("wait", {blocked->time_ns, blocked->time_ns, tx.end_ns}, blocked->instruction);
 }
 
 void segment(const Step& s, Size offset, bool stream, bool detailed) {
@@ -193,10 +204,12 @@ int run_llama(const Hardware& hw, Policy policy, bool numeric, Model model, Opti
     model_info(layout);
     std::cout << ",\"precision\":\"" << name(layout.model.precision)
               << "\",\"node_count\":" << options.nodes << ",\"kv_block\":" << options.block
-              << ",\"tile_rows\":" << options.tile_rows << ",\"windows_per_node\":1"
+              << ",\"tile_rows\":" << options.tile_rows
+              << ",\"windows_per_node\":" << options.windows_per_node
               << ",\"window_count\":" << hw.storage.windows
               << ",\"window_bytes\":" << hw.storage.window_bytes
-              << ",\"schedule\":\"row-sharded\",\"ddr_allocated_bytes\":" << layout.ddr_bytes
+              << ",\"schedule\":\"" << name(options.strategy) << "\""
+              << ",\"ddr_allocated_bytes\":" << layout.ddr_bytes
               << ",\"kv_capacity_bytes\":" << 2ull * layout.tensor("Kcache").region.size
               << ",\"nodes\":[";
     for (Size i = 0; i < options.nodes; ++i) {

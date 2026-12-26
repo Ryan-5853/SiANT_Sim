@@ -154,7 +154,7 @@ int simulate(const Hardware& hw, Policy policy, bool numeric) {
 int main(int argc, char** argv) {
     using namespace simulation;
     try {
-        if (argc != 13 && argc != 25 && argc != 29 && argc != 35)
+        if (argc != 13 && argc != 25 && argc != 29 && argc != 35 && argc != 37)
             throw std::invalid_argument("invoke siant-sim --help for usage");
         const std::string_view mode = argv[1];
         if (mode != "full" && mode != "timing" && mode != "functional")
@@ -172,7 +172,8 @@ int main(int argc, char** argv) {
         if (workload == "fill32" && argc == 13) return simulate(hardware, policy, mode != "timing");
         const bool cluster = workload == "gemv-4096-w8a8" && argc == 29;
         const bool transformer = (workload == "tiny-zero" || workload == "tiny-dense" ||
-                                  workload == "decoder" || workload == "smollm2-135m") && argc == 35;
+                                  workload == "decoder" || workload == "smollm2-135m") &&
+                                 (argc == 35 || argc == 37);
         if (!cluster && !transformer && (workload != "gemv-2x3" || argc != 25))
             throw std::invalid_argument("unsupported workload or incomplete hardware profile");
         hardware.storage = {number<std::uint64_t>(argv[13]), number<std::uint32_t>(argv[14]),
@@ -186,7 +187,16 @@ int main(int argc, char** argv) {
         hardware.control = lane(22);
         if (transformer) {
             using namespace siant::llama;
-            const Options options{number<Size>(argv[25]), number<Size>(argv[26]), number<Size>(argv[27])};
+            Options options{number<Size>(argv[25]), number<Size>(argv[26]), number<Size>(argv[27])};
+            if (argc == 37) {
+                const std::string_view schedule = argv[35];
+                options.strategy = schedule == "row-sharded" ? Strategy::row_sharded :
+                    schedule == "serial" ? Strategy::serial :
+                    schedule == "batched" ? Strategy::batched :
+                    schedule == "pipeline" ? Strategy::pipeline :
+                    throw std::invalid_argument("invalid decoder strategy");
+                options.windows_per_node = number<Size>(argv[36]);
+            }
             const std::string_view format = argv[28];
             const auto precision = format == "w4a8" ? Precision::w4a8 :
                 format == "w8a8" ? Precision::w8a8 : format == "f32" ? Precision::f32 :

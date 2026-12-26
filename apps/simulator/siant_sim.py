@@ -79,7 +79,7 @@ def experiment(path):
     tiny = type(ex) is dict and ex.get("workload") in TINY
     real = type(ex) is dict and ex.get("workload") in REAL
     extra = ("precision", "kv_block", "tile_rows", "prompt_ids", "forced_ids",
-             "replay_ids", "max_new_tokens", "eos_id")
+             "replay_ids", "max_new_tokens", "eos_id", "schedule", "windows_per_node")
     if real:
         extra += ("context", "sampling")
     fields(ex, path, ("schema_version", "id", "hardware", "workload", "mode", "seed",
@@ -116,6 +116,10 @@ def experiment(path):
 
 
 def language_options(ex, path, context, vocabulary):
+    string(ex.setdefault("schedule", "row-sharded"), f"{path}.schedule",
+           ("serial", "row-sharded", "batched", "pipeline"))
+    windows = 2 if ex["schedule"] in ("batched", "pipeline") else 1
+    integer(ex.setdefault("windows_per_node", windows), f"{path}.windows_per_node", 1, windows)
     string(ex.setdefault("precision", "f32"), f"{path}.precision", ("f32", "w8a8", "w4a8"))
     integer(ex.setdefault("kv_block", 2), f"{path}.kv_block", 1, context)
     integer(ex.setdefault("tile_rows", 16), f"{path}.tile_rows")
@@ -240,7 +244,7 @@ def native_arguments(ex, hw, image="-"):
             return ",".join(map(str, ex[key])) or "-"
         args += (hw["node_count"], ex["kv_block"], ex["tile_rows"], ex["precision"],
                  ids("prompt_ids"), ids("forced_ids"), ex["max_new_tokens"],
-                 ids("replay_ids"), ex.get("eos_id", "-"), image)
+                 ids("replay_ids"), ex.get("eos_id", "-"), image, ex["schedule"], ex["windows_per_node"])
     engine = Path(__file__).resolve().with_name("siant-sim-engine")
     return [engine, *map(str, args)]
 

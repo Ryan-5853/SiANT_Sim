@@ -22,20 +22,25 @@ def describe_access(batch, local):
 
     for i, record in enumerate(batch["records"]):
         op, a = record["op"], record["args"]
-        if op in (16, 17, 128, 129, 130):
-            dma = op in (16, 17)
+        if op == 4:
+            continue
+        if op in (16, 17, 20, 21, 128, 129, 130):
+            dma = op in (16, 17, 20, 21)
             w, g = (a[1], a[2]) if dma else (a[0], a[1])
             length = a[3] if dma else a[2] if op == 129 else a[4]
             ticket = f"window.{w}.{g}"
-            touch(ticket, op in (17, 128, 129))
+            touch(ticket, op in (17, 21, 128, 129))
             before, after = {
                 128: ("free", "input_ready"), 16: ("input_ready", "free"),
                 129: ("free", "output_reserved"), 17: ("output_reserved", "output_ready"),
+                20: ("input_ready", "free"), 21: ("output_reserved", "output_ready"),
                 130: ("output_ready", "free")}[op]
             windows.append({"instruction": i, "window": w, "generation": g, "bytes": length,
                             "key": ticket, "before": before, "after": after})
             if dma:
-                tensor(a[0], op == 16)
+                tensor(a[0], op in (16, 20))
+                if op in (20, 21):
+                    windows[-1]["local_release_event"] = a[4]
             elif op != 129:
                 touch("DDR." + batch["tensor"], op == 130)
             continue
@@ -69,6 +74,7 @@ def unpack(run):
     model = run.pop("model")
     events, steps, batches = [], [], []
     plan = dict(schema_version="0.1", workload=model["id"], model=model,
+                schedule=run["schedule"], windows_per_node=run["windows_per_node"],
                 allocations=run.pop("allocations"), batches=[], positions=[])
     local = defaultdict(list)
     for obj in plan["allocations"]:

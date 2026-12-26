@@ -12,7 +12,7 @@ from contextlib import ExitStack
 
 from siant_image import load_manifest
 from siant_language import compact, describe_access, host_events
-from siant_profile import OPS, STARTS, ratio, throughput, trace_writer
+from siant_profile import OPS, STARTS, intersection, ratio, throughput, trace_writer
 
 FRAME_COUNTS = ("request_bytes", "response_bytes", "request_frames", "response_frames",
                 "instructions")
@@ -97,6 +97,8 @@ class Trace:
                 lane = 0 if resource in ("ddr", "control") else node + 1
                 self.interval(lane, resource, event.get("op", event["type"]), event["start_ns"],
                               event["end_ns"], event, "service")
+            elif event["type"] == "wait_end":
+                event["reason"] = "waiting_for_dma"
             self.files[node].write(f"{event['step']} {event['batch']} " + encode(event) + "\n")
 
     def finish_position(self, step, size):
@@ -129,7 +131,7 @@ class Trace:
 
 
 class Metrics:
-    """Accumulate actual services. Decoder plans use blocking LOAD/STORE per node."""
+    """Calculate CPU/DMA overlap per transaction, bounded by its in-frame WAIT."""
 
     def __init__(self, nodes, trace, allocations):
         self.trace = trace
@@ -149,7 +151,7 @@ class Metrics:
     def frame(self, tx):
         n = self.nodes[tx["endpoint"] & 31]
         if n["end_ns"] > tx["start_ns"]:
-            raise RuntimeError("overlapping transactions in blocking decoder plan")
+            raise RuntimeError("overlapping transactions in a serialized node chain")
         n["end_ns"] = tx["end_ns"]
         self.count["submitted_batches"] += 1
         tag = "control_" if tx["endpoint"] & 128 else "mcu_"
@@ -178,16 +180,16 @@ class Metrics:
         if row["tensor"] in ("Kcache", "Vcache"):
             self.count["kv_read_bytes"] += tx["ddr_read_bytes"]
             self.count["kv_write_bytes"] += tx["ddr_write_bytes"]
-        op = row["records"][0]["op"]
-        if row["windows"]:
-            window = row["windows"][0]
-            ticket = window["window"], window["generation"]
+        windows = {w["instruction"]: (w["window"], w["generation"]) for w in row["windows"]}
+        compute, dma = [], []
         for lane, ready, start, finish, i in row["services"]:
             end = min(limit, finish)
             duration = end - start
             if duration < 0 or start < ready:
                 raise RuntimeError("invalid native service interval")
             if lane in ("control", "ddr"):
+                op = row["records"][0]["op"]
+                ticket = windows[0]
                 self.count[lane + "_busy_ns"] += duration
                 self.count[lane + "_wait_ns"] += start - ready
                 if lane == "control" and op == 129 and tx["instructions"] and ticket not in self.live:
@@ -198,23 +200,29 @@ class Metrics:
                 elif lane == "ddr" and op == 130 and finish <= limit:
                     self.release(ticket, end, row)
             elif lane == "data":
+                dma.append((start, end))
                 n["longest_dma_ns"] = max(n["longest_dma_ns"], duration)
                 n["dma_busy_ns"] += duration
                 n["dma_queue_ns"] += start - ready
-                if op == 16 and finish <= limit:
-                    self.release(ticket, end, row)
+                if row["records"][i]["op"] in (16, 20) and finish <= limit:
+                    self.release(windows[i], end, row)
             elif lane == "cpu":
                 code = row["records"][i]["op"]
-                if code in (4, 20, 21):
-                    raise RuntimeError("asynchronous operation in blocking decoder plan")
                 n["cpu_busy_ns"] += duration
                 if 32 <= code <= 46:
+                    compute.append((start, end))
                     n["compute_busy_ns"] += duration
                     n["gemv_calls"] += int(code == 33)
+            elif lane == "wait":
+                n["wait_ns"] += duration
+                if self.trace:
+                    self.trace.interval(row["node"] + 1, "wait", "WAIT", start, end,
+                        dict(row, instruction=i, reason="waiting_for_dma"), "wait")
             elif lane in ("uart_tx", "uart_rx"):
                 n["uart_busy_ns"] += duration
             else:
                 raise RuntimeError(f"unknown service {lane}")
+        n["overlap_ns"] += intersection(compute, dma)
 
     def position(self, step, size):
         if step["host_start_ns"] is not None:
@@ -357,6 +365,7 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
     metrics.finish(run)
     if repetition == 1:
         plan = dict(schema_version="0.1", workload=ex["workload"], model=model,
+                    schedule=run["schedule"], windows_per_node=run["windows_per_node"],
                     hardware_id=hw["id"], isa_version=hw["isa_version"], allocations=allocations,
                     positions=positions, batches_file=ledger, batch_count=run["batch_count"],
                     services=["resource", "ready_ns", "start_ns", "end_ns", "instruction_or_65535"])

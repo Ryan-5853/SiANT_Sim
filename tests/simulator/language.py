@@ -126,12 +126,42 @@ class Language(unittest.TestCase):
             ids = [max(range(64), key=s["logits"].__getitem__) for s in self.validation["steps"]]
             self.assertEqual(ids, [27, 5, 7, 1, 9])
 
+    def schedule(self):
+        opts = dict(precision="w4a8", tile_rows=5, trace=False)
+        base = self.run_model("tiny-dense", **opts)
+        logits = [s["logits"] for s in self.validation["steps"]]
+        serial = self.run_model("tiny-dense", schedule="serial", **opts)
+        self.assertLess(base["sim_time_ns"], serial["sim_time_ns"])
+        self.assertEqual([tx["request_hex"] for tx in serial["batches"]],
+                         [tx["request_hex"] for tx in base["batches"]])
+        sync = self.run_model("tiny-dense", schedule="batched", **opts)
+        piped = self.run_model("tiny-dense", schedule="pipeline", **opts)
+        self.assertEqual(piped["windows_per_node"], 2)
+        self.assertLess(len(piped["batches"]), len(base["batches"]))
+        self.assertEqual(len(piped["batches"]), len(sync["batches"]))
+        self.assertEqual(sync["overlap_ns"], 0)
+        self.assertGreater(piped["overlap_ns"], 0)
+        self.assertGreater(piped["wait_ns"], 0)
+        for run in (sync, piped):
+            for key in ("data_read_bytes", "ddr_read_bytes", "ddr_write_bytes",
+                        "data_write_bytes", "kv_read_bytes", "kv_write_bytes", "macs"):
+                self.assertEqual(base[key], run[key])
+        self.assertEqual(logits, [s["logits"] for s in self.validation["steps"]])
+        replay = self.run_model("tiny-dense", schedule="pipeline", mode="timing", **opts)
+        self.assertEqual(piped["batches"], replay["batches"])
+        self.assertEqual(piped["nodes"], replay["nodes"])
+        self.run_model("tiny-dense", schedule="pipeline", nodes=8, code=2)
+        self.run_model("tiny-dense", schedule="pipeline", nodes=8, windows_per_node=1, **opts)
+        self.assertEqual(logits, [s["logits"] for s in self.validation["steps"]])
+
     def invalid(self):
         for changes in (dict(prompt_ids=[]), dict(prompt_ids=[False]), dict(forced_ids=[64]),
                         dict(prompt_ids=[0]*16), dict(kv_block=0), dict(tile_rows=True),
                         dict(mode="timing", max_new_tokens=2), dict(precision="int4"),
                         dict(eos_id=-1), dict(max_new_tokens=2, replay_ids=[1]),
                         dict(max_new_tokens=2, eos_id=1, replay_ids=[1, 2]),
+                        dict(windows_per_node=2), dict(schedule="unsupported"),
+                        dict(schedule="batched", windows_per_node=False),
                         dict(max_new_tokens=1, eos_id=2, replay_ids=[1, 2])):
             self.run_model("tiny-dense", code=2, **changes)
         failed = self.run_model("tiny-dense", code=3, timeout_ns=1, max_retries=0)
