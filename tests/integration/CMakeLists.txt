@@ -60,6 +60,20 @@ if(SIANT_TEST_FIRMWARE)
     add_test(NAME integration.board
         COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_board.py" "${simulator}" ${endpoint_drivers})
     set_tests_properties(integration.board PROPERTIES LABELS "fw-config;integration" TIMEOUT 90)
+    if(TARGET siant-fw-replay AND TARGET siant-export-replay)
+        set(cluster_replay "${Python3_EXECUTABLE}" -B "${suite}/check_cluster_replay.py"
+            --driver "$<TARGET_FILE:siant-fw-replay>"
+            --exporter "${CMAKE_BINARY_DIR}/bin/siant-export-replay")
+        add_test(NAME integration.cluster_replay COMMAND ${cluster_replay})
+        set_tests_properties(integration.cluster_replay PROPERTIES
+            LABELS "p6;p7;fw-replay;integration" TIMEOUT 240)
+        if(SIANT_MODEL_DIR)
+            add_test(NAME integration.cluster_replay_assets COMMAND ${cluster_replay}
+                --images "${SIANT_MODEL_DIR}" --real-only)
+            set_tests_properties(integration.cluster_replay_assets PROPERTIES
+                LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 1500 RUN_SERIAL TRUE)
+        endif()
+    endif()
 endif()
 
 add_test(NAME integration.tiny_replay

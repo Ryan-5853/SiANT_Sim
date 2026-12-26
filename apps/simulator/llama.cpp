@@ -1,7 +1,9 @@
 #include "experiment.hpp"
 #include "siant/session.hpp"
 
+#include <cmath>
 #include <iomanip>
+#include <type_traits>
 #include <iostream>
 #include <limits>
 
@@ -14,6 +16,14 @@ void values(const std::vector<T>& v) {
     std::cout << '[';
     for (std::size_t i = 0; i < v.size(); ++i) {
         if (i) std::cout << ',';
+        // JSON readers commonly parse the literal -0 as the integer 0.
+        // Preserve the sign of every binary32 checkpoint during text round trips.
+        if constexpr (std::is_floating_point_v<T>) {
+            if (v[i] == 0 && std::signbit(v[i])) {
+                std::cout << "-0.0";
+                continue;
+            }
+        }
         std::cout << v[i];
     }
     std::cout << ']';

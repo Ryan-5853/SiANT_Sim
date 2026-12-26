@@ -73,12 +73,6 @@ class Tape:
         require(len(lines) == len(self.commands), f"wrong number of replies from {driver}")
         for no, (got, want) in enumerate(zip(lines, self.expected)):
             if got.lower() != want:
-                # JSON round trips can turn -0 into 0. Only for the comparison
-                # against JSON, permit opposite signs on zero-valued floats.
-                if self.commands[no].startswith("R ") and len(got) == len(want):
-                    fmt = f"<{len(want)//8}f"
-                    if struct.unpack(fmt, bytes.fromhex(got)) == struct.unpack(fmt, bytes.fromhex(want)):
-                        continue
                 raise ValueError(f"{Path(driver).name} failed at {no} {self.labels[no]}\n"
                                  f"command {self.commands[no][:160]}\n"
                                  f"expected {want[:192]}\nreceived {got[:192]}")
