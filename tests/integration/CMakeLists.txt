@@ -44,6 +44,16 @@ if(SIANT_REFERENCE_PYTHON)
     endif()
 endif()
 
+add_test(NAME p6.design_contract
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_design.py")
+set_tests_properties(p6.design_contract PROPERTIES LABELS "p6;integration" TIMEOUT 30)
+set(SIANT_DESIGN_DIR "" CACHE PATH "Optional compact decoder design suite with design.json")
+if(SIANT_DESIGN_DIR)
+    add_test(NAME p6.design_report
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_design.py" --archive "${SIANT_DESIGN_DIR}")
+    set_tests_properties(p6.design_report PROPERTIES LABELS "p6;integration" TIMEOUT 60)
+endif()
+
 if(SIANT_TEST_FIRMWARE)
     list(APPEND endpoint_drivers "$<TARGET_FILE:siant-fw-endpoint>")
     list(APPEND compute_drivers --driver "$<TARGET_FILE:siant-fw-compute>")
