@@ -38,4 +38,5 @@ void dot();
 void dma();
 void commit();
 void quantized();
+void arbitration();
 } // namespace test

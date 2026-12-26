@@ -9,7 +9,7 @@ int main(int argc, char** argv) {
         {"sequence", test::sequence}, {"batch", test::batch}, {"control", test::control},
         {"clock", test::clock}, {"retry", test::retry}, {"storage", test::storage},
         {"windows", test::windows}, {"dot", test::dot}, {"dma", test::dma},
-        {"commit", test::commit}, {"quantized", test::quantized}
+        {"commit", test::commit}, {"quantized", test::quantized}, {"arbitration", test::arbitration}
     };
     if (argc != 2 || !tests.contains(argv[1])) {
         std::cerr << "Expected a registered test name\n";

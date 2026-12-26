@@ -9,6 +9,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_library(siant_core
     src/core/clock.cpp
     src/runtime/runtime.cpp
+    src/runtime/cluster.cpp
     src/isa/wire.cpp
     src/hardware/fabric.cpp
     src/operators/dot.cpp

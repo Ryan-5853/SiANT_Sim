@@ -33,6 +33,7 @@ bool Clock::step() {
         pending_.pop();
         if (*event.ticket.cancelled) continue;
         now_ = event.order.time;
+        ++processed_;
         event.callback();
         return true;
     }
@@ -41,10 +42,17 @@ bool Clock::step() {
 
 void Resource::request(Clock& clock, Key key, Time duration, Callback begin, Callback end) {
     if (!duration) throw std::invalid_argument("resource service must have a duration");
+    request(clock, key, [duration] { return duration; }, std::move(begin), std::move(end));
+}
+
+void Resource::request(Clock& clock, Key key, std::function<Time()> duration,
+                       Callback begin, Callback end) {
     auto ready = clock.now();
     clock.post(ready, Phase::arbitrate, key, [=, this, &clock] {
         auto start = std::max(free_at_, ready);
-        free_at_ = plus_ns(start, duration);
+        const auto cost = duration();
+        if (!cost) throw std::invalid_argument("resource service must have a duration");
+        free_at_ = plus_ns(start, cost);
         Slot slot{ready, start, free_at_};
         if (start == ready) begin(slot);
         else clock.post(start, Phase::arbitrate, key, [=] { begin(slot); });

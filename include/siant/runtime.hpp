@@ -33,6 +33,7 @@ struct Observation {
     Slot slot;
     std::uint16_t instruction;
     std::uint64_t valid_bytes, attempt, cycles;
+    std::uint64_t step = 0;
     bool operator==(const Observation&) const = default;
 };
 
@@ -42,6 +43,7 @@ struct Transaction {
     std::optional<Result> reply;
     Status status = Status::plan;
     Time elapsed = 0;
+    Time ready_ns = 0, start_ns = 0, end_ns = 0;
     std::optional<Time> reply_ns;
     std::uint64_t request_frames = 0, response_frames = 0, instructions = 0;
     std::uint64_t request_bytes = 0, response_bytes = 0;
