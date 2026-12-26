@@ -180,5 +180,15 @@ void session() {
     EQ(eos.run.stop_reason, "eos");
     EQ(eos.run.past, 1u);
     CHECK(eos.run.generated_ids == std::vector<Size>{7});
+    auto small = make_layout(tiny("tiny-zero"), {}, {});
+    Trial replay(small, {{7}, {}, {7}, 4, 7}, false);
+    EQ(replay.run.stop_reason, "eos");
+    same_trace(eos, replay);
+    for (auto ids : std::vector<std::vector<Size>>{{}, {1}, {7, 2}, {1, 2, 3, 4, 7}}) {
+        bool invalid = false;
+        try { (void)infer(small, {}, {}, false, {{7}, {}, ids, 4, 7}, {}); }
+        catch (const std::invalid_argument&) { invalid = true; }
+        CHECK(invalid);
+    }
 }
 } // namespace test

@@ -80,6 +80,12 @@ class Language(unittest.TestCase):
         for step in self.validation["steps"]:
             self.assertIsNone(step["layers"])
             self.assertIsNone(step["logits"])
+        short = dict(prompt_ids=[7], max_new_tokens=4, eos_id=7, replay_ids=[7], trace=False)
+        full = self.run_model("tiny-zero", **short)
+        timing = self.run_model("tiny-zero", mode="timing", **short)
+        self.assertEqual(full["stop_reason"], "eos")
+        self.assertEqual(timing["replayed_ids"], [7])
+        self.assertEqual(timing["batches"], full["batches"])
 
     def dense(self):
         run = self.run_model("tiny-dense")
@@ -124,7 +130,9 @@ class Language(unittest.TestCase):
         for changes in (dict(prompt_ids=[]), dict(prompt_ids=[False]), dict(forced_ids=[64]),
                         dict(prompt_ids=[0]*16), dict(kv_block=0), dict(tile_rows=True),
                         dict(mode="timing", max_new_tokens=2), dict(precision="int4"),
-                        dict(eos_id=-1), dict(max_new_tokens=2, replay_ids=[1])):
+                        dict(eos_id=-1), dict(max_new_tokens=2, replay_ids=[1]),
+                        dict(max_new_tokens=2, eos_id=1, replay_ids=[1, 2]),
+                        dict(max_new_tokens=1, eos_id=2, replay_ids=[1, 2])):
             self.run_model("tiny-dense", code=2, **changes)
         failed = self.run_model("tiny-dense", code=3, timeout_ns=1, max_retries=0)
         self.assertEqual(failed["past"], 0)

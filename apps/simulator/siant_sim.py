@@ -118,8 +118,11 @@ def language_options(ex, path, context, vocabulary):
     n = ex["max_new_tokens"]
     if len(ex["prompt_ids"]) + len(ex["forced_ids"]) + max(0, n - 1) > context:
         raise ConfigError(f"{path}: position count exceeds context {context}")
-    if (ex["mode"] == "timing" or ex["replay_ids"]) and len(ex["replay_ids"]) != n:
-        raise ConfigError(f"{path}.replay_ids: timing requires the recorded output tokens")
+    replay, eos = ex["replay_ids"], ex.get("eos_id")
+    if ex["mode"] == "timing" or replay:
+        ended = replay and replay[-1] == eos
+        if len(replay) > n or (len(replay) < n and not ended) or eos in replay[:-1]:
+            raise ConfigError(f"{path}.replay_ids: replay must end at EOS or max_new_tokens")
 
 
 def shared_resources(hw, path, workload):

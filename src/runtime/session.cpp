@@ -167,8 +167,14 @@ Inference infer(const Layout& layout, Hardware hw, Policy policy, bool numeric,
         throw std::invalid_argument("generation exceeds context");
     if (prompt.eos && *prompt.eos >= model.vocabulary)
         throw std::invalid_argument("EOS out of vocabulary");
-    if (!numeric && prompt.replay_ids.size() != generated)
-        throw std::invalid_argument("timing requires a recorded token trace");
+    if (!numeric || !prompt.replay_ids.empty()) {
+        const auto& replay = prompt.replay_ids;
+        const bool ended = !replay.empty() && prompt.eos == replay.back();
+        if (replay.size() > generated || (replay.size() < generated && !ended) ||
+            (prompt.eos && std::find(replay.begin(), replay.end(), *prompt.eos) !=
+                           replay.end() - (ended ? 1 : 0)))
+            throw std::invalid_argument("replay must end at EOS or max_new_tokens");
+    }
     for (const auto* ids : {&prompt.prompt_ids, &prompt.forced_ids, &prompt.replay_ids})
         for (auto token : *ids)
             if (token >= model.vocabulary) throw std::invalid_argument("token out of vocabulary");
