@@ -267,3 +267,32 @@ ctest --test-dir build/release -R p6.paired_scan --output-on-failure --no-tests=
 - 对应 24 个同参数 pipeline，paired 持续吞吐提升 12.19%–30.99%。默认四节点八位置少发 25,080 个 MCU 请求，少用 37,056 批。数据通道单独提升至 256 MB/s 时相对收益最大。仅增闲置窗口并未提速。
 - paired 仅接受二或四节点且每节点两扇窗口。二节点若用默认 64 KiB 窗口再让每节点常驻 31 个归一化增益，AXI 超过 256 KiB，已用真实入口检查拒绝路径。二节点的三种增益对照都用 32 KiB 窗口，resident 的峰值为 227,840 B。
 - 测试用的 [53 点参考表](../../tests/simulator/paired_w8_reference.csv) 保留参数、帧摘要和关键计数。`p6.paired_scan` 核设计矩阵，`p6.paired_scan_assets` 用真实权重执行两组并检查拒绝与篡改，`p6.paired_scan_evidence` 复核原 43 点和新 53 点的完整证据目录。新报告含 `metrics.csv`、`comparisons.csv`、`paired.json`，本次 paired.json 的 SHA-256 为 `c1bef6172c2533b4334406d3c9e588df9de6c959b15eb3d9a9462236830b53cc`。不同生成目录或构建版本会改变元数据哈希，表内数值及帧摘要可直接复测。
+
+## Qwen3.5 受限前缀实验
+
+`7840c88` 将 24 层及共享词表头放入一个 MCU0、Fabric128 和两扇独占窗口。输入为已验证的 `qwen-decoder-{w8a8,w4a8}-v1` 目录。省略 `--execution` 时仍执行先前的逐层验证。示例从已配置的 Release 构建树启动，所有输出目录使用新名称。
+
+```sh
+cmake -S . -B build/release -DBUILD_TESTING=ON \
+  -DSIANT_QWEN_W8A8_DIR="$PWD/out/models/qwen-decoder-w8a8-v1" \
+  -DSIANT_QWEN_W4A8_DIR="$PWD/out/models/qwen-decoder-w4a8-v1"
+cmake --build build/release --parallel 4 --target siant-qwen-device-test siant-qwen-layer
+ctest --test-dir build/release --output-on-failure --no-tests=error -R 'p6.qwen_(device|bounded)'
+build/release/bin/siant-qwen-layer --stack out/models/qwen-decoder-w4a8-v1 \
+  --execution bounded --context 8 --window-bytes 32768 --tile-cols 64 \
+  --interrupt 3:head:commit --wire-log --output runs/qwen-check
+python3 -B tests/simulator/qwen_bounded.py runs/qwen-check
+```
+
+默认预留 512 个位置。八位置真实快照和独立顺序量化 CPU 比对的 4,255,744 个数与 1,496 个激活尺度在两种精度下都相等。下表为无中断、每扇窗口 64 KiB、状态每次更新 32 列时的结果，DDR 传输量含激活、状态、KV、权重和行尺度。实际验证只执行了 8 个位置。
+
+| 精度 | DDR 预留 B | AXI 预留 B | DTCM 预留 B | PREFETCH B | FLUSH B | 请求应答对数 |
+|---|---:|---:|---:|---:|---:|---:|
+| W8A8 | 810,733,184 | 184,832 | 13,472 | 6,245,419,040 | 193,628,160 | 987,757 |
+| W4A8 | 561,925,760 | 250,368 | 13,472 | 4,254,959,648 | 193,628,160 | 745,549 |
+
+- `--ddr-bytes`、`--axi-bytes`、`--dtcm-bytes`、`--window-bytes`、`--context` 上限依次为 1 GiB、256 KiB、96 KiB、64 KiB、512。窗口按 32 B 对齐，状态片列数限 8、16、32、64、128，每片的列数 × 512 B 必须装入窗口。DDR 与两个本地池分别校验，刚好装满通过，少 1 B 拒绝。F32 不适用此模式。
+- 每次尝试都重新使旧的本地临时区、非活动递归状态与历史、暂存 KV 行和 DDR 工作区失效。FLUSH 完成才允许后续命令看到字节。双版本选择和 KV 前缀长度在全部层和头成功后一起提交。注入中断会检查已发布状态和 KV 逐字节不变，再以新事务票号重试。`aborted_tensor_bytes` 已计入总传输量，撤销有效位不计写流量。
+- 上例 W4A8 经历 9 次尝试、8 次提交。独立脚本逐帧核对 1,463,174 对请求和应答的 CRC、端点序号、窗口代次、局部操作数、可见字节、各对象流量和计数。共传输 5,004,612,132 B，其中中断耗费 556,024,324 B。W8A8 另测 `--context 8 --window-bytes 4096 --tile-cols 8 --interrupt 7:22:tile-256`，预留 DDR 798,217,856 B、AXI 86,528 B、DTCM 11,456 B，消耗 14,859,312 对报文。该小窗口只用于边界测试。
+- `layout.json` 记录实际分配、权限及对象计数。`--wire-log` 另外生成较大的 `operations.jsonl`，包含真实 v0.1 请求与应答、位置事务和单独标出的本地扩展。无日志时独立脚本只核对布局、总量与哈希。仓库中不包含模型文件和运行日志。
+- 现有端点执行搬运、COPY、GEMV、量化、解包、反量化、归一化、RoPE 和逐元素操作。六种实验性本地操作为 `unit_offset`、`causal_conv4_silu`、`delta_coefficients`、`delta_unit`、`delta_tile`、`sigmoid_gate`，只读写声明的池内操作数。单独计数，不赋予 v0.1 指令号。故 `v01_loadable` 和 `frame_replayable` 均为 false，`sim_time_ns` 为 null。运行时单批单指令同步完成，未建立 Qwen 并发和成本模型。DDR 计数不含初始装载、宿主诊断快照和参考比较。以上数据不能推断实板速率或固件已支持 Qwen。
