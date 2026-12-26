@@ -141,6 +141,18 @@ add_test(NAME firmware.bench_bridge COMMAND "${Python3_EXECUTABLE}"
          "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_bridge.py" "$<TARGET_FILE:siant-fw-bench>")
 set_tests_properties(firmware.bench_bridge PROPERTIES LABELS "firmware;offline;fw-compute;fw-bench" TIMEOUT 180)
 
+if(SIANT_FW_UNICORN_WHEEL)
+  set(siant_stack_extras "")
+  set(siant_stack_labels "firmware;offline;fw-build;fw-boot;fw-stack")
+  if(SIANT_FW_ST_ROOT)
+    list(APPEND siant_stack_extras "${SIANT_FW_ST_ROOT}" "$<TARGET_FILE:siant-fw-bench>")
+    list(APPEND siant_stack_labels fw-st)
+  endif()
+  add_test(NAME firmware.stack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_stack.py"
+           "${SIANT_FW_UNICORN_WHEEL}" ${siant_stack_extras})
+  set_tests_properties(firmware.stack PROPERTIES LABELS "${siant_stack_labels}" TIMEOUT 480)
+endif()
+
 set(SIANT_FW_OSPI_CAPTURE "" CACHE PATH "Optional isolated H723 CPU replay export directory")
 if(SIANT_FW_OSPI_CAPTURE AND (NOT SIANT_FW_ST_ROOT OR NOT SIANT_FW_UNICORN_WHEEL))
   message(FATAL_ERROR "SIANT_FW_OSPI_CAPTURE requires SIANT_FW_ST_ROOT and SIANT_FW_UNICORN_WHEEL")
