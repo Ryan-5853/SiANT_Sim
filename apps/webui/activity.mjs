@@ -2,7 +2,7 @@ import { phaseLabel } from './jobs.mjs';
 
 const $ = selector => document.querySelector(selector);
 const tabs = () => document.querySelectorAll('#activity-tabs button');
-const states = { READY: '就绪', RUNNING: '运行中', FAULT: '故障', IDLE: '空闲' };
+const states = { READY: '就绪', RUNNING: '运行中', FAULT: '故障', IDLE: '空闲', HALTED: '已停机' };
 const names = { host: 'Host', report: 'REPORT', diagnostic: '诊断', router: '调试通路', job: '更新任务' };
 const reasons = { released: '主动释放', expired: '租约到期', shutdown: '服务关闭', isolated: '通路隔离' };
 const steps = { held: '已独占', released: '已断开', isolated: '已隔离', recovered: '已复核' };

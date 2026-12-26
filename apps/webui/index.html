@@ -77,8 +77,10 @@
           <select aria-label="筛选节点" id="filter">
             <option value="all">全部状态</option><option value="RUNNING">运行中</option>
             <option value="READY">就绪</option><option value="FAULT">故障</option>
+            <option value="IDLE">空闲</option><option value="HALTED">已停机</option>
             <option value="STALE">数据过期</option><option value="UNKNOWN">无数据</option>
-            <option value="MAINTENANCE">维护中</option><option value="version">固件待更新</option>
+            <option value="MAINTENANCE">维护中</option><option value="version">固件不一致</option>
+            <option value="pending">待完成更新</option><option value="unverified">运行待核验</option>
           </select>
         </div>
         <div id="selection" hidden>
@@ -100,6 +102,7 @@
         <button id="open-audit" disabled aria-haspopup="dialog" aria-label="查看 MockRouter 通路审计">MockRouter · 审计</button>
         <span id="occupancy"></span>
         <span id="poll-status"></span><span id="poll-age"></span>
+        <button id="oldest" class="text"></button>
       </section>
       <button id="last-job" class="panel" hidden></button>
       <section id="detail" class="panel">

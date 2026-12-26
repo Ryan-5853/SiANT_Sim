@@ -7,7 +7,7 @@ import { Arbiter } from '../../apps/manager/debug/arbiter.mjs';
 import { Cluster } from '../../apps/manager/cluster.mjs';
 import { Queue } from '../../apps/manager/jobs/queue.mjs';
 import { Journal } from '../../apps/manager/jobs/journal.mjs';
-import { applyEvent } from '../../apps/webui/state.mjs';
+import { applyEvent, versionState } from '../../apps/webui/state.mjs';
 import { focusedJob } from '../../apps/webui/jobs.mjs';
 
 // This test double checks the sequence and injection boundary independently
@@ -97,6 +97,39 @@ test('per-target deployments paginate beyond the dashboard, retain old jobs and 
   assert.equal(next.queue.history('sim-a').events.length, 0);
 });
 
+test('queued plans never renew a diagnostic receipt and exact fresh evidence gates a verified version', t => {
+  const { cluster, queue, request, preview, finish } = rig(t);
+  const target = cluster.get('sim-a');
+  const state = () => versionState(target, cluster.clock());
+  assert.equal(state(), 'build_only');
+  const snapshot = cluster.snapshot();
+  const before = cluster.recent('sim-a').observations;
+  const plan = preview({ target_ids: ['sim-a'] });
+  const job = queue.submit(request(plan));
+  const events = cluster.replay(snapshot.service_id, snapshot.cursor);
+  assert.ok(events.some(e => e.event_type === 'device.planned'));
+  for (const event of events) assert.equal(applyEvent(snapshot, event), 'updated');
+  assert.deepEqual(snapshot.targets[0].pending_update, { job_id: job.job_id, phase: 'queued', count: 1 });
+  assert.deepEqual(snapshot.targets[0].fields, target.fields);
+  assert.deepEqual(cluster.recent('sim-a').observations, before);
+  assert.equal(state(), 'build_mismatch');
+  finish();
+  assert.equal(target.pending_update, null);
+  assert.equal(state(), 'verified');
+  assert.equal(versionState(target, cluster.clock() + 3600000), 'unknown');
+  const observed = changes => cluster.observe('sim-a', 'diagnostic', changes);
+  observed({ running_image_sha256: 'f'.repeat(64) });
+  assert.equal(state(), 'digest_mismatch');
+  observed({ running_image_sha256: target.planned_image_sha256, running_input_sha256: 'b'.repeat(64) });
+  assert.equal(state(), 'digest_mismatch');
+  observed({ running_input_sha256: target.planned_input_sha256, self_check: '模拟自检失败' });
+  assert.equal(state(), 'failed');
+  observed({ self_check: null });
+  assert.equal(state(), 'unknown');
+  cluster.observe('sim-a', 'report', { self_check: '模拟命令自检通过' });
+  assert.equal(state(), 'unknown');
+});
+
 test('an old reservation stays accessible even after the recent list rotates', t => {
   const { cluster, router, preview, request, queue } = rig(t);
   const lease = router.acquire('sim-b', 'console');
@@ -108,10 +141,13 @@ test('an old reservation stays accessible even after the recent list rotates', t
   assert.equal(pending.jobs.some(j => j.job_id === list[0].job_id), false);
   assert.equal(focusedJob(pending).job_id, list[0].job_id);
   assert.equal(focusedJob(pending).status, 'reserved');
+  assert.deepEqual(pending.targets[0].pending_update, { job_id: list[0].job_id, phase: 'queued', count: 27 });
   queue.cancel(list[0].job_id);
+  assert.deepEqual(cluster.get('sim-a').pending_update, { job_id: list[1].job_id, phase: 'queued', count: 26 });
   assert.equal(focusedJob(cluster.snapshot()).job_id, list[1].job_id);
   router.release(lease, lease.token);
   queue.tick();
+  assert.equal(cluster.get('sim-a').pending_update.phase, 'identity');
   assert.equal(focusedJob(cluster.snapshot()).job_id, list[1].job_id);
 });
 

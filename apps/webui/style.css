@@ -97,6 +97,15 @@ main { margin: 0 auto; max-width: 1650px; padding: 25px clamp(20px, 2.7vw, 48px)
 [data-state="FAULT"] { --color:#bd3948; --mark:#f05c67; --tint:#ffedf0; }
 [data-state="STALE"] { --color:#975c0e; --mark:#eba641; --tint:#fff4dd; }
 [data-state="UNKNOWN"] { --color:#65778b; --mark:#94a5b8; --tint:#edf0f6; }
+[data-state="IDLE"] { --color:#52627b; --mark:#6a89a6; --tint:#eef4f9; }
+[data-state="HALTED"] { --color:#8c4910; --mark:#e87725; --tint:#ffefdf; }
+#router #oldest { font-size: 12px; padding: 0; margin-left: 2px; white-space: nowrap; }
+@media (max-width: 1260px) {
+  main #router { flex-wrap: wrap; }
+}
+@media (max-width: 800px) {
+  #router #oldest { grid-column: 1 / -1; justify-self: start; margin: 0; }
+}
 [data-state="all"] { --color:#5262ba; --mark:#5768b2; --tint:#efefff; }
 .toolbar { display: flex; align-items: center; padding: 16px 20px; gap: 10px; }
 .toolbar h2 { margin-right: auto; }

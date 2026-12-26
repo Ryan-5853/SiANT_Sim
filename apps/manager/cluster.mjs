@@ -51,7 +51,8 @@ export class Cluster extends EventEmitter {
         board_revision: 'A', part: 'STM32H723ZET6', profile: 'command',
         mapping_revision: this.revision, uart_role, router_id: 'mock-01',
         expected_uid: `DEMO-UID-${id.slice(-1).toUpperCase()}`,
-        planned_build: 'cmd.042', maintenance: false, revision: '0', fields: {},
+        planned_build: 'cmd.042', planned_image_sha256: null, planned_input_sha256: null,
+        pending_update: null, maintenance: false, revision: '0', fields: {},
         safe_probe: safeProbe,
         refresh: safeProbe ? 'report' : source === 'host' ? 'host' : null,
         refresh_reason: id === 'sim-d' ? '串口用途未知，未声明安全探测能力' : null,
@@ -118,6 +119,12 @@ export class Cluster extends EventEmitter {
         this.publish('alert.raised', id, { revision, source, code: 'DEVICE_FAULT' });
       }
     }
+  }
+
+  planChanged(id) {
+    const target = this.get(id);
+    target.revision = String(BigInt(target.revision) + 1n);
+    this.publish('device.planned', id, target);
   }
 
   maintenance(id, enabled) {

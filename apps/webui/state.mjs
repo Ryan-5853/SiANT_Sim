@@ -36,7 +36,7 @@ export function applyEvent(snapshot, event) {
   }
   const targets = snapshot.targets;
   const index = targets.findIndex(t => t.target_id === event.target_id);
-  if (index < 0 || event.event_type !== 'device.observed') return 'gap';
+  if (index < 0 || !['device.observed', 'device.planned'].includes(event.event_type)) return 'gap';
   snapshot.cursor = event.cursor;
   if (BigInt(event.revision) <= BigInt(targets[index].revision)) return 'duplicate';
   targets[index] = event.payload;
@@ -49,8 +49,27 @@ export function fresh(field, now) {
 
 export function stateOf(target, now) {
   const state = target.fields.state;
-  if (!state?.value) return 'UNKNOWN';
+  if (!['IDLE', 'READY', 'RUNNING', 'FAULT', 'HALTED'].includes(state?.value)) return 'UNKNOWN';
   return fresh(state, now) ? state.value : 'STALE';
+}
+
+export function versionState(target, now) {
+  const current = key => {
+    const f = target.fields[key];
+    return f?.source === 'diagnostic' && fresh(f, now) ? f.value : null;
+  };
+  const build = current('running_build');
+  if (!build || !target.planned_build) return 'unknown';
+  if (build !== target.planned_build) return 'build_mismatch';
+  const expected = [target.planned_image_sha256, target.planned_input_sha256];
+  if (expected.every(value => value == null)) return 'build_only';
+  const observed = [current('running_image_sha256'), current('running_input_sha256')];
+  if (observed.some((v, i) => v && expected[i] && v !== expected[i])) return 'digest_mismatch';
+  if (current('self_check') === '模拟自检失败') return 'failed';
+  if (!expected.every((v,i) => v && v === observed[i]) || current('self_check') !== '模拟命令自检通过') {
+    return 'unknown';
+  }
+  return 'verified';
 }
 
 export function selectedIds(snapshot, boards, targets) {

@@ -49,6 +49,38 @@ async function capture(page, name) {
   if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
 }
 
+test('age, REPORT-only state, exact version and update filters use distinct evidence', async t => {
+  const { page, service: { cluster, queue } } = await open(t, 1440, 960, undefined, '', { tickMs: 0 });
+  const filter = page.locator('#filter');
+  cluster.observe('sim-c', 'report', { state: 'RUNNING' });
+  await page.locator('#sim-c .work').filter({ hasText: '进度未知' }).waitFor();
+  assert.equal(await page.locator('#sim-c progress').isVisible(), false);
+  for (const [state, caption] of [['IDLE', '空闲'], ['HALTED', '已停机']]) {
+    cluster.observe('sim-c', 'report', { state });
+    await filter.selectOption(state);
+    await page.locator('#sim-c .badge').filter({ hasText: caption }).waitFor();
+    assert.equal(await page.locator('#rows tr:visible').count(), 1);
+  }
+  await page.locator('#oldest').click();
+  assert.equal(await filter.inputValue(), 'all');
+  assert.match(await page.locator('#detail-name').innerText(), /MCU 03/);
+  await page.locator('#sim-a .node').click();
+  await filter.selectOption('unverified');
+  await page.locator('#sim-a').waitFor();
+  const plan = queue.preview({ profile: 'command', target_ids: ['sim-a'] });
+  queue.submit({ preview_id: plan.preview_id, plan_digest: plan.plan_digest, idempotency_key: 'version-filter' });
+  await filter.selectOption('pending');
+  await page.locator('#sim-a .different').filter({ hasText: '已排队' }).waitFor();
+  assert.equal(await page.locator('#rows tr:visible').count(), 1);
+  await page.locator('#properties').filter({ hasText: '待完成更新' }).waitFor();
+  for (let i = 0; i < 10; i++) queue.tick();
+  await page.locator('#sim-a').waitFor({ state: 'hidden' });
+  await page.locator('#properties').filter({ hasText: '模拟验证通过' }).waitFor();
+  cluster.observe('sim-a', 'diagnostic', { running_input_sha256: 'f'.repeat(64) });
+  await filter.selectOption('version');
+  await page.locator('#sim-a .different').filter({ hasText: '摘要不符' }).waitFor();
+});
+
 test('host drain is visible before selection and a later callback cannot reopen the MCU', async t => {
   const { page, service } = await open(t);
   const { cluster, queue, router } = service;

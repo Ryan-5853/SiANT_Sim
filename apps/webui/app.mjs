@@ -1,4 +1,4 @@
-import { applyEvent, fresh, selectedIds, stateOf } from './state.mjs';
+import { applyEvent, fresh, selectedIds, stateOf, versionState } from './state.mjs';
 import { Terminal } from './terminal.mjs';
 import { Jobs } from './jobs.mjs';
 import { Configuration } from './configuration.mjs';
@@ -10,7 +10,9 @@ const $ = selector => document.querySelector(selector);
 const icon = id => `<svg class="icon ${id}" aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`;
 const text = (el, value) => { if (el.textContent !== String(value)) el.textContent = value; };
 const names = { all: '全部节点', RUNNING: '运行中', READY: '就绪', FAULT: '故障', STALE: '数据过期',
-  UNKNOWN: '无数据', MAINTENANCE: '维护中' };
+  UNKNOWN: '无数据', IDLE: '空闲', HALTED: '已停机', MAINTENANCE: '维护中' };
+const versions = { unknown: '运行待核验', build_only: '仅版本号相符', verified: '模拟验证通过',
+  build_mismatch: '版本号不符', digest_mismatch: '摘要不符', failed: '自检失败' };
 const sources = { host: 'Host 事件', report: '串口 REPORT', diagnostic: '启动诊断' };
 const roles = { console: '独立控制台', siant: 'SiANT 命令口', unknown: '用途未知' };
 const selected = new Set();
@@ -245,7 +247,7 @@ function checkbox(box, ids) {
   box.disabled = !ids.length;
 }
 
-function drawRow(t, state, different) {
+function drawRow(t, state, version) {
   const branch = $('#tree-' + t.target_id);
   branch.classList.toggle('active', focus === t.target_id);
   branch.dataset.state = state;
@@ -259,22 +261,30 @@ function drawRow(t, state, different) {
   text(part('.badge span'), t.maintenance ? '维护中' : names[state]);
   const work = part('.work');
   work.className = 'work';
+  const progress = state === 'RUNNING' && !t.maintenance && fresh(fields.progress, now()) &&
+    fields.progress.source === fields.state.source && Number.isFinite(fields.progress.value);
   let summary = '无活动任务';
   if (t.maintenance) summary = t.host?.state === 'draining' ? 'Host 排空中' : '模拟维护';
   else if (state === 'RUNNING') {
     work.classList.add('task');
-    summary = `${fields.task.value} · ${fields.progress.value}%`;
-    part('progress').value = fields.progress.value;
+    const task = fresh(fields.task, now()) && fields.task.source === fields.state.source ? fields.task.value : '任务未上报';
+    summary = progress ? `${task} · ${fields.progress.value}%` : task + ' · 进度未知';
+    if (progress) part('progress').value = fields.progress.value;
   } else if (state === 'FAULT') {
     work.classList.add('alert');
-    summary = fields.fault?.value ?? '故障原因未知';
+    summary = fresh(fields.fault, now()) && fields.fault.source === fields.state.source ?
+      fields.fault.value : '故障原因未知';
   } else if (state === 'STALE') summary = `上次${names[fields.state.value]}`;
   else if (state === 'UNKNOWN') summary = '无数据';
   text(work, summary);
-  part('progress').hidden = state !== 'RUNNING' || t.maintenance;
+  part('progress').hidden = !progress;
   const build = fields.running_build;
   text(part('.firmware'), build?.value ? build.value + (fresh(build, now()) ? '' : ' (过期)') : '未知');
-  part('.different').hidden = !different;
+  const planned = t.pending_update;
+  const label = planned ? (planned.phase === 'queued' ? '已排队' : '更新中')
+    : ['build_only', 'verified'].includes(version) ? '' : versions[version];
+  text(part('.different'), label);
+  part('.different').hidden = !label;
   text(part('.origin'), sources[fields.state?.source] ?? '无数据');
   text(part('.age'), age(fields.state));
   text(part('.time'), fields.state ? clock(fields.state.received_at_ms) : '—');
@@ -294,15 +304,20 @@ function drawDetails() {
       ['端点', `0x${t.endpoint.toString(16).padStart(2, '0')} · ${roles[t.uart_role]}`],
       ['身份核验', snapshot.routers[0]?.confirmed_target === focus ? '模拟回读通过' : '待选路核验'],
     ], [
-      ['通信链路', value('communication', v => v === 'online' ? '可达' : '不可达')],
-      [t.maintenance ? '上次状态' : '设备状态', value('state', s => names[s])],
+      ['通信链路', value('communication', v => v === 'online' ? '可达' : v === 'offline' ? '不可达' : '未知')],
+      [t.maintenance ? '上次状态' : '设备状态', value('state', s => names[s] ?? names.UNKNOWN)],
       ['观测来源', f.state ? `${source} · 有效期 ${f.state.ttl_ms / 1000} 秒` : '无数据'],
       ['温度', value('temperature')],
     ], [
       ['计划固件', t.planned_build], ['最近写入', value('last_written')],
       ['运行版本', value('running_build')], ['最近自检', value('self_check')],
+      ['版本核对', versions[versionState(t, now())]],
     ],
   ];
+  if (t.pending_update) {
+    const update = t.pending_update;
+    sections[2].push(['待完成更新', `${update.count} 项 · ${update.job_id.slice(0,8)}`]);
+  }
   if (f.axi) {
     sections[1].push(['容量', `AXI ${value('axi', b => b / 1024 + ' KiB')} · DTCM ${value('dtcm', b => b / 1024 + ' KiB')}`]);
   }
@@ -350,6 +365,10 @@ function drawRouter() {
   text($('#poll-status'), `${node(poll.target_id)} · ${poll.pending ? '等待刷新' : poll.paused ? '轮询暂停' :
     '只读轮询 ' + poll.period_ms / 1000 + ' 秒'}`);
   text($('#poll-age'), poll.measured_ms === null ? '实际周期待测' : `上轮间隔 ${(poll.measured_ms / 1000).toFixed(1)} 秒`);
+  const oldest = snapshot.targets.reduce((a,b) =>
+    (a.fields.state?.received_at_ms ?? -Infinity) <= (b.fields.state?.received_at_ms ?? -Infinity) ? a : b);
+  text($('#oldest'), `最久未刷新 · ${oldest.name} · ${age(oldest.fields.state)} ›`);
+  $('#oldest').onclick = () => choose(oldest.target_id, true);
   terminal.update(snapshot, now());
   jobs.update(snapshot, online);
 }
@@ -370,14 +389,16 @@ function draw() {
   for (const t of snapshot.targets) {
     const state = t.maintenance ? 'MAINTENANCE' : stateOf(t, now());
     counts[state] = (counts[state] ?? 0) + 1;
-    const build = t.fields.running_build;
-    const different = fresh(build, now()) && build.value !== t.planned_build;
+    const version = versionState(t, now());
+    const different = ['build_mismatch','digest_mismatch'].includes(version);
+    const unverified = ['unknown', 'failed', 'build_only'].includes(version);
     const searchable = `${t.name} ${t.target_id} ${t.board_id} 计算板 ${t.board_id.slice(1)} ${t.mcu_slot}`;
     const match = searchable.toLowerCase().includes(query)
-      && (filter === 'all' || filter === state || (filter === 'version' && different));
+      && (filter === 'all' || filter === state || (filter === 'version' && different) ||
+        (filter === 'unverified' && unverified) || (filter === 'pending' && !!t.pending_update));
     $('#' + t.target_id).hidden = !match;
     if (match) visible.push(t.target_id);
-    drawRow(t, state, different);
+    drawRow(t, state, version);
   }
   const maintenance = !!counts.MAINTENANCE || filter === 'MAINTENANCE';
   $('#metrics').classList.toggle('has-maintenance', maintenance);

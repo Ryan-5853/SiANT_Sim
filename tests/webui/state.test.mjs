@@ -35,6 +35,14 @@ test('age comes from the source receipt, including after disconnect, not browser
   assert.equal(a.fields.running_build.received_at_ms, 52000);
 });
 
+test('REPORT states include idle and halted, undeclared states stay unknown', () => {
+  const cluster = new Cluster();
+  for (const value of ['IDLE', 'HALTED', 'UNDECLARED']) {
+    cluster.observe('sim-c', 'report', { state: value });
+    assert.equal(stateOf(cluster.get('sim-c'), cluster.clock()), value === 'UNDECLARED' ? 'UNKNOWN' : value);
+  }
+});
+
 test('incremental revisions skip duplicates and detect cursor or service gaps', () => {
   const cluster = new Cluster({ historySize: 2 });
   cluster.cursor = 9007199254740993n;

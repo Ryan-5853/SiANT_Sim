@@ -58,6 +58,7 @@ export class Queue {
   #previews = new Map();
   #jobs = new Map();
   #unpublished = new WeakSet();
+  #pending = new Map();
   #held = null;
 
   constructor(cluster, router, { journal = new Journal(), firmware = new Firmware() } = {}) {
@@ -68,6 +69,7 @@ export class Queue {
     for (const job of journal.history()) {
       this.#jobs.set(job.job_id, job);
       this.#restore(job);
+      this.#updatePlans(job, true, false);
     }
     this.#summarize();
     this.#reserve();
@@ -77,11 +79,36 @@ export class Queue {
     this.cluster.jobs = [...this.#jobs.values()].reverse().slice(0, 25).map(summary);
   }
 
+  #updatePlans(job, created, notify = true) {
+    for (const item of job.items) {
+      const target = this.cluster.targets.get(item.target_id);
+      if (!target) continue;
+      if (created) {
+        target.planned_build = item.artifact.build_id;
+        target.planned_image_sha256 = item.artifact.image_sha256;
+        target.planned_input_sha256 = item.artifact.input_sha256;
+      }
+      // Keep all open reservations, including jobs that have rotated off the
+      // dashboard. Completing an older job must not hide its successor.
+      let pending = this.#pending.get(item.target_id);
+      if (!pending) this.#pending.set(item.target_id, pending = new Map());
+      if (terminal.includes(item.phase)) pending.delete(job.job_id);
+      else pending.set(job.job_id, item.phase);
+      const current = pending.entries().next().value;
+      const prior = target.pending_update;
+      const next = current ? { job_id: current[0], phase: current[1], count: pending.size } : null;
+      target.pending_update = next;
+      if (notify && (created || prior?.job_id !== next?.job_id || prior?.phase !== next?.phase ||
+          prior?.count !== next?.count)) this.cluster.planChanged(item.target_id);
+    }
+  }
+
   #save(job, item = null, key = null) {
     job.revision = String(BigInt(job.revision) + 1n);
     if (key) this.db.create(job, key);
     else this.db.save(job);
     this.#jobs.set(job.job_id, job);
+    this.#updatePlans(job, !!key);
     this.#summarize();
     this.cluster.publish('job.changed', item?.target_id ?? null, summary(job));
     // Each saved job revision can include several steps. Send their small
@@ -130,7 +157,6 @@ export class Queue {
       if (!this.cluster.targets.has(item.target_id)) continue;
       if (item.phase === 'review' || item.failed_maintenance) this.cluster.maintenance(item.target_id, true);
       if (item.phase === 'passed') this.cluster.maintenance(item.target_id, false);
-      this.cluster.get(item.target_id).planned_build = item.artifact.build_id;
       for (const [key, field] of Object.entries(item.diagnostics ?? {})) {
         this.cluster.observe(item.target_id, 'diagnostic', { [key]: field.value }, field.at_ms, false);
       }
@@ -282,10 +308,6 @@ export class Queue {
     }
     if (job.items.every(item => item.skip)) job.status = 'completed';
     this.#save(job, null, key);
-    for (const item of job.items) {
-      this.cluster.get(item.target_id).planned_build = item.artifact.build_id;
-      this.cluster.observe(item.target_id, 'diagnostic', {});
-    }
     this.#reserve();
     return this.get(job.job_id);
   }

@@ -317,6 +317,16 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 
 REST 仅接受固定接口路径和允许的字段。含查询字符串、重复 JSON 键、非有限数值或超深嵌套的请求返回 400。刷新不接受设备字段覆盖，终端操作只用原目标、用途与会话代次。令牌由授权头或私有订阅携带，禁止放进 URL。WebSocket 升级仅接受一次服务 ID 与游标，订阅也拒绝重复键。`node --test tests/webui/api.test.mjs tests/webui/events.test.mjs` 覆盖拒绝后无选路、无数据发送和客户端分离。
 
+## UI4 · 观测时效与计划版本
+
+设备总览的“最久未刷新”可跳转到最早收到运行状态的目标。REPORT 可显示空闲和已停机。运行中的任务名称、进度及故障说明仅使用同一来源且未过期的观测。没有任务进度时不显示进度条。
+
+“固件不一致”筛选版本、镜像或配置摘要不符的目标。“运行待核验”包含诊断过期、仅版本相同和自检失败。只有未过期的模拟诊断同时给出匹配的运行版本、镜像和配置摘要以及通过的命令自检时，才标为模拟验证通过。
+
+“待完成更新”按每个目标的未结束任务筛选。快照的 `pending_update` 给出最早未结束任务、阶段与总数。计划变更通过 `device.planned` 发布，不刷新观测时间。取消、排队、完成和重启恢复均以持久化作业为准。
+
+Linux 120 项网页测试和 7 项相关 CTest 通过。可用 `node --test --test-name-pattern='exact version|old reservation|queued plans|REPORT states' tests/webui/{browser,jobs,state}.test.mjs` 复核。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
