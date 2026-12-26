@@ -12,6 +12,61 @@ const common = ['rows', 'macs', 'instructions', 'gemv_calls', 'request_frames', 
   'data_read_bytes', 'data_write_bytes', 'ddr_read_bytes', 'ddr_write_bytes',
   'cpu_busy_ns', 'dma_busy_ns', 'overlap_ns', 'wait_ns'];
 
+const causes = ['cpu', 'wait', 'dma', 'frame_serial', 'ddr_contention',
+  'port_busy', 'window_not_ready', 'barrier', 'idle'];
+const metric = n => Number.isFinite(n) && n >= 0;
+const close = (a, b) => Math.abs(a - b) <= 1e-11 * Math.max(1, Math.abs(b));
+
+function primary(row, expected) {
+  if (row.primary_ns == null) return null;
+  const values = row.primary_ns;
+  check(object(values) && Object.keys(values).length === causes.length &&
+    causes.every(k => nonnegative(values[k])) && nonnegative(expected) &&
+    causes.reduce((n, k) => n + values[k], 0) === expected, 'primary_ns');
+  return fields(values, causes);
+}
+
+// Exclusive primary times sum to simulated node-time. Resource busy times
+// overlap and must never be added to, or substituted for, this partition.
+function accounting(hardware, result, nodes) {
+  const elapsed = result.sim_time_ns;
+  const count = hardware.node_count;
+  const primary_ns = primary(result, nonnegative(elapsed) ? elapsed * count : null);
+  if (primary_ns || nodes.some(n => n.primary_ns)) {
+    check(primary_ns && nodes.length === count && nodes.every(n => n.primary_ns) &&
+      causes.every(k => nodes.reduce((n, row) => n + row.primary_ns[k], 0) === primary_ns[k]),
+    'primary_ns.nodes');
+  }
+  const dispatch = hardware.host?.dispatch_ns ?? null;
+  check(dispatch === null || (nonnegative(dispatch) && dispatch <= 1000000000), 'host.dispatch_ns');
+  const counters = {
+    primary_ns, dispatch_ns: dispatch,
+    ...fields(result, ['host_dispatches', 'host_dispatch_busy_ns', 'host_dispatch_wait_ns',
+      'longest_window_ns', 'effective_macs', 'executed_macs', 'weight_read_bytes', 'distinct_weight_bytes']),
+    ...fields(result, ['host_dispatch_utilization'], fraction),
+    ...fields(result, ['effective_macs_per_second', 'cpu_busy_max_over_mean', 'weight_read_factor'], metric),
+  };
+  const { host_dispatches: starts, host_dispatch_busy_ns: busy, host_dispatch_utilization: usage,
+    longest_window_ns: longest, effective_macs: effective, effective_macs_per_second: rate } = counters;
+  if (longest != null && nodes.length === count && nodes.every(n => n.longest_window_ns != null)) {
+    check(longest === Math.max(...nodes.map(n => n.longest_window_ns)), 'longest_window_ns');
+  }
+  if (busy != null) {
+    check(nonnegative(elapsed) && busy <= elapsed, 'host_dispatch_busy_ns');
+    if (usage != null && elapsed) check(close(usage, busy / elapsed), 'host_dispatch_utilization');
+    if (starts != null && dispatch != null) {
+      const charge = BigInt(starts) * BigInt(dispatch);
+      // One started dispatch can be truncated at the run's deadline.
+      check(BigInt(busy) <= charge && (result.status === 'OK' ? BigInt(busy) === charge :
+        BigInt(busy) + BigInt(dispatch) >= charge), 'host_dispatches');
+    }
+  }
+  if (rate != null && effective != null && elapsed > 0) {
+    check(close(rate, effective * 1e9 / elapsed), 'effective_macs_per_second');
+  }
+  return counters;
+}
+
 function summary(manifest, result) {
   const { experiment, hardware, units } = manifest;
   check(manifest.schema_version === '0.1' && object(experiment) && object(hardware), 'manifest');
@@ -52,9 +107,10 @@ function summary(manifest, result) {
     check(object(row) && nonnegative(row.node) && row.node < count && !seen.has(row.node), 'node');
     seen.add(row.node);
     return {
-      node: row.node,
+      node: row.node, primary_ns: primary(row, result.sim_time_ns),
       ...fields(row, [...common, 'first_row', 'end_ns', 'compute_busy_ns', 'dma_queue_ns',
-        'uart_busy_ns', 'longest_dma_ns', 'peak_axi_bytes', 'peak_dtcm_bytes']),
+        'uart_busy_ns', 'longest_dma_ns', 'peak_axi_bytes', 'peak_dtcm_bytes', 'longest_window_ns',
+        'axi_high_water_bytes', 'axi_valid_bytes', 'axi_gap_bytes', 'dtcm_high_water_bytes', 'dtcm_valid_bytes']),
       ...fields(row, ['cpu_utilization', 'dma_utilization', 'overlap_fraction'], fraction),
     };
   });
@@ -65,6 +121,7 @@ function summary(manifest, result) {
   // summaries cross the API. No raw vectors, command frames, build or paths.
   return {
     available: true, source: 'siant-sim', measured_hardware: false, ...costs,
+    ...accounting(hardware, result, byNode),
     id, workload: experiment.workload, mode, status, schedule: result.schedule ?? null,
     node_count: count, nodes: byNode.sort((a, b) => a.node - b.node),
     numeric_checked: checked, numeric_valid: checked ? numeric.numeric_valid : null,

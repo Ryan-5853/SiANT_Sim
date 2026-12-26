@@ -19,6 +19,7 @@
 .timeline-lane [data-channel="control"] rect, .timeline-lane [data-channel="control_endpoint"] rect { fill: #675dc1; }
 .timeline-lane [data-channel="window"] rect { fill: #6094a3; stroke: white; stroke-width: .7; }
 .timeline-lane [data-channel="wait"] rect { fill: #e7a03c; }
+.timeline-lane [data-channel="host_dispatch"] rect { fill: #b55b95; }
 .timeline-lane svg rect.interrupted { fill: #c63a48; }
 .timeline-lane svg rect.inspected, .timeline-lane svg rect:hover { fill: #102642; stroke: #102642; stroke-width: 2; }
 .time-scale > div { display: flex; justify-content: space-between; }

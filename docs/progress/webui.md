@@ -453,6 +453,14 @@ Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对�
 - `GET /api/v1/firmware/cubemx-report` 返回 `acceptance_sha256`、`boot_sha256`、`groups`。四组各两项，切换组时保留 RX 通道。HAL 基础板只有生成与链接证据。OSPI 工程的 Flash 与临时 M7 绑定镜像的 Flash、DTCM 分开显示。仅命令工程可在另行配置 `--cubemx-root` 时申请受限重建，默认只读。
 - 可用 `SIANT_WEBUI_SUITE=<套件根目录> node --test --test-name-pattern='H723 suite' tests/webui/{cube-suite,browser}.test.mjs` 核对。浏览器测试使用进程内替身检查重建入口归属，不执行生成。截图见 `tests/webui/test-results/cubemx-suite.png` 和 `cubemx-suite-mobile.png`。
 
+## P3 至 P6 · 主因统计与 Host 派发
+
+载入带 `primary_ns` 的既有实验目录时，“节点耗时主因”按全体或单节点展示九类互斥时长。检查每个节点之和等于虚拟时长，全体各项等于对应节点之和。CPU、DMA 原始占用可重叠，单列展示。有效与执行乘加、最长窗口、AXI 和 DTCM 有效字节、高水位按报告给出。没有对应字段的历史报告仍按原样读取。
+
+`host_dispatches` 统计已开始的派发，允许计入仿真终点被中断的最后一次。区分共享 Host 的忙时、累计排队和请求帧数。时间线在提供真实区间时加入 Host 全局轨道，并核对其始终属于第 0 次尝试，累计忙时和次数与摘要一致。模型首个位置中止且无有效数值输出时不宣称已经完成计算。
+
+可选 `SIANT_WEBUI_METRICS` 指向含 `p3-w8a8`、`tiny-dense`、`paired` 的目录，`SIANT_WEBUI_HOST` 指向含 `p3`、`p3-stop`、`tiny`、`paired`、`decoder-stop` 的目录。运行 `node --test --test-name-pattern='primary|Host dispatch' tests/webui/{metrics,browser}.test.mjs`。截图见 `tests/webui/test-results/simulation-causes.png` 和 `simulation-causes-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

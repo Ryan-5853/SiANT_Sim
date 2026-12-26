@@ -1,8 +1,9 @@
 import { check, fields, hasEntry, nonnegative, object, readJSON } from './report-files.mjs';
 
-const laneOrder = ['control', 'ddr', 'uart_tx', 'uart_rx', 'cpu', 'data', 'wait', 'control_endpoint', 'mcu_endpoint'];
+const services = ['host_dispatch', 'control', 'ddr', 'uart_tx', 'uart_rx', 'cpu', 'data', 'wait'];
+const laneOrder = [...services, 'control_endpoint', 'mcu_endpoint'];
 const windowTrack = /^window-(0|[1-9]\d?)$/;
-const global = key => key === 'control' || key === 'ddr' || windowTrack.test(key);
+const global = key => key === 'host_dispatch' || key === 'control' || key === 'ddr' || windowTrack.test(key);
 const bounds = (event, duration) => nonnegative(event.start_ns) && nonnegative(event.end_ns) &&
   event.end_ns >= event.start_ns && nonnegative(duration) && event.end_ns <= duration;
 
@@ -32,6 +33,10 @@ function builder(report, kind) {
     if (kind === 'trace') {
       function matches(value, node, key) {
         if (value != null) check(value === (tracks.get(`${node}:${key}`)?.busy_ns ?? 0), 'timeline.total');
+      }
+      matches(report.host_dispatch_busy_ns, null, 'host_dispatch');
+      if (report.host_dispatch_busy_ns > 0 && report.host_dispatches != null) {
+        check(report.host_dispatches === tracks.get('null:host_dispatch')?.events.length, 'timeline.host_dispatches');
       }
       matches(report.ddr_busy_ns, null, 'ddr');
       matches(report.control_busy_ns, null, 'control');
@@ -86,15 +91,17 @@ export function timelines(dir, manifest, results, reports) {
     check(raw.ph === 'X' && ['service', 'wait', 'window'].includes(raw.cat) && object(arg) &&
       nonnegative(arg.repetition) && arg.repetition > 0 && arg.repetition <= builders.length &&
       typeof raw.name === 'string' &&
-      /^(?:[A-Z][A-Z0-9_.]{0,47}|request_start|response_start|generation [0-9]{1,12})$/.test(raw.name),
+      /^(?:[A-Z][A-Z0-9_.]{0,47}|host_dispatch_start|request_start|response_start|generation [0-9]{1,12})$/.test(raw.name),
     'trace.event');
     const i = arg.repetition - 1;
     const resource = arg.resource ?? raw.tid;
     const window = windowTrack.exec(resource);
     check(typeof resource === 'string' && (window
       ? raw.cat === 'window' && arg.window === Number(window[1]) && arg.window < reports[i].window_count
-      : laneOrder.slice(0, 7).includes(resource) && raw.cat === (resource === 'wait' ? 'wait' : 'service')),
+      : services.includes(resource) && raw.cat === (resource === 'wait' ? 'wait' : 'service')),
     'trace.resource');
+    check(resource === 'host_dispatch' ? raw.name === 'host_dispatch_start' && arg.attempt === 0 :
+      raw.name !== 'host_dispatch_start', 'trace.dispatch');
     const event = fields(arg, ['start_ns', 'end_ns', 'node', 'batch', 'instruction', 'block',
       'window', 'generation', 'bytes', 'attempt']);
     check(raw.ts === event.start_ns / 1000 && raw.dur === (event.end_ns - event.start_ns) / 1000 &&

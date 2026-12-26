@@ -117,6 +117,12 @@ function nodeLine(n) {
   if (n.uart_busy_ns != null) extra.append(field('UART 忙时', millis(n.uart_busy_ns)),
     field('DMA 排队', millis(n.dma_queue_ns)), field('最长 DMA', millis(n.longest_dma_ns)),
     field('结束时刻', millis(n.end_ns)));
+  if (n.axi_valid_bytes != null || n.dtcm_valid_bytes != null) {
+    extra.append(field('AXI 高水位', unit(n.axi_high_water_bytes, 'B')), field('AXI 有效', unit(n.axi_valid_bytes, 'B')),
+      field('DTCM 高水位', unit(n.dtcm_high_water_bytes, 'B')), field('DTCM 有效', unit(n.dtcm_valid_bytes, 'B')));
+  }
+  if (n.longest_window_ns != null) extra.append(field('最长窗口', unit(n.longest_window_ns, 'ns')));
+  if (n.axi_gap_bytes != null) extra.append(field('AXI 空隙', unit(n.axi_gap_bytes, 'B')));
   line.append(row, extra);
   return line;
 }
@@ -135,6 +141,92 @@ function nodes(r) {
   } else {
     panel.append(el('p', 'run-note', '此报告未提供分节点统计。CPU、DMA 占用和等待时间未知。'));
   }
+  return panel;
+}
+
+const causes = {
+  cpu: 'CPU 运行', wait: '等待 DMA', dma: 'DMA 传输', frame_serial: '帧串行传输',
+  ddr_contention: 'DDR 争用', port_busy: '端口忙', window_not_ready: '窗口未就绪',
+  barrier: '同步等待', idle: '空闲',
+};
+
+function causePanel(run) {
+  const root = el('section', 'panel run-causes');
+  const head = el('div', 'run-heading');
+  head.append(el('h2', '', '节点耗时主因'), el('span', '', '选择一行查看分项'));
+  const tracks = el('div', 'cause-tracks');
+  const detail = el('div', 'cause-detail');
+  detail.setAttribute('aria-live', 'polite');
+  const legend = el('div', 'cause-legend');
+  root.append(head, tracks, detail, legend);
+  function track(title, times) {
+    const row = el('button', 'cause-track');
+    const total = Object.values(times).reduce((n, v) => n + v, 0);
+    const chart = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    chart.setAttribute('viewBox', '0 0 1000 20');
+    chart.setAttribute('preserveAspectRatio', 'none');
+    chart.setAttribute('aria-hidden', 'true');
+    let start = 0;
+    for (const key of Object.keys(causes)) {
+      if (!times[key]) continue;
+      const rect = document.createElementNS(chart.namespaceURI, 'rect');
+      rect.classList.add('cause-' + key);
+      rect.setAttribute('x', start * 1000 / total);
+      rect.setAttribute('width', times[key] * 1000 / total);
+      rect.setAttribute('height', 20);
+      const info = document.createElementNS(chart.namespaceURI, 'title');
+      info.textContent = causes[key] + ' · ' + unit(times[key], 'ns');
+      rect.append(info);
+      chart.append(rect);
+      start += times[key];
+    }
+    const largest = Object.keys(causes).reduce((a, b) => times[a] >= times[b] ? a : b);
+    const top = total ? causes[largest] + ' ' + percent(times[largest] / total) : '无耗时';
+    row.append(el('strong', '', title), chart, el('span', '', top));
+    row.onclick = () => {
+      for (const button of tracks.children) button.setAttribute('aria-pressed', String(button === row));
+      detail.textContent = title + ' · 合计 ' + unit(total, 'ns');
+      const parts = Object.entries(causes).map(([key, label]) => {
+        const line = el('div', 'cause-' + key);
+        const share = times[key] / total;
+        const ratio = share > 0 && share < 0.0001 ? '<0.01%' : percent(share);
+        line.append(el('span', '', label), el('b', '', total ? ratio : '—'),
+          el('small', '', unit(times[key], 'ns')));
+        return line;
+      });
+      legend.replaceChildren(...parts);
+    };
+    tracks.append(row);
+  }
+  track('全体节点', run.primary_ns);
+  for (const n of run.nodes) track('节点 ' + n.node, n.primary_ns);
+  tracks.firstChild.click();
+  root.append(el('p', 'run-note', '各主因互斥，合计为虚拟耗时 × 节点数。CPU 与 DMA 占用可重叠。Host 派发计入同步等待。'));
+  return root;
+}
+
+function accountingPanel(r) {
+  const panel = el('section', 'panel run-accounting');
+  const title = el('div', 'run-heading');
+  title.append(el('h2', '', '计算与 Host 派发'));
+  const compute = el('div', 'run-extra');
+  compute.append(field('有效乘加', num(r.effective_macs)), field('执行乘加', num(r.executed_macs)),
+    field('有效吞吐', r.effective_macs_per_second == null ? '未知' :
+      (r.effective_macs_per_second / 1e6).toFixed(3) + ' MMAC/s'),
+    field('最长窗口', unit(r.longest_window_ns, 'ns')));
+  if (r.kind !== 'model') {
+    const multiple = n => n == null ? '未知' : n.toFixed(3) + ' ×';
+    compute.append(field('读取权重', unit(r.weight_read_bytes, 'B')),
+      field('去重后权重', unit(r.distinct_weight_bytes, 'B')),
+      field('权重读取倍数', multiple(r.weight_read_factor)),
+      field('CPU 忙时最大值 / 均值', multiple(r.cpu_busy_max_over_mean)));
+  }
+  panel.append(title, compute);
+  const dispatch = el('div', 'run-extra dispatch');
+  dispatch.append(field('单次派发设定', unit(r.dispatch_ns, 'ns')), field('派发开始', unit(r.host_dispatches, '次')),
+    field('派发占用 · ' + percent(r.host_dispatch_utilization), unit(r.host_dispatch_busy_ns, 'ns')),
+    field('累计排队', unit(r.host_dispatch_wait_ns, 'ns')));
+  panel.append(dispatch, el('p', 'run-note', '开始次数含中途停止的派发。占用计至仿真终点，累计排队包含仍在等待的请求。实际发出的请求帧数见流量。'));
   return panel;
 }
 
@@ -246,6 +338,8 @@ function panels(api, run, path) {
   const cards = [overview(run)];
   if (run.cost_profile) cards.push(costPanel(run.cost_profile, run.cost_defaults));
   if (run.kind === 'model') cards.push(...modelPanels(api, run, path));
+  if (run.primary_ns) cards.push(causePanel(run));
+  if (run.primary_ns || run.host_dispatches != null || run.effective_macs != null) cards.push(accountingPanel(run));
   if (run.timeline) cards.push(timeline(api, run, path));
   return [...cards, nodes(run), resources(run)];
 }

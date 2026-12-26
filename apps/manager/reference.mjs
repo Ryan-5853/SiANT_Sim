@@ -46,7 +46,10 @@ export function decoder(manifest, result, report) {
     /^[a-f0-9]{40}$/.test(m.revision) && hash(m.image?.sha256) && nonnegative(m.image.bytes) &&
     m.image.bytes > 0 && (report.model.image_bytes == null || report.model.image_bytes === m.image.bytes),
   'decoder.model');
-  const work = !['probe', 'reset'].includes(result.stop_reason);
+  // A deadline can end the first position before a numerical result is produced.
+  const interrupted = report.status !== 'OK' && result.stop_reason === 'error' &&
+    report.past === 0 && !report.generated_ids.length && result.executed_numeric === false;
+  const work = !['probe', 'reset'].includes(result.stop_reason) && !interrupted;
   check(result.executed_numeric === (report.mode !== 'timing' && work) &&
     result.numeric_checked === false && result.numeric_valid === null &&
     nonnegative(result.batch_count), 'decoder.execution');

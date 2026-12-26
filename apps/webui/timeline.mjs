@@ -1,4 +1,5 @@
 const labels = {
+  host_dispatch: 'Host 派发',
   control: '共享控制口', ddr: '共享 DDR', data: 'DMA', cpu: 'CPU', uart_tx: 'UART TX',
   uart_rx: 'UART RX', wait: '等待 DMA', control_endpoint: '控制端点', mcu_endpoint: 'MCU 端点',
 };

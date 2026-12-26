@@ -8,6 +8,7 @@ import { createManager } from '../../apps/manager/server.mjs';
 import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
+import { metricsFixture } from './metrics-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
 import { channelFixture, decoderFixture, ledgerFixture, longFixture, rowFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
@@ -483,6 +484,29 @@ test('model Timing labels replay, excludes numerics and never loads layers', asy
   assert.deepEqual(details, []);
   await page.evaluate(() => scrollTo(0,0));
   if (matrix) await capture(page, 'simulation-model-replay-mobile');
+});
+
+test('primary timing chart selects per-node intervals and includes Host dispatch without changing device state', async t => {
+  const report = process.env.SIANT_WEBUI_HOST ? process.env.SIANT_WEBUI_HOST + '/p3' : metricsFixture(t).directory;
+  const { page, service } = await open(t, 1440, 990, report, '/#/simulation', { tickMs: 0 });
+  const causes = page.locator('.run-causes');
+  await causes.waitFor();
+  assert.equal(await causes.locator('.cause-track').count(), 5);
+  assert.equal(await causes.locator('.cause-legend div').count(), 9);
+  assert.equal(await causes.locator('[aria-pressed=true] strong').innerText(), '全体节点');
+  assert.match(await page.locator('.run-accounting').innerText(), /400\s*ns/);
+  await causes.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top - 70));
+  await capture(page, 'simulation-causes');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await causes.locator('.cause-track').nth(3).click();
+  assert.match(await causes.locator('.cause-detail').innerText(), /节点 2 · 合计/);
+  await causes.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top - 60));
+  await capture(page, 'simulation-causes-mobile');
+  await page.locator('.run-node').first().locator('summary').click();
+  assert.match(await page.locator('.run-node').first().innerText(), /AXI 有效/);
+  await page.locator('#sim-timeline summary').click();
+  await page.locator('.timeline-lane').filter({ hasText: 'Host 派发' }).first().waitFor();
+  assert.equal(service.router.adapter.history.length, 0);
 });
 
 test('resource timeline keeps round identity, exact intervals and keyboard navigation', async t => {

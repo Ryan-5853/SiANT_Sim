@@ -117,6 +117,41 @@
   #simulation-view footer { gap: 12px; font-size: 11px; }
   .run-empty { padding: 16px; }
 }
+.run-causes { --gutter: 22px; }
+.cause-tracks, .cause-legend { padding-inline: var(--gutter); display: grid; gap: 4px; }
+.cause-track { display: grid; align-items: center; grid-template-columns: 68px minmax(0,1fr) 145px; padding: 6px 9px; gap: 10px; border-radius: 6px; text-align: left; border: 1px solid transparent; }
+.cause-track svg { display: block; width: 100%; height: 16px; border-radius: 4px; background: #ecf0f6; }
+.cause-track[aria-pressed=true], .cause-track:hover { background: #f1f6ff; border-color: #bed4f3; }
+.cause-track[aria-pressed=true] strong { color: #1959bb; }
+.cause-track span { text-align: right; font-variant-numeric: tabular-nums; }
+.cause-cpu { --tint: #3869ca; }
+.cause-wait { --tint: #e8a13f; }
+.cause-dma { --tint: #20a699; }
+.cause-frame_serial { --tint: #7560bf; }
+.cause-ddr_contention { --tint: #c95b7e; }
+.cause-port_busy { --tint: #297897; }
+.cause-window_not_ready { --tint: #80a941; }
+.cause-barrier { --tint: #405375; }
+.cause-idle { --tint: #c8d3e1; }
+.cause-track rect { fill: var(--tint); }
+.cause-detail { margin: 15px var(--gutter) 6px; font-weight: 600; font-size: 13px; }
+.cause-legend { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 26px; padding-bottom: 12px; }
+.cause-legend > div { display: grid; grid-template-columns: 9px 1fr auto; gap: 1px 7px; padding: 7px 0; align-items: center; border-top: 1px solid var(--line); }
+.cause-legend > div::before { content: ''; height: 9px; border-radius: 3px; background: var(--tint); }
+.cause-legend small { grid-column: 2 / -1; font-family: var(--mono); }
+.run-accounting .run-extra { padding-block: 12px; }
+.run-accounting .dispatch { background: white; }
+@media (max-width: 840px) {
+  .run-causes { --gutter: 14px; }
+  .cause-track { grid-template-columns: 52px minmax(0,1fr) 113px; gap: 5px; padding: 7px; font-size: 12px; }
+  .cause-track svg { height: 13px; }
+  #simulation-report .cause-track span { font-size: 11px; }
+  .cause-legend { grid-template-columns: 1fr; }
+  .cause-legend > div { grid-template-columns: 8px minmax(76px,1fr) 50px minmax(110px,1.4fr); gap: 4px; padding: 5px 0; }
+  #simulation-report .cause-legend span, .cause-legend b { font-size: 12px; }
+  .cause-legend small { grid-column: auto; text-align: right; font-size: 11px; }
+  .cause-legend b { text-align: right; }
+}
 @media (max-width: 360px) {
   .run-node summary { column-gap: 12px; }
   .run-node summary .run-name { gap: 4px; }
