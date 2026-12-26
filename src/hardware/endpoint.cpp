@@ -155,6 +155,8 @@ Bytes Endpoint::complete(Check execution) {
             return finish(report());
         case Op::nop:
             break;
+        default:
+            throw std::logic_error("instruction escaped preflight");
         }
     }
     if (!execution) {
