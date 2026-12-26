@@ -215,7 +215,7 @@ sha256sum "$run/rebuilt/siant-command.bin"
 printf 'Output directory %s\n' "$run"
 ```
 
-### 最新验收
+### 早期命令节点验收
 
 `9b9fe31` 位于集成基线 `fbfd32d` 之后，加入了命令节点能力拒绝测试。默认 node0 构建已重新生成。该版本 BIN 为 4464 B，SHA-256 为 `0b4ab99e679f4fe2d706b8d18bee76bbdb3028002676eaac3462876d98e730ab`，输入摘要为 `e204f12a77c79140fe782de84a31c1d759d566e972abcd3d462639f65879661f`。新版在提高时钟前回读各域分频和 USART 时钟选择，启用串口前检查 BRR。实际分频选择比较相邻候选产生的波特率相对误差。验收不将名义频率视为实物测量。
 
@@ -227,4 +227,41 @@ printf 'Output directory %s\n' "$run"
 
 本页修改后样例的输入摘要为 `1ed8ff0fbd133e5e0dd20e4e3ae0228e3c28067e4ca58c4bce7a19e4932754ae`。预览与构建的硬件参数和资源表一致。把源码复制到另一干净目录独立构建、执行核验器并逐字节比较后，BIN 和 HEX 均相同。此时 BIN 的 SHA-256 是 `27bd62957d8ed6dc2f0b23bb2a9117e2ab4414b37386c0e721a750998b7843c5`。
 
-当前部署流程只提供工具替身，面板只接原生样例。真实目标适配需要指定板型、供电与接线、选项字节、身份、可写区域、路由协议和明确部署授权。未验证 MCU 上电、SWD 读回、UART 通信、外部交换端口或实际推理。CubeMX 导入与重生成和 FW5 数据通路仍待接入。
+此前部署流程只提供工具替身，面板只接原生样例。真实目标适配需要指定板型、供电与接线、选项字节、身份、可写区域、路由协议和明确部署授权。未验证 MCU 上电、SWD 读回、UART 通信、外部交换端口或实际推理。
+## FW4 只读导入与独立资源核验
+
+`f4c4315` 加入 `import-ioc` 和 `preview-project`。读取文件或 stdin 文本时，仅将明确支持的设置交给原生解析器。示例 `configs/boards/h723-lab.ioc` 用来测试导入，有 36 个字段带行号映射、4 个未映射项。它没有经过 CubeMX 重生成。原始文件仍由用户管理，预览不会启动生成器、解析用户工程路径或回显未映射项的值。文件上限 128 KiB、4096 行，stdin JSON 上限 256 KiB。需要明确写出 H723ZETx、LQFP144、USART3 的两个信号引脚、波特率和两个 DMA1 Stream。已知的供电、时钟、串口格式、中断及 DMA 约束出现冲突时拒绝导入。报告内 `ioc.assumed` 列出未由原文直接给出的示例板字段，`ioc.unmapped` 列出未映射的键名和行号。检查这些差异后才适合将候选参数用于原生模板。
+
+```sh
+set -eu
+run=$(mktemp -d)
+fw=tools/firmware/siant-fw
+"$fw" import-ioc --input configs/boards/h723-lab.ioc --output "$run/candidate" > "$run/report.json"
+python3 - "$run/report.json" <<'PY' > "$run/selection.json"
+import json, sys
+r = json.load(open(sys.argv[1]))
+print(json.dumps({k: r[k] for k in ("schema_version", "sample", "settings")}))
+PY
+"$fw" preview-project < "$run/selection.json" > "$run/project.zip"
+python3 -m zipfile -e "$run/project.zip" "$run/export"
+cmake -S "$run/export/project" -B "$run/rebuilt" -G Ninja
+cmake --build "$run/rebuilt"
+python3 "$run/export/project/verify.py" "$run/rebuilt" > "$run/verified.json"
+printf 'Output directory %s\n' "$run"
+```
+
+同一预览请求重复生成的 ZIP 字节一致，只含 `project/` 下的原生源码和清单。测试会将解压后独立编译的 BIN 与 HEX 同候选板型直接构建的对应文件逐字节比较。示例导入和源码归档不会开放编译、外部工具或部署入口。原生输入摘要会随生成工具源码变动，早期摘要仅用于所列版本。
+
+`verify-st` 以 [ST 官方 STM32CubeH7 v1.13.1](https://github.com/STMicroelectronics/STM32CubeH7/tree/v1.13.1) 及其固定的 CMSIS Device、HAL 子模块为依据，使用 [ST 公开引脚数据 DB.6.0.180](https://github.com/STMicroelectronics/STM32_open_pin_data/tree/STM32CubeMX-DB.6.0.180) 的芯片和复用 XML。这两份 XML 与 [DB.6.0.190](https://github.com/STMicroelectronics/STM32_open_pin_data/tree/STM32CubeMX-DB.6.0.190) 逐字节一致。导入字段参照 [ST 的 H723ZG 板配置示例](https://github.com/STMicroelectronics/STM32_open_pin_data/blob/master/boards/G75_Nucleo_NUCLEO-H723ZG_STM32H723ZGT_Board_AllConfig.ioc)，芯片与容量仍按 ZE 锁定。仅在本机已有这两套官方数据时启用下列测试，普通构建无需下载依赖。厂商目录应包含 `pin-data/mcu` 与 `STM32Cube_FW_H7_V1.13.1/Drivers`。后者取标签 `v1.13.1`，按该标签锁定版本初始化 `Drivers/CMSIS/Device/ST/STM32H7xx` 和 `Drivers/STM32H7xx_HAL_Driver` 子模块。工具先核对 XML 和 190 份头文件摘要，再将匹配的头文件复制到临时目录供 Arm 编译器检查。仓库不收录厂商包。
+
+```sh
+set -eu
+fw=tools/firmware/siant-fw
+"$fw" verify-st --vendor-root out/st --target configs/targets/node0.json
+"$fw" verify-st --vendor-root out/st --input configs/boards/h723-lab.ioc
+cmake -S tests/firmware -B build/fw-st -DSIANT_FW_ST_ROOT="$PWD/out/st" -DSIANT_FW_BUILD_TESTS=ON
+cmake --build build/fw-st -j2
+ctest --test-dir build/fw-st --output-on-failure -j3
+```
+
+ST 数据确认 STM32H723ZETx 的 LQFP144 封装和 512 KiB Flash。USART3 的 PD8/PD9、PB10/PB11、PC10/PC11 均为 AF7，实体脚位分别是 77/78、69/70、111/112。核验覆盖 SWD、HSE、NRST 和 DMA1 八个 Stream 的中断号、DMAMUX 映射，以及 RCC、PWR、USART、Flash 和 SRAM 地址等 68 项编译期检查。测试还会故意改变 IRQ、AF 和包文件，确认校验失败。这里只核实芯片资源及模板采用的常量，不能确定实际接线、晶振、硅版本或选项字节，`generator_verified`、`hardware_verified` 和 `deployable` 均保持 false。

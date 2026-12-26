@@ -12,12 +12,19 @@ from project import build, generate, identity, protect_project, toolchain
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False, description="SiANT H723 合成命令板离线工具，不连接设备")
     parser.add_argument("action", choices=["check", "generate", "build", "mock-stage", "preview",
-                                           "preview-project", "import-ioc"])
+                                           "preview-project", "import-ioc", "verify-st"])
     parser.add_argument("--target", type=Path, help="目标 JSON")
     parser.add_argument("--output", type=Path, help="输出到新目录或空目录")
     parser.add_argument("--input", type=Path, help="本机 .ioc 文件，只读")
+    parser.add_argument("--vendor-root", type=Path, help="本机固定版本 STM32CubeH7 与 pin-data 根目录")
     args = parser.parse_args()
     try:
+        if args.action == "verify-st":
+            from st_check import verify_st
+            sys.stdout.write(encode(verify_st(args.vendor_root, args.target, args.input, args.output)))
+            return 0
+        if args.vendor_root is not None:
+            raise Invalid("ARGUMENT", "vendor-root", "该操作不接收厂商包路径")
         if args.action == "import-ioc":
             from ioc import import_ioc
             if args.target is not None:

@@ -28,3 +28,9 @@ add_test(NAME firmware.preview COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_
 set_tests_properties(firmware.preview PROPERTIES LABELS "firmware;offline;fw-config;fw-preview" TIMEOUT 90)
 add_test(NAME firmware.ioc COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_ioc.py" -v)
 set_tests_properties(firmware.ioc PROPERTIES LABELS "firmware;offline;fw-config;fw-preview;fw-ioc" TIMEOUT 90)
+set(SIANT_FW_ST_ROOT "" CACHE PATH "Optional local pinned ST pin-data + STM32CubeH7 1.13.1 tree")
+if(SIANT_FW_ST_ROOT)
+  add_test(NAME firmware.st COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_st.py"
+           "${SIANT_FW_ST_ROOT}" -v)
+  set_tests_properties(firmware.st PROPERTIES LABELS "firmware;offline;fw-build;fw-st" TIMEOUT 90)
+endif()
