@@ -49,7 +49,7 @@ def fixed(obj, path, **values):
         choose(obj[key], f"{path}.{key}", value)
 
 
-def load(path, kind, keys):
+def parse_json(raw, kind, path):
     def pairs(items):
         result = {}
         for key, value in items:
@@ -62,11 +62,17 @@ def load(path, kind, keys):
         raise ValueError(f"非法数字 {value}")
 
     try:
-        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=pairs,
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs,
                           parse_constant=reject, parse_float=reject)
         json.dumps(data, ensure_ascii=False).encode("utf-8")
     except (ValueError, RecursionError) as exc:
         raise Invalid("JSON", kind, f"{path} 无效 UTF-8 JSON，{exc}") from exc
+    return data
+
+
+def load(path, kind, keys):
+    try:
+        data = parse_json(path.read_bytes(), kind, path)
     except OSError as exc:
         raise Invalid("INPUT", kind, f"{path} 读取失败，{exc}", status=5) from exc
     fields(data, kind, "schema_version " + keys)
