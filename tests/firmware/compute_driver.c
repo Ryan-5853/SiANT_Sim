@@ -78,7 +78,8 @@ int main(void)
 {
     static char line[2 * DDR_BYTES + 64];
     uint8_t request[FW_REQUEST_BYTES], reply[FW_REPLY_BYTES];
-    lab_init();
+    if (!lab_init())
+        return 2;
     while (fgets(line, sizeof line, stdin)) {
         if (!strchr(line, '\n') && !feof(stdin)) {
             int c;

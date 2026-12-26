@@ -75,6 +75,7 @@ static inline struct fw_check fields(const struct fw_instruction *inst, unsigned
     return check(OK, 0);
 }
 
+struct fw_backend fw_compute_backend(struct fw_compute *node);
 struct fw_check fw_layout(const struct fw_instruction *inst, struct fw_layout *layout);
 struct fw_check fw_kernel(struct fw_endpoint *ep, const struct fw_instruction *inst);
 #endif

@@ -1,6 +1,6 @@
 /* This ELF is exclusively for QEMU's MPS2 AN500 memory layout. It never
  * contains an H723 boot vector, peripheral driver or physical transport. */
-#include "mock_fabric.h"
+#include "hal_scenarios.h"
 
 extern const uint8_t fixture[], fixture_end[];
 extern uint32_t bss_start[], bss_end[], stack_top[];
@@ -43,8 +43,7 @@ static int test(unsigned kind, uint32_t address, uint32_t size, const uint8_t *r
                 uint32_t sent, const uint8_t *expect, uint32_t expected)
 {
     if (kind == 'I') {
-        lab_init();
-        return 1;
+        return lab_init();
     }
     if (kind == 'W') {
         if (address >= DDR_BYTES || sent > DDR_BYTES - address)
@@ -85,6 +84,13 @@ static _Noreturn void boot_m7(void)
     number(cpuid);
     if (((cpuid >> 4) & 0xfffu) != 0xc27u)
         stop(3);
+    int failed_line = hal_scenarios();
+    if (failed_line) {
+        host_message(4, "HAL line ");
+        number((uint32_t)failed_line);
+        stop(5);
+    }
+    host_message(4, "HAL checks OK\n");
     const uint8_t *p = fixture;
     while (p < fixture_end) {
         ++step;

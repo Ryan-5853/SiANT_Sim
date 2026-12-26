@@ -314,6 +314,8 @@ static struct fw_result execute(struct fw_compute *node, const uint8_t *raw, uns
             pending.index = j;
             pending.event = i.a[4];
             result = node->port.start(node->port.context, &pending.t, data_at(ep, i.a[0]));
+            if (result.code && pending.t.load)
+                validity(ep, pending.local, 0);
             if (!result.code) {
                 pending.active = 1;
                 if (!pending.event)
@@ -371,10 +373,15 @@ void fw_compute_init(struct fw_compute *node, uint8_t node_id, struct fw_pool ax
     clear_queries(node, 0);
 }
 
+struct fw_backend fw_compute_backend(struct fw_compute *node)
+{
+    return (struct fw_backend){node, FW_MAX_RECORDS, node->ep.pools[0].bytes, node->ep.pools[1].bytes,
+                               clear_queries, batch};
+}
+
 size_t fw_compute_request(struct fw_compute *node, const uint8_t *data, size_t length,
                           uint8_t reply[FW_REPLY_BYTES])
 {
-    struct fw_backend backend = {node, FW_MAX_RECORDS, node->ep.pools[0].bytes, node->ep.pools[1].bytes,
-                                 clear_queries, batch};
+    struct fw_backend backend = fw_compute_backend(node);
     return fw_dispatch(&node->ep, data, length, reply, &backend);
 }

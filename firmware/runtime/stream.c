@@ -17,8 +17,9 @@ static void consume(struct fw_stream *s, unsigned n)
     }
 }
 
-size_t fw_stream_take(struct fw_stream *s, struct fw_endpoint *ep, uint32_t now,
-                      uint32_t timeout, uint8_t out[FW_REPLY_BYTES])
+size_t fw_stream_dispatch(struct fw_stream *s, struct fw_endpoint *ep, uint32_t now,
+                          uint32_t timeout, uint8_t out[FW_REPLY_BYTES],
+                          const struct fw_backend *backend)
 {
     while (s->used) {
         if (s->bytes[0] != 0x53 || (s->used >= 2 && s->bytes[1] != 0x41)) {
@@ -43,7 +44,8 @@ size_t fw_stream_take(struct fw_stream *s, struct fw_endpoint *ep, uint32_t now,
         }
         if (s->used < expected)
             break;
-        size_t n = fw_request(ep, s->bytes, expected, out);
+        size_t n = backend ? fw_dispatch(ep, s->bytes, expected, out, backend)
+                           : fw_request(ep, s->bytes, expected, out);
         if (n) {
             consume(s, expected);
             return n;
@@ -52,4 +54,10 @@ size_t fw_stream_take(struct fw_stream *s, struct fw_endpoint *ep, uint32_t now,
         consume(s, 1);
     }
     return 0;
+}
+
+size_t fw_stream_take(struct fw_stream *s, struct fw_endpoint *ep, uint32_t now,
+                      uint32_t timeout, uint8_t out[FW_REPLY_BYTES])
+{
+    return fw_stream_dispatch(s, ep, now, timeout, out, NULL);
 }

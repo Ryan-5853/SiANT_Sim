@@ -132,18 +132,20 @@ def run(folder, *args, timeout=30):
 
 def library(folder):
     objects = []
-    for name in ("command", "compute", "layout", "kernels"):
+    for name in ("command", "stream", "compute", "layout", "kernels", "port_hal"):
         obj = name + ".o"
         run(folder, "arm-none-eabi-gcc", *FLAGS, "-c", RUNTIME / (name + ".c"), "-o", obj)
         objects.append(obj)
     run(folder, "arm-none-eabi-ar", "rcsD", "libsiant-compute.a", *objects)
-    # Retain both public entry points and all math dependencies. This link-only
+    # Retain the command stream and compute entry points and all math dependencies. This link-only
     # check has no boot vector, startup code or physical IO.
     run(folder, "arm-none-eabi-gcc", *ARCH, "-nostdlib", "-Wl,-e,fw_compute_request,-u,fw_compute_init",
+        "-Wl,-u,fw_hal_init,-u,fw_hal_take,-u,fw_stream_push",
         "-Wl,--gc-sections,--build-id=none,-Map=check.map", "libsiant-compute.a", "-lm", "-lc", "-lgcc",
         "-o", "check.elf")
     symbols = run(folder, "arm-none-eabi-nm", "check.elf")
-    for symbol in ("fw_compute_init", "fw_compute_request", "fw_kernel", "fw_layout", "fw_crc32"):
+    for symbol in ("fw_compute_init", "fw_compute_request", "fw_kernel", "fw_layout", "fw_crc32",
+                   "fw_hal_init", "fw_hal_take", "fw_stream_push", "fw_stream_dispatch"):
         if not re.search(r" T " + symbol + "$", symbols, re.M):
             raise RuntimeError("Missing linked symbol " + symbol)
     if run(folder, "arm-none-eabi-nm", "-u", "check.elf").strip():
@@ -191,12 +193,12 @@ def replay(folder, driver, root, tapes):
     result = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     log = result.stderr + result.stdout
     fail = re.search("FAIL ([0-9a-f]{8})", log)
-    if fail:
+    if fail and int(fail[1], 16):
         index = int(fail[1], 16) - 1
         print("Failure", index, repr(Recorder.actions[index])[:500], file=sys.stderr)
-    if result.returncode or f"PASS {len(Recorder.actions):08x}" not in log:
+    if result.returncode or "HAL checks OK" not in log or f"PASS {len(Recorder.actions):08x}" not in log:
         raise RuntimeError("MPS2 replay failed: " + log)
-    return dict(machine="mps2-an500", tapes=summaries, actions=len(Recorder.actions), cpuid=re.search("CPUID ([0-9a-f]{8})", log)[1],
+    return dict(machine="mps2-an500", hal_checks=True, mcu_transport="byte_stream", tapes=summaries, actions=len(Recorder.actions), cpuid=re.search("CPUID ([0-9a-f]{8})", log)[1],
                 fixture_sha256=sha256(data).hexdigest(), elf_sha256=sha256((folder / "lab.elf").read_bytes()).hexdigest())
 
 
