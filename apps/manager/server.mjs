@@ -7,12 +7,14 @@ import { Cluster, Problem } from './cluster.mjs';
 import { Arbiter } from './debug/arbiter.mjs';
 import { Queue } from './jobs/queue.mjs';
 import { defaultJournal } from './jobs/journal.mjs';
+import { previewConfiguration } from './preview.mjs';
 
 const routes = new Map([
   ['/', 'index.html'], ['/style.css', 'style.css'], ['/app.mjs', 'app.mjs'],
   ['/state.mjs', 'state.mjs'], ['/icons.svg', 'icons.svg'],
   ['/terminal.mjs', 'terminal.mjs'], ['/terminal.css', 'terminal.css'],
   ['/jobs.mjs', 'jobs.mjs'], ['/jobs.css', 'jobs.css'],
+  ['/configuration.mjs', 'configuration.mjs'], ['/configuration.css', 'configuration.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
 
@@ -78,11 +80,18 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000, stageMs 
     const session = /^\/api\/v1\/sessions\/([\w-]+)(?:\/(messages|renew))?$/.exec(path);
     const preview = path === '/api/v1/deployments/preview';
     const deploy = path === '/api/v1/deployments';
-    if ((req.method === 'POST' && (refresh || session || preview || deploy || job?.[2] || path === '/api/v1/sessions')) ||
+    const configuration = path === '/api/v1/firmware/preview';
+    if ((req.method === 'POST' && (configuration || refresh || session || preview || deploy || job?.[2] || path === '/api/v1/sessions')) ||
         (req.method === 'DELETE' && session && !session[2])) {
       const data = await body(req);
       if (data.mode !== 'mock' || data.inventory_revision !== cluster.revision) {
         throw new Problem(409, 'REVISION', '模拟模式或清单版本不符，请更新快照');
+      }
+      if (configuration) {
+        if (Object.keys(data).some(key => !['mode', 'inventory_revision', 'settings'].includes(key))) {
+          throw new Problem(400, 'UNKNOWN_FIELD', '预览仅允许登记样例的配置字段');
+        }
+        return json(res, previewConfiguration(data.settings));
       }
       if (preview || deploy || job) {
         const allowed = new Set(['mode', 'inventory_revision', ...(preview
@@ -115,7 +124,9 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000, stageMs 
   }
 
   const server = createServer((req, res) => handle(req, res).catch(error => {
-    if (error instanceof Problem) json(res, { code: error.code, message: error.message }, error.status);
+    if (error instanceof Problem) {
+      json(res, { code: error.code, message: error.message, details: error.details }, error.status);
+    }
     else {
       console.error(error);
       json(res, { code: 'INTERNAL', message: '管理服务内部错误' }, 500);

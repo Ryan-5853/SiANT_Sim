@@ -1,6 +1,7 @@
 import { applyEvent, fresh, selectedIds, stateOf } from './state.mjs';
 import { Terminal } from './terminal.mjs';
 import { Jobs } from './jobs.mjs';
+import { Configuration } from './configuration.mjs';
 
 const $ = selector => document.querySelector(selector);
 const icon = id => `<svg class="icon ${id}" aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`;
@@ -16,6 +17,7 @@ let snapshot, socket, retry, serverAt, localAt, watchdog, generation = 0;
 let focus, online = false, requestInFlight = false;
 const terminal = new Terminal({ api, sendSubscription: data => socket.send(JSON.stringify(data)) });
 const jobs = new Jobs(api, () => selection().length ? selection() : [focus]);
+const configuration = new Configuration(api);
 
 const clock = time => new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
 function age(field) {
@@ -42,7 +44,7 @@ async function api(path, data, method = 'POST', token) {
   if (token) opts.headers.Authorization = 'Bearer ' + token;
   const response = await fetch('/api/v1' + path, opts);
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.message), { code: result.code });
+  if (!response.ok) throw Object.assign(new Error(result.message), { code: result.code, details: result.details });
   return result;
 }
 
@@ -56,6 +58,7 @@ function setConnection(connected, message = '') {
     drawDetails();
     terminal.connection(snapshot, connected);
     jobs.update(snapshot, online);
+    configuration.update(snapshot.inventory_revision, online);
   }
 }
 

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/terminal.css">
   <link rel="stylesheet" href="/jobs.css">
+  <link rel="stylesheet" href="/configuration.css">
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
@@ -49,6 +50,7 @@
       <section class="panel devices">
         <div class="toolbar">
           <h2>节点状态 <span id="matches"></span></h2>
+          <button id="open-configuration" class="button"><svg class="icon"><use href="/icons.svg#board"/></svg>外设预览</button>
           <button id="open-jobs" class="button"><svg class="icon"><use href="/icons.svg#box"/></svg>模拟更新</button>
           <label class="search"><svg class="icon"><use href="/icons.svg#search"/></svg>
             <input type="search" id="query" aria-label="搜索设备" placeholder="搜索板卡或 MCU">
@@ -192,6 +194,41 @@
           <button id="cancel-job" class="button" hidden>安全停止</button>
           <button id="review-job" class="button" hidden>复核并解除隔离</button>
           <button id="retry-job" class="button primary" hidden>重新预检已选项</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="configuration" aria-label="外设配置预览">
+    <div class="toolbar">
+      <h2><svg class="icon"><use href="/icons.svg#board"/></svg>外设配置预览</h2>
+      <div class="sim">合成样例 · 离线</div>
+      <button id="close-configuration" aria-label="关闭配置预览"><svg class="icon"><use href="/icons.svg#close"/></svg></button>
+    </div>
+    <div class="config-body">
+      <div class="config-intro">
+        <strong>h723-lab · node0 · STM32H723ZET6</strong>
+        <p>仅校验登记样例并导出 JSON。修改不影响设备清单或模拟更新任务。</p>
+      </div>
+      <div class="config-grid">
+        <section>
+          <h3>USART3 命令口 <button class="text" id="reset-configuration">恢复样例</button></h3>
+          <div id="settings"></div>
+          <button id="check-configuration" class="button primary">检查配置</button>
+        </section>
+        <section>
+          <h3>资源检查 <span id="config-status" role="status"></span></h3>
+          <div id="config-error" role="alert" hidden></div>
+          <div id="resources"></div>
+        </section>
+      </div>
+      <div id="config-result" hidden>
+        <details id="config-diff">
+          <summary id="change-summary"></summary>
+          <div id="changes"></div>
+        </details>
+        <div class="config-foot">
+          <small id="config-hash"></small>
+          <button id="export-configuration" class="button"><svg class="icon"><use href="/icons.svg#export"/></svg>导出 JSON</button>
         </div>
       </div>
     </div>
