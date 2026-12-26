@@ -30,4 +30,6 @@ void malformed();
 void sequence();
 void batch();
 void control();
+void clock();
+void retry();
 } // namespace test
