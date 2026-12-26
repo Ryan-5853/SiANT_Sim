@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "target_id": "node0",
+  "node_id": 0,
+  "board": "../boards/h723-lab.json",
+  "firmware": "../firmware/command.json"
+}

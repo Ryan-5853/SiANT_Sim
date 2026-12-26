@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Linux offline firmware CLI."""
+import argparse
+import sys
+from pathlib import Path
+
+from config import Invalid, encode, export, publish
+from h723 import check
+
+
+def main():
+    parser = argparse.ArgumentParser(description="SiANT H723 合成命令板离线工具，不连接设备")
+    parser.add_argument("action", choices=["check"])
+    parser.add_argument("--target", type=Path, required=True, help="目标 JSON")
+    parser.add_argument("--output", type=Path, help="输出到新目录或空目录")
+    args = parser.parse_args()
+    try:
+        report = check(args.target)
+        if args.output:
+            with publish(args.output) as folder:
+                export(folder, report)
+        sys.stdout.write(encode(report))
+        return 0
+    except (Invalid, OSError) as exc:
+        if isinstance(exc, OSError):
+            exc = Invalid("IO", "output", str(exc), status=5)
+        sys.stderr.write(encode(dict(schema_version=1, ok=False, error=exc.error)))
+        return exc.status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
