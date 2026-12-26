@@ -1,5 +1,6 @@
 # Keep the simulator build independent of the MCU and browser toolchains.
 set(endpoint_drivers "$<TARGET_FILE:siant-endpoint-test>")
+set(compute_drivers --driver "$<TARGET_FILE:siant-compute-test>")
 set(simulator "${CMAKE_BINARY_DIR}/bin/siant-sim")
 set(suite "${CMAKE_CURRENT_SOURCE_DIR}")
 
@@ -31,10 +32,20 @@ endif()
 
 if(SIANT_TEST_FIRMWARE)
     list(APPEND endpoint_drivers "$<TARGET_FILE:siant-fw-endpoint>")
+    list(APPEND compute_drivers --driver "$<TARGET_FILE:siant-fw-compute>")
     add_test(NAME integration.board
         COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_board.py" "${simulator}" ${endpoint_drivers})
     set_tests_properties(integration.board PROPERTIES LABELS "fw-config;integration" TIMEOUT 90)
 endif()
+
+add_test(NAME integration.tiny_replay
+    COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/experiments/replay_tiny.py"
+            --simulator "${simulator}" ${compute_drivers})
+set_tests_properties(integration.tiny_replay PROPERTIES LABELS "p4;p7;integration" TIMEOUT 180)
+
+add_test(NAME integration.lab_vectors
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_lab_vectors.py")
+set_tests_properties(integration.lab_vectors PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
 
 add_test(NAME integration.isa
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_endpoints.py" ${endpoint_drivers})
