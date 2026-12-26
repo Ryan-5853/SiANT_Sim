@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -30,6 +31,17 @@ struct Result {
     std::array<float, hidden> output{};   // before the block residual
 };
 
+// Projection counters include actual rounded-down tail tiles. These
+// exclude state transfers, KV reads, and any reference-only data.
+struct Projections {
+    std::uint64_t tiles = 0, macs = 0, maximum_bytes = 0;
+    void record(std::size_t elements) {
+        ++tiles;
+        macs += elements;
+        if (4 * elements > maximum_bytes) maximum_bytes = 4 * elements;
+    }
+};
+using BeforeCommit = std::function<void(const Result&)>;
 struct Traffic {
     std::uint64_t tiles = 0, state_read_bytes = 0, state_written_bytes = 0;
     std::uint64_t history_read_bytes = 0, history_written_bytes = 0;
@@ -56,7 +68,9 @@ void delta_head(Input query, Input key, Input value, float beta, float decay,
 class LinearBlock {
 public:
     explicit LinearBlock(Index columns);
-    Result step(Input x, const LinearWeights& weights, Fault fault = {});
+    Result step(Input x, const LinearWeights& weights, Fault fault = {},
+                const BeforeCommit& finish = {});
+    Projections projections() const { return projections_; }
     Index past() const { return past_; }
     Index columns() const { return columns_; }
     Input state() const { return banks_[past_ % 2].state; }
@@ -70,18 +84,22 @@ private:
     std::array<Bank, 2> banks_;
     Index columns_ = 0, past_ = 0;
     Traffic traffic_;
+    Projections projections_;
     std::vector<float> scratch_;
 };
 
 class FullBlock {
 public:
     explicit FullBlock(Index capacity);
-    Result step(Input x, const FullWeights& weights, bool fail_before_commit = false);
+    Result step(Input x, const FullWeights& weights, bool fail_before_commit = false,
+                const BeforeCommit& finish = {});
+    Projections projections() const { return projections_; }
     Index past() const { return past_; }
     Input keys() const { return Input(keys_).first(past_ * kv_width); }
     Input values() const { return Input(values_).first(past_ * kv_width); }
 private:
     Index capacity_ = 0, past_ = 0;
+    Projections projections_;
     std::vector<float> keys_, values_;
 };
 } // namespace siant::qwen

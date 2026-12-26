@@ -36,7 +36,10 @@ add_executable(siant-sim-engine apps/simulator/main.cpp apps/simulator/gemv.cpp
 target_link_libraries(siant-sim-engine PRIVATE siant_core)
 
 # Independent numeric experiment. Do not link it into the ISA v0.1 engine.
-add_library(siant_qwen_experiment STATIC src/experimental/qwen.cpp)
+# The freestanding kernels are a C11 subset. Compile them as C++ in this
+# project so the normal simulation still needs only a C++ toolchain.
+set_source_files_properties(src/experimental/qwen_kernels.c PROPERTIES LANGUAGE CXX)
+add_library(siant_qwen_experiment STATIC src/experimental/qwen.cpp src/experimental/qwen_kernels.c)
 target_include_directories(siant_qwen_experiment PUBLIC include)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(siant_qwen_experiment PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
