@@ -2,7 +2,7 @@
 
 ## 当前可复现范围
 
-Linux 已验证 H723 合成 command 板的配置、独立交叉构建、离线模拟阶段以及原生面板预览。下文给出[预览导出与独立复建](#预览导出与独立复建)。历史提交的体积与摘要保留在对应验收记录中。当前版本数据见[最新验收](#最新验收)。未接板、未执行下载、未验证真实运行，不提供真实部署入口。
+Linux 已验证 H723 合成 command 板、独立交叉构建、离线演练、原生预览和 CubeMX 生成资源。独立计算端点在宿主 C 与 QEMU Cortex-M7 上验证。下文给出[预览导出与独立复建](#预览导出与独立复建)。历史提交的体积与摘要保留在对应验收记录中。当前版本数据见[最新验收](#最新验收)。未接板、未执行下载、未验证真实运行，不提供真实部署入口。
 
 ## FW1 合成命令板
 
@@ -300,3 +300,38 @@ ctest --test-dir build/fw-cubemx --output-on-failure -j4
 真实生成日志、种子文件、展开配置和项目文件均在 Linux 本地，不打包进仓库。工具读取原始配置的 `RCC.PLLSource` 和工程的 `RCC.PLLSourceVirtual`，核实生成代码实际选择 HSE。`saveext` 另写出的 `RCC.PLLSource.Ext` 仅表示默认项。校验包含三份 .ioc 的有效配置、CMake 器件、引脚 CSV 的 144 个脚位、链接器物理区域、启动向量、唯一 USER CODE 2 挂接点、HAL 初始化顺序、USART3、DMA 与中断绑定。两份内置 DB.6.0.181 XML 分别锁定摘要后，按候选引脚核对 ST 公开 XML，另用固定 H7 包编译检查常量。未运行生成项目中的脚本。该静态检查只覆盖约定的生成形态，不能替代全程序语义验证。
 
 Linux 已验证三个独立运行目录。每组均通过 88 项 HAL 文本核对及 68 项 Arm 编译检查。`pll1` 报告 4 项已知差异，分别为 GPIO 上拉、速度、DMA 仲裁优先级及未启用的 PLL1 Q 分频。`matched` 与 `rx2` 都在这四项与模板一致，后者只把接收改至 Stream2，发射仍为 Stream1。各日志记有 6 条断网目录检索错误与 71 条警告。工具只对这一特定 ST 目录连接错误例外计数，拒绝其他错误、迁移提示和不完整结束。三个目录也分别通过了源码及导入字段损坏、CSV、日志异常测试。核验成功的 `generator_verified=true` 仅表示该次 Linux 生成的资源通过检查。SiANT 命令固件仍由原生工程独立构建，`native_runtime_linked=false`、`hardware_verified=false`、`deployable=false`。网页或单个文件的 `import-ioc` 始终不提供生成器验证结论。`preview-project` 可额外接收最后复核的 `expected_input_sha256`，不符即报 STALE_PREVIEW 并停止导出。
+
+## FW5 可移植数据及计算运行时
+
+`70284cf` 增加 `fw_compute_request`。入口与 command 共用字节解析、CRC、运行代、序号及最近一帧重放，但各自使用独立的指令能力。命令镜像仍然只接受 NOP、HALT、RESET、REPORT、COPY 和 FILL。数据端点还支持同步与异步 LOAD/STORE、WAIT、SIGNAL 及 ISA §4 的全部 15 个计算 op。C 运行时不接收 DDR 地址，不引用外部权重，数据只通过 `fw_port` 操作完整窗口票据。没有配置端口时拒绝窗口传输。
+
+整批预检先模拟有效区、窗口使用、缓存行和八个事件槽，不改写本地池。仅允许一笔在途 DMA，WAIT 前即使通道空闲仍保留事件锁。专用于测试的 Fabric 有 1 MiB DDR 和两个 64 KiB 窗口。只有 FLUSH 才能提交写回，端点换代后测试 DDR 需要重新初始化。数值按小端字节解码，关闭融合乘加和 fast-math，逐项检查 I8 禁用值、I32 溢出、量化尺度、I4 行尾、活动注意力查询和失效输出。活动查询表上限是 16 项，满时拒绝新的 FIRST。内核不分配张量临时区，SOFTMAX 使用输出存储中间值，ATT_STEP 原地更新显式状态。
+
+```sh
+set -eu
+cmake -S tests/firmware -B build/fw-compute -DCMAKE_BUILD_TYPE=Release -DSIANT_FW_BUILD_TESTS=ON
+cmake --build build/fw-compute -j4
+ctest --test-dir build/fw-compute -R '^firmware\.compute' --output-on-failure
+python3 tests/firmware/test_compute.py build/fw-compute/siant-fw-compute -v
+```
+
+宿主驱动 `siant-fw-compute` 接收一行一个十六进制请求，端点 0 为计算节点，128 为模拟控制队列。辅助命令 `W 字节偏移 hex` 写入测试 DDR，`R 字节偏移 长度` 和 `L 逻辑地址 长度` 观察可见的 DDR 或本地数据。数值参数采用十进制。测试专用 `FAULT` 注入下一次 DMA 故障，`STATS` 返回 DDR 读、DDR 写、DMA 读、DMA 写的累计字节。ISA §7.2 结果为 `0000104100002041`，重复帧后统计仍为 `36 8 36 8`。这些入口没有真实设备访问能力。
+
+### 最新验收
+
+`d68b7d0` 在 Ubuntu 22.04 amd64 的 Arm GCC 10.3.1 上交叉编译四个 C 文件和数学依赖。无启动向量的链接检查得到 10996 B 代码、1080 B 已初始化数据，不含调用者须提供的池、位图、节点结构、传输适配器或驱动缓冲区。最大单函数静态栈帧为 976 B，不代表调用链峰值。该提交的纯 command 镜像仍为 4688 B，`70284cf` 构建 SHA-256 为 `4fbc7e3af4304f20028498c29027381c728a576f6368e2fe9fd6a494c88715d9`。对 10 项端点测试另外启用了 AddressSanitizer 和 UndefinedBehaviorSanitizer，全部通过。
+
+模拟器使用 [QEMU MPS2 AN500 的 Cortex-M7 模型](https://www.qemu.org/docs/master/system/arm/mps2.html)，核对运行时读出的 CPU 型号，并通过受限的 [semihosting](https://www.qemu.org/docs/master/about/emulation.html#semihosting) 输出自检状态。QEMU 仅运行由当前测试编译的 ELF，使用 bubblewrap 断网、只读加载软件和该 ELF，关闭串口、监视器和用户配置。MPS2 的 4 MiB SRAM 容纳了额外的模拟 DDR 与窗口。这里没有复现 H723 的片上总线、外设或实测性能。
+
+测试平台采用 Ubuntu Jammy amd64 的 qemu-system-arm 6.2+dfsg-2ubuntu6.32。六份 .deb 在 `tests/firmware/m7/jammy.sha256` 中列出 Ubuntu 归档相对路径及 APT 索引摘要。将已有 .deb 置于 `out/qemu/ubuntu-pkgs`，下列命令仅在全新目录解包核对过的文件，不安装系统包。工具链和 QEMU 均不会由默认 CTest 下载。若已准备 `out/qemu/root`，直接从 cmake 命令开始。可选的 `TAPES` 目录由主线 Tiny 比对生成，包含六个 `tiny-{dense,zero}-{f32,w4a8,w8a8}.jsonl`。
+
+```sh
+set -eu
+python3 tests/firmware/m7/unpack_qemu.py out/qemu/ubuntu-pkgs out/qemu/root
+cmake -S tests/firmware -B build/fw-m7 -DCMAKE_BUILD_TYPE=Release -DSIANT_FW_BUILD_TESTS=ON \
+  -DSIANT_FW_QEMU_ROOT="$PWD/out/qemu/root" -DSIANT_FW_TINY_TAPES="${TAPES:-}"
+cmake --build build/fw-m7 -j4
+ctest --test-dir build/fw-m7 -L fw-qemu -V
+```
+
+QEMU 自报 CPUID `411fc272`。基础用例 235 步通过。合入六份 Tiny 记录后共 15495 步，含 6 次独立夹具初始化、14157 个实际批帧、12 个 RESET、386 次重发、186 次 DDR 输入和 513 次逐层读回。12096 个 F32 的原始位模式及全部应答与宿主 C 逐字节相同。只有 zero 的三份参考 JSON 各有 24 个正负零符号位差异，宿主比对仅容许这种等值表示差别，送到 Arm 的预期值保留宿主真实字节。这批夹具数据 SHA-256 为 `72481ca29add7f95f0bbfb78f96996dc1e57fc2474f27e0bdd1d160d3d9c791f`。另在主线正式 `boards/rx0`、`boards/rx2` 上复核了各 88 项 HAL、68 项 Arm 检查，两个目录各记录 6 条断网目录错误和 73 条警告，无上述四项模板差异。

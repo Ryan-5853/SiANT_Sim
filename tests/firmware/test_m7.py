@@ -33,13 +33,68 @@ class Recorder(test_compute.Compute):
         return result
 
 
-def trace(driver):
+def record_tape(driver, path):
+    """Only known fixture operations, with expected replies checked before emulation."""
+    if path.stat().st_size > 4 << 20:
+        raise ValueError("Tape too large")
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    if not records:
+        raise ValueError("Empty replay tape")
+    frames = resets = retries = reads = zeros = writes = 0
+    commands = []
+    for item in records:
+        if set(item) != {"command", "expected", "label"} or not all(type(v) is str for v in item.values()):
+            raise ValueError("Expected one command, expected response and label per line")
+        cmd = item["command"]
+        if re.fullmatch(r"W [0-9]{1,7} (?:[0-9a-f]{2})+", cmd):
+            writes += 1
+        elif re.fullmatch(r"R [0-9]{1,7} [0-9]{1,5}", cmd):
+            size = int(cmd.split()[2])
+            if not size or size % 4 or size > 65536:
+                raise ValueError("Expected bounded F32 readback")
+            reads += size // 4
+        elif re.fullmatch(r"5341(?:[0-9a-f]{2}){50,530}", cmd):
+            frames += 1
+            if commands and cmd == commands[-1]:
+                retries += 1
+            elif len(cmd) == 104 and cmd[32:34] == "02":
+                resets += 1
+        else:
+            raise ValueError("Unexpected tape command")
+        commands.append(cmd)
+    answers = subprocess.run([driver], input="\n".join(commands) + "\n", capture_output=True, text=True,
+                             check=True, timeout=30).stdout.splitlines()
+    if not reads or not writes or not frames or len(records) != len(answers):
+        raise ValueError("Incomplete tape or host exchange")
+    Recorder.actions.append(("INIT", "", path.name))
+    for item, answer in zip(records, answers):
+        expected, cmd = item["expected"], item["command"]
+        if answer != expected:
+            if not cmd.startswith("R ") or len(expected) != len(answer):
+                raise ValueError("Host reply mismatch: " + item["label"])
+            for j in range(0, len(answer), 8):
+                x, y = answer[j:j+8], expected[j:j+8]
+                if x != y:
+                    if {x, y} != {"00000000", "00000080"}:
+                        raise ValueError("Host F32 mismatch: " + item["label"])
+                    zeros += 1  # JSON normalization. The embedded oracle uses the original host bits.
+        if answer in ("!", "-") or (cmd.startswith("R ") and len(answer) != 2 * int(cmd.split()[2])):
+            raise ValueError("Unexpected empty reply")
+        Recorder.actions.append((cmd, answer, f"{path.name} {item['label']}"))
+    return dict(tape=path.name, batches=frames - retries - resets, resets=resets, retries=retries, floats=reads,
+                host_json_signed_zeros=zeros, writes=writes, sha256=sha256(path.read_bytes()).hexdigest())
+
+
+def trace(driver, tapes):
     test_compute.DRIVER = driver
     Recorder.actions.clear()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Recorder)
     outcome = unittest.TextTestRunner().run(suite)
     if not outcome.wasSuccessful() or outcome.skipped:
         raise RuntimeError("The host reference did not pass")
+    if len(tapes) > 6:
+        raise ValueError("At most six Tiny fixture tapes per emulation")
+    summaries = [record_tape(driver, path) for path in tapes]
     data = bytearray()
     for text, answer, _ in Recorder.actions:
         kind = text[0]
@@ -63,7 +118,9 @@ def trace(driver):
             expected = b"" if answer == "-" else bytes.fromhex(answer)
         data.extend(struct.pack("<B4I", ord(kind), addr, length, len(sent), len(expected)))
         data.extend(sent + expected)
-    return bytes(data)
+    if len(data) > 3 << 20:
+        raise ValueError('Replay exceeds the MPS2 fixture budget')
+    return bytes(data), summaries
 
 
 def run(folder, *args, timeout=30):
@@ -110,11 +167,11 @@ def library(folder):
                 hardware_verified=False, deployable=False)
 
 
-def replay(folder, driver, root):
+def replay(folder, driver, root, tapes):
     qemu = root / "usr/bin/qemu-system-arm"
     if sha256(qemu.read_bytes()).hexdigest() != QEMU_SHA256:
         raise RuntimeError("Expected the pinned Ubuntu Jammy QEMU 6.2.0 binary")
-    data = trace(driver)
+    data, summaries = trace(driver, tapes)
     (folder / "trace.bin").write_bytes(data)
     run(folder, "arm-none-eabi-gcc", *FLAGS, "-c", HERE / "m7/runner.c", "-o", "runner.o")
     run(folder, "arm-none-eabi-gcc", *ARCH, "-c", HERE / "m7/fixture.S", "-o", "fixture.o")
@@ -139,7 +196,7 @@ def replay(folder, driver, root):
         print("Failure", index, repr(Recorder.actions[index])[:500], file=sys.stderr)
     if result.returncode or f"PASS {len(Recorder.actions):08x}" not in log:
         raise RuntimeError("MPS2 replay failed: " + log)
-    return dict(machine="mps2-an500", actions=len(Recorder.actions), cpuid=re.search("CPUID ([0-9a-f]{8})", log)[1],
+    return dict(machine="mps2-an500", tapes=summaries, actions=len(Recorder.actions), cpuid=re.search("CPUID ([0-9a-f]{8})", log)[1],
                 fixture_sha256=sha256(data).hexdigest(), elf_sha256=sha256((folder / "lab.elf").read_bytes()).hexdigest())
 
 
@@ -148,7 +205,8 @@ def main():
         folder = Path(temp)
         result = library(folder)
         if len(sys.argv) > 1:
-            result["qemu"] = replay(folder, Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+            result["qemu"] = replay(folder, Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(),
+                                    [Path(name) for name in sys.argv[3:]])
         print(json.dumps(result, indent=2))
 
 
