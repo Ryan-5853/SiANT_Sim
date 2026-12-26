@@ -2,6 +2,7 @@
  * contains an H723 boot vector, peripheral driver or physical transport. */
 #include "hal_scenarios.h"
 #include "ram_loop.h"
+#include "bench/dot_cases.h"
 
 extern const uint8_t fixture[], fixture_end[];
 extern uint32_t bss_start[], bss_end[], stack_top[];
@@ -85,6 +86,13 @@ static _Noreturn void boot_m7(void)
     number(cpuid);
     if (((cpuid >> 4) & 0xfffu) != 0xc27u)
         stop(3);
+    int dot_error = dot_cases();
+    if (dot_error || !fw_bench_dsp_enabled()) {
+        host_message(4, "DSP Q8 error ");
+        number((uint32_t)dot_error);
+        stop(7);
+    }
+    host_message(4, "DSP Q8 -118 OK\n");
     struct fw_ram_evidence e;
     if (fw_ram_selftest(&board, 0, (struct fw_pool){axi, aximap, sizeof axi},
                         (struct fw_pool){dtcm, dtcmmap, sizeof dtcm}, &e) != FW_RAM_OK) {
