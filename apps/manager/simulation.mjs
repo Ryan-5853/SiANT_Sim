@@ -7,6 +7,7 @@ import { isModel, readModel } from './model.mjs';
 import { design } from './design.mjs';
 import { readCalibration } from './calibration.mjs';
 import { costModel } from './cost-profile.mjs';
+import { qwenModel, qwenSingle, qwenSuite } from './qwen.mjs';
 
 const common = ['rows', 'macs', 'instructions', 'gemv_calls', 'request_frames', 'response_frames',
   'data_read_bytes', 'data_write_bytes', 'ddr_read_bytes', 'ddr_write_bytes',
@@ -138,6 +139,7 @@ function summary(manifest, result) {
 function readRun(dir, extras, comparison = false) {
   const digests = new Map();
   const manifest = readJSON(dir, 'manifest.json', 256 * 1024, digests);
+  if (!comparison && qwenModel(manifest)) return { manifest, report: qwenSingle(dir, manifest, digests) };
   if (!comparison && isModel(manifest)) return readModel(dir, manifest, extras, summary, digests);
   const { repetitions, ...latest } = readJSON(dir, 'result.json', 16 * 1024 * 1024);
   const records = repetitions ?? [latest];
@@ -170,11 +172,21 @@ export function openSimulation(path) {
   let index = { available: false };
   if (path !== undefined) {
     check(typeof path === 'string' && path.trim(), 'directory');
-    const file = ['comparison.json', 'design.json', 'calibration.json'].includes(basename(path)) ? basename(path) : null;
+    const file = ['comparison.json', 'design.json', 'calibration.json', 'result.json'].includes(basename(path))
+      ? basename(path) : null;
     index = inDirectory(file ? dirname(path) : path, dir => {
+      if (file === 'result.json') {
+        const hashes = new Map();
+        const manifest = readJSON(dir, 'manifest.json', 64 * 1024, hashes);
+        if (!qwenModel(manifest)) throw new Error('仿真结果目录无效，请指定标准仿真的结果目录');
+        return qwenSingle(dir, manifest, hashes);
+      }
       if (file === 'calibration.json' || (!file && hasEntry(dir, 'calibration.json'))) return readCalibration(dir);
       if (file === 'design.json' || (!file && hasEntry(dir, 'design.json'))) return design(dir, summary, runs, extras);
-      if (file || hasEntry(dir, 'comparison.json')) return compare(dir, child => readRun(child, extras, true), runs);
+      if (file === 'comparison.json' || (!file && hasEntry(dir, 'comparison.json'))) {
+        return compare(dir, child => readRun(child, extras, true), runs);
+      }
+      if (!file && hasEntry(dir, 'w8a8-tile')) return qwenSuite(dir);
       return readRun(dir, extras).report;
     });
   }

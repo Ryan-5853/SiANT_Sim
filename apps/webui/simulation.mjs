@@ -3,6 +3,7 @@ import { timeline } from './timeline.mjs';
 import { modelPanels } from './model.mjs';
 import { designChart } from './design.mjs';
 import { calibration } from './calibration.mjs';
+import { qwen } from './qwen.mjs';
 
 const $ = selector => document.querySelector(selector);
 const num = value => value == null ? '未知' : value.toLocaleString('en-US');
@@ -315,12 +316,19 @@ function costPanel(profile, defaults, fit = false) {
 
 function sourceLabel(data) {
   const fit = data.kind === 'calibration';
-  const owner = fit ? 'siant-fit' : 'siant-sim';
+  const experimental = data.kind === 'qwen';
+  const owner = experimental ? 'siant-qwen' : fit ? 'siant-fit' : 'siant-sim';
   $('#report-owner').textContent = owner;
   $('#report-foot').textContent = owner + ' · 只读报告';
   $('#source').textContent = fit ? '校准 · 只读' : '仿真 · 只读';
   $('#simulation-view h1').textContent = fit ? '成本校准' : '仿真结果';
   $('[data-scroll="simulation-view"]').textContent = fit ? '样本摘要' : '运行摘要';
+  if (experimental) {
+    $('#side-source').textContent = 'Qwen · 扩展实验';
+    $('#simulation-view h1').textContent = 'Qwen 文本实验';
+    $('#simulation-view .page-heading p').textContent = '离线功能验证 · 非板级实测';
+    return;
+  }
   if (fit) {
     const sample = data.observations_measured ? '实测输入样本' : '合成样本';
     $('#side-source').textContent = 'siant-fit · ' + sample;
@@ -455,11 +463,16 @@ export async function showSimulation(api, current) {
         $(`[data-scroll="${target}"]`).hidden = !['model', 'design'].includes(data.kind);
       }
       const fit = data.kind === 'calibration';
-      for (const target of ['sim-nodes', 'sim-traffic']) $(`[data-scroll="${target}"]`).hidden = fit;
+      const experimental = data.kind === 'qwen';
+      for (const target of ['sim-nodes', 'sim-traffic']) $(`[data-scroll="${target}"]`).hidden = fit || experimental;
+      for (const target of ['qw-output', 'qw-storage', 'qw-ops']) {
+        $(`[data-scroll="${target}"]`).hidden = !experimental;
+      }
       for (const target of ['sim-errors', 'sim-fit-source']) $(`[data-scroll="${target}"]`).hidden = !fit;
       $('[data-scroll="sim-cost"]').hidden = !data.cost_profile;
       $('[data-scroll="sim-links"]').hidden = !fit || !Object.keys(data.links).length;
-      if (fit) report.append(...calibration(data, { el, field, operators, costPanel }));
+      if (experimental) report.append(qwen(data, { el, field, operators }));
+      else if (fit) report.append(...calibration(data, { el, field, operators, costPanel }));
       else if (data.kind === 'design') showDesign(report, data, api, current);
       else if (data.kind === 'comparison') showComparison(report, data, api, current);
       else if (data.rounds) showRounds(report, data, api, current);

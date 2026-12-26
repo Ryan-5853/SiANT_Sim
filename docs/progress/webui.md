@@ -461,6 +461,17 @@ Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对�
 
 可选 `SIANT_WEBUI_METRICS` 指向含 `p3-w8a8`、`tiny-dense`、`paired` 的目录，`SIANT_WEBUI_HOST` 指向含 `p3`、`p3-stop`、`tiny`、`paired`、`decoder-stop` 的目录。运行 `node --test --test-name-pattern='primary|Host dispatch' tests/webui/{metrics,browser}.test.mjs`。截图见 `tests/webui/test-results/simulation-causes.png` 和 `simulation-causes-mobile.png`。
 
+## Qwen3.5-0.8B · 有界文本实验
+
+可选 `node apps/manager/server.mjs --simulation <Qwen 对照目录>`。对照目录必须有 `w8a8-tile`、`w8a8-group`、`w4a8-tile`、`w4a8-group` 四个固定子目录。也可显式指定其中一个子目录或它的 `result.json`。标准计时仿真继续使用已有目录入口。访问 `/#/simulation` 查看只读结果。
+
+- `GET /api/v1/simulation` 返回 `kind=qwen` 和 `entries`。单目录读取固定的 `manifest.json`、`result.json`、`layout.json`，限制分别为 64、128、256 KiB。服务不读取权重、二进制 logits、操作日志或报告内指定的文件名。
+- 只有显式指定对照目录时，才读取根目录同名的四个可选 `.ref.log` JSON，每份上限 32 KiB。检查独立 CPU 记录的 F32 库摘要一致性、精度、元素数、位置数、生成 ID、Top-1、差异计数及 logits 摘要。显示的是独立参考工具的结论。网页不会重新计算 logits，也不把生成记录自身的 `numeric_checked=false` 改成已验证。单目录不向上级查找日志。
+- 对照页比较同一精度下的投影分块与分组，按请求帧数绘图。无仿真计时、吞吐和加速比结论。核对每帧 52 B、分指令计数、读写流量、容量和对齐区间。六类本地扩展的读写单计，不能通过 ISA v0.1 直接载入和重放。
+- 单目录另可读取前缀实验。逐层按 24 层及输出头关联输入摘要、校验和投影次数。回滚尝试仅计入实际发生的流量和尝试次数，已提交位置按报告展示，不将部分重算外推为一轮完整计算。
+
+可设置 `SIANT_WEBUI_QWEN` 指向四组对照目录，`SIANT_WEBUI_QWEN_RETRY` 指向带回滚的单次前缀目录。执行 `node --test --test-name-pattern=Qwen tests/webui/{qwen,browser}.test.mjs`。截图为 `tests/webui/test-results/simulation-qwen*.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

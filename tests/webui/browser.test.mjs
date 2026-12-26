@@ -9,6 +9,7 @@ import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
 import { metricsFixture } from './metrics-fixture.mjs';
+import { qwenFixture } from './qwen-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
 import { channelFixture, decoderFixture, ledgerFixture, longFixture, rowFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
@@ -484,6 +485,45 @@ test('model Timing labels replay, excludes numerics and never loads layers', asy
   assert.deepEqual(details, []);
   await page.evaluate(() => scrollTo(0,0));
   if (matrix) await capture(page, 'simulation-model-replay-mobile');
+});
+
+test('Qwen four-way selection keeps reference scope, frame comparison and traffic apart from timed runs', async t => {
+  const report = process.env.SIANT_WEBUI_QWEN || qwenFixture(t).directory;
+  const { page, service } = await open(t, 1440, 990, report, '/#/simulation', { tickMs: 0 });
+  const cards = page.locator('.qw-choices button');
+  await cards.first().waitFor();
+  assert.equal(await cards.count(), 4);
+  assert.equal(await page.locator('#sim-nodes').count(), 0);
+  const root = page.locator('.qw-report');
+  assert.match(await root.innerText(), /无仿真时钟/);
+  assert.doesNotMatch(await root.innerText(), /虚拟耗时|生成速率|TTFT/);
+  assert.match(await root.innerText(), /独立参考通过/);
+  assert.match(await root.innerText(), /未重新读取 logits/);
+  await cards.nth(1).click();
+  assert.match(await page.locator('.qw-comparison').innerText(), /输出摘要和 ID 一致/);
+  assert.match(await page.locator('#qw-output .run-heading').innerText(), /W8A8 · 分组/);
+  await capture(page, 'simulation-qwen');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await cards.last().click();
+  assert.match(await page.locator('#qw-output .run-heading').innerText(), /W4A8 · 分组/);
+  await page.evaluate(() => window.scrollTo(0,0));
+  await capture(page, 'simulation-qwen-mobile');
+  await page.locator('#qw-ops details').last().locator('summary').click();
+  await page.locator('#qw-ops').evaluate(el => el.scrollIntoView({ block: 'start' }));
+  await capture(page, 'simulation-qwen-ops-mobile');
+  assert.equal(service.router.adapter.history.length, 0);
+});
+
+test('Qwen prefix reports verified rollback and per-layer work without logits claims', async t => {
+  const report = process.env.SIANT_WEBUI_QWEN_RETRY || qwenFixture(t, true).directory;
+  const { page } = await open(t, 1440, 990, report, '/#/simulation', { tickMs: 0 });
+  await page.locator('.qw-abort').filter({ hasText: '已验证回滚' }).waitFor();
+  assert.equal(await page.locator('.qw-choices').count(), 0);
+  const output = page.locator('#qw-output');
+  assert.doesNotMatch(await output.innerText(), /生成 ID|独立参考通过/);
+  await output.locator('summary').click();
+  assert.equal(await output.locator('.qw-list > div').count(), 25);
+  await capture(page, 'simulation-qwen-prefix');
 });
 
 test('primary timing chart selects per-node intervals and includes Host dispatch without changing device state', async t => {
