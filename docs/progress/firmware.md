@@ -1,5 +1,9 @@
 # 固件线交接
 
+## 当前可复现范围
+
+Linux 已验证 H723 合成 command 板的配置、独立交叉构建、离线模拟阶段以及原生面板预览。下文给出[预览导出与独立复建](#预览导出与独立复建)。历史提交的体积与摘要保留在对应验收记录中。当前版本数据见[最新验收](#最新验收)。未接板、未执行下载、未验证真实运行，不提供真实部署入口。
+
 ## FW1 合成命令板
 
 Linux 上直接执行以下命令。准备 Python 3.10+ 即可做配置检查。CLI 从调用目录解释命令行路径，JSON 中的引用相对目标文件。仅接受 UTF-8、唯一键和整数数值。样例文件同时给出 v1 输入的全部字段。合成板不代表用户布线或芯片选项，不能部署。
@@ -24,7 +28,7 @@ python3 tests/firmware/test_check.py -v
 
 规则依据为 [DS13313 Rev 5 表 7、8、12、39、41](https://www.st.com/resource/en/datasheet/dm00701028.pdf)、[RM0468 Rev 3](https://www.st.com/resource/en/reference_manual/dm00603761.pdf) 及[节点手册 §2、4](../STM32H723.md)。USART3 AF7 仅开放 PD8/PD9、PB10/PB11、PC10/PC11 所列各方向。请求 45/46 及 IRQ 11..17、47、39 对照 [ST DMA 头文件](https://github.com/STMicroelectronics/stm32h7xx-hal-driver/blob/master/Inc/stm32h7xx_hal_dma.h) 和 [H723 器件头文件](https://github.com/STMicroelectronics/cmsis-device-h7/blob/master/Include/stm32h723xx.h)。参考版本为 [CMSIS Device H7 1.10.8](https://github.com/STMicroelectronics/cmsis-device-h7/blob/master/Include/stm32h7xx.h) 和 [HAL H7 1.11.7](https://github.com/STMicroelectronics/stm32h7xx-hal-driver/blob/master/Src/stm32h7xx_hal.c)，仅核对常量，没有引入第三方源码。实际启用值在本仓库寄存器模板 v1 中固定，项目清单保留模板及解析器 SHA-256。未验证硅版本，需根据 [ES0491](https://www.st.com/resource/en/errata_sheet/es0491-stm32h72xx73xx-device-errata-stmicroelectronics.pdf) 和实际原理图复查。
 
-Linux Python 3.10.12 的 11 项真实 CLI 用例通过，含文档冲突、自动分配、四种 TCM/AXI 分区、最大节点号、错误 JSON、路径及原文件保护。
+FW1 首个里程碑 `ed2375f` 的 11 项 CLI 用例在 Linux Python 3.10.12 上通过，含文档冲突、自动分配、四种 TCM/AXI 分区、最大节点号、错误 JSON、路径及原文件保护。
 
 ## FW2 自包含寄存器模板
 
@@ -59,7 +63,7 @@ ctest --test-dir build/fw-tests -V
 | 时钟 | RCC 基址 0x58024400，CFGR、D1/2/3CFGR 偏移 0x10、0x18、0x1C、0x20，PLLCKSELR、PLLCFGR、PLL1/2DIVR 为 0x28、0x2C、0x30、0x38。D2CCIP2R 0x54 的 USART28SEL 取 1 对应 [PLL2Q](https://github.com/STMicroelectronics/stm32h7xx-hal-driver/blob/master/Inc/stm32h7xx_hal_rcc_ex.h)，取 0 对应 PCLK1。AHB1/2/4ENR、APB1LENR 偏移为 0xD8、0xDC、0xE0、0xE8。SRAM2 使能为 AHB2ENR 位 30。 |
 | 命令口 | USART3 基址 0x40004800，DMA1 与 DMAMUX1 基址分别为 0x40020000 和 0x40020800。RX 循环缓冲、TX 普通模式，DMA IRQ 处理完成和错误，TX 还需等 USART 的 TC。分帧限长 532 B，超时按候选帧头时间计算。 |
 
-### Linux 验收记录
+### FW2 初版验收记录
 
 基于 `4ebc1a5` 的源码，Python 3.10.12、CMake 3.22.1、Ninja 1.10.1、宿主 GCC 11.4.0、GNU Arm Embedded GCC 10.3.1 和 binutils 2.38。复跑 Debug（默认不启交叉编译）和 Release（显式启用）后均无失败。宿主也单独使用 `-Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined` 编译运行 C 测试通过。
 
@@ -114,7 +118,7 @@ python3 tests/firmware/test_mock_stage.py -v
 
 模拟工具和 ELF 校验共用整扇区计算。静态测试覆盖 Flash 首尾、跨扇区、同扇区内不重叠但可能被擦除的受保护字节、错代、改配置、跳阶段及失败后继续请求。模拟功能检查只使用固定向量和内存替身。可移植 C 端点的实际逻辑另由 firmware.runtime 及主线互操作测试验证。
 
-### 最新离线回归
+### FW3 离线回归记录
 
 `c68191e` 以 Python 3.10.12 在 Linux 通过独立 Debug 3/3 和 Release 4/4 组 CTest，失败和跳过均为 0。Debug 默认不做交叉编译，Release 显式开启。共含 11 项配置、6 项交叉编译、8 项模拟阶段测试以及 C 运行时测试。模拟组覆盖全部 5 个演示目标和 22 种故障注入。加入新 CLI 和共享的分区保护逻辑后生成输入摘要改变，重建 node0 的 BIN 仍为 4376 B，SHA-256 为 `0dc25c8c503be010d8ad5a7dbe5be74fe999734f86557a671330e0b1fdd5d5b1`。
 
@@ -126,4 +130,97 @@ cmake --build build/fw-integrated -j2
 ctest --test-dir build/fw-integrated --output-on-failure
 ```
 
-下一步仍是 FW3 的真实目标适配与独立硬件验收。前提是用户指定板型、供电与接线、选项字节、身份、可写区域、路由协议和明确部署授权。未验证 MCU 上电、SWD 读回、UART 通信、真实耗时或任何硬件效果。FW4 的 CubeMX 及配置面板和 FW5 数据通路尚未接入。
+## FW4 原生样例预览
+
+`tools/firmware/siant-fw preview` 固定读取登记的 h723-lab 配置，仅处理一份最多 8192 B 的 stdin JSON。不接受外部路径、可执行命令或工具参数，不修改用户工程、不建立构建目录、不触发设备访问。预览不依赖 ARM 工具链。CubeMX、.ioc 导入、其他芯片及任意工程覆盖不在此接口的支持范围。
+
+| 字段 | 可选值 |
+|---|---|
+| schema_version、sample | 必须分别为整数 1、字符串 h723-lab |
+| settings | 必须为对象，可为空。未填写的设置保留样例值。下列七项以外的输入一律拒绝 |
+| rx_stream、tx_stream | DMA1 Stream 0..7 整数，两个方向不能相同 |
+| rx_pin、tx_pin | RX 可选 PD9、PB11、PC11，TX 可选 PD8、PB10、PC10 |
+| uart_source | PLL2_Q 或 PCLK1 |
+| baud | 115200、921600、1000000、3000000 |
+| timeout_ms | 20、50、100。115200 baud 时整帧需要约 47 ms，20 ms 会被拒绝 |
+
+预览和 `check` 复用同一解析器。成功时 stdout 在原有报告上增加 `settings`、`choices`、`changes`、`resource_changes`、`input_sha256`。差异记录分别给出字段名、前值和后值，资源新增或移除的一侧为 null。输入摘要应与同版本工具按导出配置构建的镜像标识完全相同。冲突时退出 2，stderr 返回原始错误码、字段、占用者、候选项及原因，例如将 rx_stream 设为默认 TX 已使用的 1 会报 STREAM_CONFLICT。
+
+### 预览导出与独立复建
+
+下面的示例只操作新目录，所有输出路径由本地命令固定。若已从原生面板导出了上述格式的 JSON，可以将预览命令替换为复制该文件到新目录的 panel.json。构建器只使用完整的三层已解析配置。复建时只需要复制得到的 project 目录和声明的工具，不再使用生成器、旧工程或旧的 CMake 缓存。
+
+```sh
+set -eu
+mkdir -p out
+run=$(mktemp -d out/fw-panel.XXXXXX)
+tools/firmware/siant-fw preview > "$run/panel.json" <<'JSON'
+{
+  "schema_version": 1,
+  "sample": "h723-lab",
+  "settings": {
+    "rx_stream": 7,
+    "tx_stream": 4,
+    "rx_pin": "PC11",
+    "tx_pin": "PB10",
+    "uart_source": "PCLK1",
+    "baud": 115200,
+    "timeout_ms": 50
+  }
+}
+JSON
+
+python3 - "$run" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+preview = json.loads((root / "panel.json").read_text(encoding="utf-8"))
+if not preview["ok"] or preview["deployable"]:
+    raise SystemExit("Expected a successful offline preview")
+files = {"target": "targets/node0.json", "board": "boards/h723-lab.json",
+         "firmware": "firmware/command.json"}
+for name, relative in files.items():
+    path = root / relative
+    path.parent.mkdir()
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(preview["resolved"][name], stream, indent=2)
+PY
+
+tools/firmware/siant-fw build --target "$run/targets/node0.json" --output "$run/first" > "$run/build.json"
+python3 - "$run" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+preview, built = [json.loads((root / name).read_text(encoding="utf-8"))
+                  for name in ("panel.json", "build.json")]
+if preview["input_sha256"] != built["build"]["build_id"]:
+    raise SystemExit("Preview and image IDs differ")
+for key in ("hardware", "resources"):
+    if preview[key] != built[key]:
+        raise SystemExit(key + " differs")
+print("Preview matched", built["build"]["build_id"])
+PY
+
+cp -R "$run/first/project" "$run/copy"
+cmake -S "$run/copy" -B "$run/rebuilt" -G Ninja
+cmake --build "$run/rebuilt" --verbose
+python3 "$run/copy/verify.py" "$run/rebuilt" > "$run/verified.json"
+cmp "$run/first/artifacts/siant-command.bin" "$run/rebuilt/siant-command.bin"
+cmp "$run/first/artifacts/siant-command.hex" "$run/rebuilt/siant-command.hex"
+sha256sum "$run/rebuilt/siant-command.bin"
+printf 'Output directory %s\n' "$run"
+```
+
+### 最新验收
+
+`9b9fe31` 位于集成基线 `fbfd32d` 之后，加入了命令节点能力拒绝测试。默认 node0 构建已重新生成。该版本 BIN 为 4464 B，SHA-256 为 `0b4ab99e679f4fe2d706b8d18bee76bbdb3028002676eaac3462876d98e730ab`，输入摘要为 `e204f12a77c79140fe782de84a31c1d759d566e972abcd3d462639f65879661f`。新版在提高时钟前回读各域分频和 USART 时钟选择，启用串口前检查 BRR。实际分频选择比较相邻候选产生的波特率相对误差。验收不将名义频率视为实物测量。
+
+离线校验现将解析配置、硬件字段、资源表和能力清单共同绑定到镜像标识，核对启动复制边界、MAP 关键符号及中断入口，并明确拒绝声称可部署或已硬件验证的工程。摘要用于发现配置与镜像不一致，不提供签名或硬件信任证明。
+
+命令端点对 26 种未支持编码进行了含三条记录的失败批次测试，包括事件、同步和异步 DMA、F32 与 I8 计算、Fabric 及未知指令。失败均返回 OPCODE 和正确索引，先前同批 FILL 不落地，两个池的内容与有效位图、指令执行次数、READY 状态均不变。按 ISA 规则消费合法序号并重放相同失败应答，后续合法 COPY 仍成功。UART 回归还覆盖单条请求所有 51 个拆分位置，在跨毫秒回绕时分别核对超时前和恰到截止时间的行为。
+
+当前交付只包含原生预览和工具替身。真实目标适配需要指定板型、供电与接线、选项字节、身份、可写区域、路由协议和明确部署授权。未验证 MCU 上电、SWD 读回、UART 通信、外部交换端口或实际推理。CubeMX 导入与重生成和 FW5 数据通路仍待接入。

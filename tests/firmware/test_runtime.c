@@ -178,6 +178,84 @@ static void control(void)
     expect(3);
 }
 
+static void unsupported_operations(void)
+{
+    /* Command firmware must reject event, DMA, math and Fabric opcodes before
+     * inspecting their operand formats. Only the failed sequence is consumed. */
+    static const uint8_t unsupported[] = {
+        0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+        0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e,
+        0x80, 0x81, 0x82, 0x83, 0xff
+    };
+    fw_init(&ep, 0, (struct fw_pool){axi, aximap, sizeof axi},
+            (struct fw_pool){dtcm, dtcmmap, sizeof dtcm});
+    reset(9);
+    frame(1, 9, 1);
+    op(0, 0x13, 0x01000000, 32, 0xa5);
+    expect(0);
+    uint8_t a[sizeof axi], d[sizeof dtcm], am[sizeof aximap], dm[sizeof dtcmmap], saved[52];
+    memcpy(a, axi, sizeof a);
+    memcpy(d, dtcm, sizeof d);
+    memcpy(am, aximap, sizeof am);
+    memcpy(dm, dtcmmap, sizeof dm);
+    for (unsigned i = 0; i < sizeof unsupported; ++i) {
+        uint8_t code = unsupported[i];
+        frame(3, 9, i + 2);
+        op(0, 0x13, 0x02000000, 32, 0x77);
+        op(1, code, 0, 0, 0);
+        uint8_t *record = request + 48;
+        if (code == 0x04 || code == 0x05)
+            put(record + 4, 1); /* local event 1 */
+        if (code == 0x10 || code == 0x11 || code == 0x14 || code == 0x15) {
+            op(1, code, 0x01000000, 0, 1);
+            put(record + 16, 32);
+            if (code == 0x14 || code == 0x15)
+                put(record + 20, 1);
+        }
+        if (code >= 0x20 && code <= 0x2e)
+            record[1] = 1;
+        if (code == 0x20 || code == 0x21) {
+            op(1, code, 0x01000040, 0x01000000, 0x02000000);
+            put(record + 16, code == 0x20 ? 3 : 2);
+            if (code == 0x21) {
+                record[1] = 2; /* GEMV.I8 2 x 3 with I32 destination */
+                put(record + 20, 3);
+            }
+        }
+        op(2, 1, 0, 0, 0);
+        expect(5);
+        CHECK(out[18] == 1 && out[19] == 0 && out[20] == 0 && out[24] == code);
+        memcpy(saved, out, sizeof saved);
+        expect(5);
+        CHECK(!memcmp(saved, out, sizeof saved));
+        CHECK(ep.state == FW_READY && ep.next_seq == i + 3 && ep.executions == 1);
+        CHECK(!memcmp(a, axi, sizeof a) && !memcmp(d, dtcm, sizeof d));
+        CHECK(!memcmp(am, aximap, sizeof am) && !memcmp(dm, dtcmmap, sizeof dm));
+    }
+    /* ISA 7.2 exact P2 MCU batch. A command profile does not enter DMA. */
+    frame(4, 9, ep.next_seq);
+    op(0, 0x14, 0x01000000, 0, 1);
+    put(request + 16 + 16, 24);
+    put(request + 16 + 20, 1);
+    op(1, 0x10, 0x01020000, 1, 1);
+    put(request + 48 + 16, 12);
+    op(2, 0x04, 1, 0, 0);
+    op(3, 0x21, 0x01028000, 0x01000000, 0x01020000);
+    request[112 + 1] = 1;
+    put(request + 112 + 16, 2);
+    put(request + 112 + 20, 3);
+    expect(5);
+    CHECK(out[18] == 0 && out[20] == 0 && out[24] == 0x14);
+    CHECK(!memcmp(a, axi, sizeof a) && !memcmp(d, dtcm, sizeof d));
+    CHECK(!memcmp(am, aximap, sizeof am) && !memcmp(dm, dtcmmap, sizeof dm));
+    CHECK(ep.executions == 1 && ep.state == FW_READY);
+    frame(1, 9, ep.next_seq);
+    op(0, 0x12, 0x02000000, 0x01000000, 32);
+    expect(0);
+    CHECK(!memcmp(axi, dtcm, 32) && ep.executions == 2);
+}
+
 static unsigned feed(struct fw_stream *s, const uint8_t *p, size_t size, uint32_t now)
 {
     unsigned replies = 0;
@@ -249,6 +327,7 @@ int main(void)
     vectors();
     memory();
     control();
+    unsupported_operations();
     stream();
     puts("CRC, fixed vectors, atomic preflight, memory, replay, control and stream OK");
     return 0;
