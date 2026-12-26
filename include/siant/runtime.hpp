@@ -31,6 +31,7 @@ struct Transaction {
     std::optional<Result> reply;
     Status status = Status::plan;
     Time elapsed = 0;
+    std::optional<Time> reply_ns;
     std::uint64_t request_frames = 0, response_frames = 0, instructions = 0;
     std::uint64_t request_bytes = 0, response_bytes = 0;
     std::vector<Observation> events;

@@ -148,5 +148,27 @@ void retry() {
     EQ(late.elapsed, 346829u);
     CHECK(!late.reply);
     EQ(d.completed(), 1u);
+
+    // The original reply wins 1 ns after retry transmission starts. Finish
+    // draining both physical frames before permitting sequence 2.
+    Endpoint e;
+    Runtime runtime(e, {}, {346829, 1});
+    EQ(runtime.reset(1).status, Status::ok);
+    CHECK(e.memory().allocate({axi, 32}));
+    auto early = runtime.submit(fill);
+    EQ(early.status, Status::ok);
+    EQ(early.reply_ns.value(), 346830u);
+    EQ(early.elapsed, 693497u);
+    EQ(early.request_bytes, 104u);
+    EQ(early.response_bytes, 104u);
+    EQ(early.instructions, 1u);
+    EQ(early.events.back().type, "response_duplicate");
+    EQ(early.events.back().attempt, 2u);
+    EQ(e.completed(), 1u);
+    CHECK(!e.busy());
+    auto next = runtime.submit(std::array{Instruction{Op::nop}});
+    EQ(next.status, Status::ok);
+    EQ(next.route.seq, 2u);
+    EQ(next.elapsed, 346768u);
 }
 } // namespace test

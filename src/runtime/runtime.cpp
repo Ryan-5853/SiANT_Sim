@@ -69,7 +69,11 @@ public:
 
     Transaction run() {
         send();
-        while (!done_ && clock_.step()) {}
+        // Failure isolates the link. Success cancels only unsent work: a
+        // retry already on the wire must drain before the next submission.
+        while (clock_.step()) {
+            if (tx_.status == Status::timeout && !tx_.reply) break;
+        }
         tx_.elapsed = clock_.now();
         return std::move(tx_);
     }
@@ -80,106 +84,111 @@ private:
     }
 
     void record(std::string_view type, std::string_view resource, Slot slot,
-                std::uint16_t instruction = no_index, std::uint64_t cost = 0) {
+                std::uint64_t attempt, std::uint16_t instruction = no_index, std::uint64_t cost = 0) {
         if (policy_.trace)
             tx_.events.push_back({clock_.now(), type, resource, slot, instruction,
-                                  mcu_.memory().valid_bytes(), tx_.request_frames, cost});
+                                  mcu_.memory().valid_bytes(), attempt, cost});
     }
 
     void send() {
+        const auto attempt = tx_.request_frames + 1;
         outbound_.request(clock_, key_, uart(tx_.request.size()),
-            [this](Slot s) {
+            [this, attempt](Slot s) {
                 ++tx_.request_frames;
                 tx_.request_bytes += tx_.request.size();
-                record("request_start", "uart_tx", s);
+                record("request_start", "uart_tx", s, attempt);
                 auto deadline = plus_ns(s.start, policy_.timeout_ns);
-                timer_ = clock_.post(deadline, Phase::timeout, key_, [this, s, deadline] {
-                    record("timeout", "host", {s.start, s.start, deadline});
-                    if (tx_.request_frames <= policy_.max_retries) send();
-                    else {
-                        tx_.status = Status::timeout;
-                        done_ = true;
-                    }
+                timer_ = clock_.post(deadline, Phase::timeout, key_, [this, s, deadline, attempt] {
+                    record("timeout", "host", {s.start, s.start, deadline}, attempt);
+                    if (attempt <= policy_.max_retries) {
+                        retry_ = clock_.post(std::max(s.end, deadline), Phase::arbitrate, key_,
+                                             [this] { send(); });
+                    } else tx_.status = Status::timeout;
                 });
             },
-            [this](Slot s) {
-                clock_.post(s.end, Phase::arrive, key_, [this, s] {
-                    record("request_end", "uart_tx", s);
+            [this, attempt](Slot s) {
+                clock_.post(s.end, Phase::arrive, key_, [this, s, attempt] {
+                    record("request_end", "uart_tx", s, attempt);
                     auto reception = mcu_.receive(tx_.request);
                     switch (reception.action) {
                     case Action::dispatch:
-                        dispatch();
+                        dispatch(attempt);
                         break;
                     case Action::reply:
                         if (!tx_.route.epoch && !tx_.route.seq &&
                             batch_.front().op == Op::report) {
                             // Side-effect-free probe also pays a dispatch fee.
-                            probe(std::move(reception.reply));
+                            probe(std::move(reception.reply), attempt);
                         } else {
-                            respond(std::move(reception.reply));
+                            respond(std::move(reception.reply), attempt);
                         }
                         break;
-                    case Action::merged: record("merged", "mcu", s); break;
-                    case Action::drop: record("discarded", "mcu", s); break;
+                    case Action::merged: record("merged", "mcu", s, attempt); break;
+                    case Action::drop: record("discarded", "mcu", s, attempt); break;
                     }
                 });
             });
     }
 
-    void probe(Bytes reply) {
+    void probe(Bytes reply, std::uint64_t attempt) {
         auto cost = cycles(batch_.front(), hw_);
         cpu_.request(clock_, key_, duration_ns(cost, hw_.clock_hz),
-            [this, cost](Slot s) { record("instruction_start", "cpu", s, 0, cost); },
-            [this, cost, reply = std::move(reply)](Slot s) {
+            [this, cost, attempt](Slot s) { record("instruction_start", "cpu", s, attempt, 0, cost); },
+            [this, cost, attempt, reply = std::move(reply)](Slot s) {
                 ++tx_.instructions;
-                record("instruction_end", "cpu", s, 0, cost);
-                respond(reply);
+                record("instruction_end", "cpu", s, attempt, 0, cost);
+                respond(reply, attempt);
             });
     }
 
-    void dispatch() {
+    void dispatch(std::uint64_t attempt) {
         auto key = key_;
         key.instruction = mcu_.index();
         const auto cost = cycles(mcu_.current(), hw_);
         cpu_.request(clock_, key, duration_ns(cost, hw_.clock_hz),
-            [this, key, cost](Slot s) {
-                record("instruction_start", "cpu", s, key.instruction, cost);
+            [this, key, cost, attempt](Slot s) {
+                record("instruction_start", "cpu", s, attempt, key.instruction, cost);
             },
-            [this, key, cost](Slot s) {
+            [this, key, cost, attempt](Slot s) {
                 auto reply = mcu_.complete();
                 ++tx_.instructions;
-                record("instruction_end", "cpu", s, key.instruction, cost);
-                if (mcu_.busy()) dispatch();
-                else respond(std::move(reply));
+                record("instruction_end", "cpu", s, attempt, key.instruction, cost);
+                if (mcu_.busy()) dispatch(attempt);
+                else respond(std::move(reply), attempt);
             });
     }
 
-    void respond(Bytes reply) {
+    void respond(Bytes reply, std::uint64_t attempt) {
         const auto bytes = reply.size();
         auto duration = uart(bytes);
         inbound_.request(clock_, key_, duration,
-            [this, bytes](Slot s) {
+            [this, bytes, attempt](Slot s) {
                 ++tx_.response_frames;
                 tx_.response_bytes += bytes;
-                record("response_start", "uart_rx", s);
+                record("response_start", "uart_rx", s, attempt);
             },
-            [this, reply = std::move(reply)](Slot s) {
-                clock_.post(s.end, Phase::arrive, key_, [this, s, raw = reply]() mutable {
+            [this, attempt, reply = std::move(reply)](Slot s) {
+                clock_.post(s.end, Phase::arrive, key_, [this, s, attempt, raw = reply]() mutable {
                     if (filter_ && !filter_(tx_.response_frames, raw)) {
-                        record("response_lost", "uart_rx", s);
+                        record("response_lost", "uart_rx", s, attempt);
                         return;
                     }
                     auto result = verify_reply(raw, tx_.route, batch_, hw_.pools);
                     if (!result) {
-                        record("response_invalid", "uart_rx", s);
+                        record("response_invalid", "uart_rx", s, attempt);
                         return;
                     }
-                    record("response_end", "uart_rx", s);
+                    if (tx_.reply) {
+                        record("response_duplicate", "uart_rx", s, attempt);
+                        return;
+                    }
+                    record("response_end", "uart_rx", s, attempt);
                     timer_.cancel();
+                    retry_.cancel();
                     tx_.response = std::move(raw);
                     tx_.reply = result;
                     tx_.status = result->status;
-                    done_ = true;
+                    tx_.reply_ns = s.end;
                 });
             });
     }
@@ -192,9 +201,8 @@ private:
     Key key_;
     Transaction tx_{};
     Clock clock_;
-    Clock::Ticket timer_;
+    Clock::Ticket timer_, retry_;
     Resource outbound_, inbound_, cpu_;
-    bool done_ = false;
 };
 } // namespace
 
