@@ -1,0 +1,12 @@
+{
+  "schema_version": "0.1",
+  "id": "p1-fill",
+  "hardware": "../hardware/lab-1.json",
+  "workload": "fill32",
+  "mode": "full",
+  "seed": 0,
+  "repetitions": 1,
+  "timeout_ns": 1000000000,
+  "max_retries": 2,
+  "trace": true
+}

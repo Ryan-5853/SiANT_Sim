@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Offline configuration and archive front end for the C++20 simulator."""
+
+import argparse
+import json
+import platform
+import subprocess
+import sys
+from pathlib import Path
+
+U32 = (1 << 32) - 1
+U64 = (1 << 64) - 1
+BUILD = {"version": "@PROJECT_VERSION@", "revision": "@SIANT_REVISION@",
+         "compiler": "@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@",
+         "type": "@CMAKE_BUILD_TYPE@", "platform": platform.system(),
+         "architecture": platform.machine(), "python": platform.python_version()}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def unique(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ConfigError(f"duplicate key {key!r}")
+        obj[key] = value
+    return obj
+
+
+def reject_constant(value):
+    raise ConfigError(f"non-JSON number {value!r}")
+
+
+def load(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique,
+                          parse_constant=reject_constant)
+    except (OSError, ValueError, RecursionError) as error:
+        raise ConfigError(f"{path}: {error}") from error
+
+
+def fields(obj, loc, required, optional=()):
+    if type(obj) is not dict:
+        raise ConfigError(f"{loc}: expected an object")
+    problems = [f"missing {key}" for key in sorted(set(required) - obj.keys())]
+    problems += [f"unknown {key}" for key in sorted(obj.keys() - set(required) - set(optional))]
+    if problems:
+        raise ConfigError(f"{loc}: {', '.join(problems)}")
+
+
+def integer(value, loc, low=1, high=U32):
+    if type(value) is not int or not low <= value <= high:
+        raise ConfigError(f"{loc}: expected an integer in [{low}, {high}]")
+
+
+def boolean(value, loc):
+    if type(value) is not bool:
+        raise ConfigError(f"{loc}: expected a boolean")
+
+
+def string(value, loc, choices=None):
+    if type(value) is not str or not value.strip() or "\x00" in value:
+        raise ConfigError(f"{loc}: expected a non-empty string")
+    try:
+        value.encode("utf-8")
+    except UnicodeError as error:
+        raise ConfigError(f"{loc}: invalid Unicode") from error
+    if choices is not None and value not in choices:
+        raise ConfigError(f"{loc}: expected one of {choices}, got {value!r}")
+
+
+def experiment(path):
+    ex = load(path)
+    fields(ex, path, ("schema_version", "id", "hardware", "workload", "mode", "seed",
+                      "repetitions", "timeout_ns", "max_retries", "trace"))
+    string(ex["schema_version"], f"{path}.schema_version", ("0.1",))
+    string(ex["id"], f"{path}.id")
+    string(ex["hardware"], f"{path}.hardware")
+    string(ex["workload"], f"{path}.workload", ("fill32",))
+    string(ex["mode"], f"{path}.mode", ("functional", "timing", "full"))
+    integer(ex["seed"], f"{path}.seed", 0, U64)
+    integer(ex["repetitions"], f"{path}.repetitions")
+    integer(ex["timeout_ns"], f"{path}.timeout_ns", 1, U64)
+    integer(ex["max_retries"], f"{path}.max_retries", 0)
+    boolean(ex["trace"], f"{path}.trace")
+    return ex
+
+
+def future_resources(hw, path):
+    """Validate the optional later-stage fields without allocating a DDR."""
+    if "fabric" in hw:
+        fields(hw["fabric"], f"{path}.fabric", ("window_count", "window_bytes"))
+        for key, value in hw["fabric"].items():
+            integer(value, f"{path}.fabric.{key}")
+    for lane in ("data", "control", "ddr"):
+        if lane not in hw:
+            continue
+        group = hw[lane]
+        counter = "channels_per_node" if lane == "data" else "servers"
+        required = ["bandwidth_Bps", "setup_ns", "turnaround_ns", counter]
+        if lane == "ddr":
+            required.append("capacity_bytes")
+        fields(group, f"{path}.{lane}", required)
+        for key, value in group.items():
+            low = 0 if key.endswith("_ns") else 1
+            integer(value, f"{path}.{lane}.{key}", low, U32 if key == counter else U64)
+    if "scheduler" in hw:
+        fields(hw["scheduler"], f"{path}.scheduler", ("policy",))
+        string(hw["scheduler"]["policy"], f"{path}.scheduler.policy", ("ready-fifo",))
+    if "host" in hw:
+        fields(hw["host"], f"{path}.host", ("dispatch_ns",))
+        integer(hw["host"]["dispatch_ns"], f"{path}.host.dispatch_ns", 0, 0)
+
+
+def hardware(path):
+    hw = load(path)
+    fields(hw, path, ("schema_version", "isa_version", "id", "node_count", "mcu",
+                      "command", "cost"), ("fabric", "data", "control", "ddr", "scheduler", "host"))
+    for key in ("schema_version", "isa_version"):
+        string(hw[key], f"{path}.{key}", ("0.1",))
+    string(hw["id"], f"{path}.id")
+    integer(hw["node_count"], f"{path}.node_count", 1, 1)
+    mcu = hw["mcu"]
+    loc = f"{path}.mcu"
+    fields(mcu, loc, ("device", "clock_hz", "vos", "boost", "tcm_axi_shared",
+                      "axi_pool_bytes", "dtcm_pool_bytes", "dma_alignment_bytes"))
+    string(mcu["device"], f"{loc}.device", ("STM32H723",))
+    string(mcu["vos"], f"{loc}.vos", ("VOS0",))
+    boolean(mcu["boost"], f"{loc}.boost")
+    integer(mcu["clock_hz"], f"{loc}.clock_hz", 1, 550000000 if mcu["boost"] else 520000000)
+    string(mcu["tcm_axi_shared"], f"{loc}.tcm_axi_shared", ("00", "01", "10", "11"))
+    # 64 KiB AXI and 32 KiB DTCM are already reserved for firmware.
+    axi_limit = (4 - int(mcu["tcm_axi_shared"], 2)) * 65536
+    integer(mcu["axi_pool_bytes"], f"{loc}.axi_pool_bytes", 32, axi_limit)
+    integer(mcu["dtcm_pool_bytes"], f"{loc}.dtcm_pool_bytes", 1, 98304)
+    integer(mcu["dma_alignment_bytes"], f"{loc}.dma_alignment_bytes", 32, 32)
+
+    command = hw["command"]
+    loc = f"{path}.command"
+    fields(command, loc, ("baud", "bits_per_byte", "max_records", "event_slots"))
+    integer(command["baud"], f"{loc}.baud")
+    integer(command["bits_per_byte"], f"{loc}.bits_per_byte", 10, 10)
+    integer(command["max_records"], f"{loc}.max_records", 1, 16)
+    integer(command["event_slots"], f"{loc}.event_slots", 8, 8)
+    fields(hw["cost"], f"{path}.cost", ("profile", "dispatch_cycles"))
+    string(hw["cost"]["profile"], f"{path}.cost.profile", ("synthetic-v0.1",))
+    integer(hw["cost"]["dispatch_cycles"], f"{path}.cost.dispatch_cycles")
+    future_resources(hw, path)
+    return hw
+
+
+def simulate(ex, hw):
+    mcu, cmd = hw["mcu"], hw["command"]
+    args = (ex["mode"], mcu["axi_pool_bytes"], mcu["dtcm_pool_bytes"], mcu["clock_hz"],
+            cmd["baud"], cmd["bits_per_byte"], hw["cost"]["dispatch_cycles"],
+            cmd["max_records"], ex["timeout_ns"], ex["max_retries"], int(ex["trace"]),
+            ex["workload"])
+    engine = Path(__file__).resolve().with_name("siant-sim-engine")
+    process = subprocess.run([engine, *map(str, args)], capture_output=True, text=True)
+    if process.returncode == 2:
+        raise ConfigError(process.stderr.strip())
+    if process.returncode not in (0, 3, 4):
+        raise RuntimeError(process.stderr.strip() or f"simulator exit {process.returncode}")
+    return process.returncode, json.loads(process.stdout)
+
+
+def save(path, value):
+    # Create exclusively so concurrent invocations cannot overwrite a run.
+    with path.open("x", encoding="utf-8") as file:
+        json.dump(value, file, indent=2, sort_keys=True, ensure_ascii=False)
+        file.write("\n")
+
+
+def execute(args):
+    directory = args.output
+    if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
+        print(f"{directory}: expected a new or empty output directory", file=sys.stderr)
+        return 2
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = {"schema_version": "0.1", "build": BUILD,
+                "units": {"time": "ns", "clock": "Hz", "storage": "B", "cpu": "cycles"},
+                "source": {"cpu": "synthetic", "command": "synthetic",
+                           "memory_limits": "STM32H723 with firmware reserves",
+                           "measured_hardware": False},
+                "measurement": "first workload bit to final reply, excluding probe and RESET"}
+    try:
+        ex = experiment(args.experiment)
+        ref = Path(ex["hardware"])
+        hw = hardware(args.experiment.parent / ref)
+        manifest.update({"experiment": dict(ex, hardware=ref.name if ref.is_absolute() else str(ref)),
+                         "hardware": hw, "mode": ex["mode"]})
+        save(directory / "manifest.json", manifest)
+        runs = []
+        result_code = 0
+        for index in range(1, ex["repetitions"] + 1):
+            result_code, result = simulate(ex, hw)
+            events = result.pop("events")
+            result.update({"id": ex["id"], "mode": ex["mode"], "repetition": index})
+            runs.append(result)
+            if ex["trace"]:
+                with (directory / "events.jsonl").open("x" if index == 1 else "a",
+                                                       encoding="utf-8") as trace:
+                    for event in events:
+                        trace.write(json.dumps(dict(event, repetition=index), sort_keys=True) + "\n")
+            if result_code:
+                print(f"{ex['id']}: {result['stage']} {result['status']}", file=sys.stderr)
+                break
+        summary = runs[-1] if ex["repetitions"] == 1 else dict(runs[-1], repetitions=runs)
+        save(directory / "result.json", summary)
+        print(f"{ex['id']} {ex['mode']} {summary['status']} {summary['sim_time_ns']} ns")
+        return result_code
+    except ConfigError as error:
+        if not (directory / "manifest.json").exists():
+            save(directory / "manifest.json", manifest)
+        save(directory / "result.json", {"status": "CONFIG", "error": str(error)})
+        print(error, file=sys.stderr)
+        return 2
+
+
+def main():
+    parser = argparse.ArgumentParser(description="SiANT-Sim P1 offline fill32 simulator",
+                                     allow_abbrev=False)
+    parser.add_argument("--experiment", type=Path, required=True, help="experiment JSON")
+    parser.add_argument("--output", type=Path, required=True, help="new or empty output directory")
+    args = parser.parse_args()
+    try:
+        return execute(args)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"siant-sim: {error}", file=sys.stderr)
+        return 5
+
+
+if __name__ == "__main__":
+    sys.exit(main())
