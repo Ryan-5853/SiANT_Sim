@@ -171,6 +171,9 @@ int main(int argc, char** argv) {
     } catch (const std::invalid_argument& error) {
         std::cerr << error.what() << '\n';
         return 2;
+    } catch (const std::overflow_error& error) {
+        std::cerr << "hardware or timeout outside virtual clock range: " << error.what() << '\n';
+        return 2;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 5;

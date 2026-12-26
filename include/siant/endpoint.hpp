@@ -44,6 +44,7 @@ private:
     Result report() const;
     Check fields(const Instruction& inst) const;
     Result preflight(const FrameView& frame) const;
+    Bytes retire();
     Bytes finish(Result result);
 
     std::uint8_t id_;

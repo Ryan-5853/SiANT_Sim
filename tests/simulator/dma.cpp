@@ -92,6 +92,22 @@ void dma() {
     EQ(failed.local.reset(2).status, Status::ok);
     CHECK(mcu.events_empty());
     CHECK(mcu.memory().fill({axi, 1}, 0));
+
+    // A CPU completion or a duplicate transfer end must not publish DDR.
+    System guarded;
+    auto& queue = guarded.control;
+    auto request = encode_request({0x80, 1, 1}, std::array{read_w});
+    EQ(queue.receive(request).action, Action::dispatch);
+    bool refused = false;
+    try { queue.complete(); } catch (const std::logic_error&) { refused = true; }
+    CHECK(refused);
+    EQ(guarded.fabric.windows().state(0), WindowState::free);
+    CHECK(queue.begin_transfer());
+    CHECK(!queue.end_transfer().empty());
+    refused = false;
+    try { queue.end_transfer(); } catch (const std::logic_error&) { refused = true; }
+    CHECK(refused);
+    EQ(guarded.fabric.windows().state(0), WindowState::input_ready);
 }
 
 void commit() {
