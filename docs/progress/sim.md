@@ -219,7 +219,7 @@ cmake -S . -B build/qwen -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON 
   -DSIANT_QWEN_DECODER_DIR="$Q/qwen-decoder-v1" \
   -DSIANT_QWEN_W8A8_DIR="$Q/qwen-decoder-w8a8-v1" \
   -DSIANT_QWEN_W4A8_DIR="$Q/qwen-decoder-w4a8-v1"
-cmake --build build/qwen --parallel 4 --target siant-qwen-test siant-qwen-kernels-test siant-qwen-layer siant-qwen-attention
+cmake --build build/qwen --parallel 4 --target siant-qwen-test siant-qwen-device-test siant-qwen-kernels-test siant-qwen-layer siant-qwen-attention
 ctest --test-dir build/qwen -L qwen-experiment --output-on-failure --no-tests=error
 build/qwen/bin/siant-qwen-attention --manifest "$Q/qwen-attention-v1/layer-0/manifest.json" --tile-cols 17 --inject 1:tile-9 --output runs/q-att
 build/qwen/bin/siant-qwen-layer --manifest "$Q/qwen-decoder-v1/layer-3/manifest.json" --inject 2:commit --output runs/q-full
