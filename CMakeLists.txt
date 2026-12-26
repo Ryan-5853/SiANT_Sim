@@ -31,7 +31,7 @@ endif()
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 add_executable(siant-sim-engine apps/simulator/main.cpp apps/simulator/gemv.cpp
-    apps/simulator/w8a8.cpp)
+    apps/simulator/w8a8.cpp apps/simulator/llama.cpp)
 target_link_libraries(siant-sim-engine PRIVATE siant_core)
 
 # The standard-library CLI and the native engine form a relocatable pair.

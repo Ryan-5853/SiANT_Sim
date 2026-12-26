@@ -34,6 +34,19 @@ struct FillPlan {
     }
 };
 
+std::vector<std::uint32_t> tokens(std::string_view text) {
+    std::vector<std::uint32_t> ids;
+    if (text == "-") return ids;
+    while (!text.empty()) {
+        const auto end = text.find(',');
+        ids.push_back(number<std::uint32_t>(text.substr(0, end)));
+        if (end == text.npos) break;
+        text.remove_prefix(end + 1);
+        if (text.empty()) throw std::invalid_argument("invalid token list");
+    }
+    return ids;
+}
+
 void write_events(const Transaction& tx, Time offset, std::size_t batch) {
     bool first = true;
     for (const auto& ev : tx.events) {
@@ -141,7 +154,7 @@ int simulate(const Hardware& hw, Policy policy, bool numeric) {
 int main(int argc, char** argv) {
     using namespace simulation;
     try {
-        if (argc != 13 && argc != 25 && argc != 29)
+        if (argc != 13 && argc != 25 && argc != 29 && argc != 35)
             throw std::invalid_argument("invoke siant-sim --help for usage");
         const std::string_view mode = argv[1];
         if (mode != "full" && mode != "timing" && mode != "functional")
@@ -158,7 +171,8 @@ int main(int argc, char** argv) {
         const std::string_view workload = argv[12];
         if (workload == "fill32" && argc == 13) return simulate(hardware, policy, mode != "timing");
         const bool cluster = workload == "gemv-4096-w8a8" && argc == 29;
-        if (!cluster && (workload != "gemv-2x3" || argc != 25))
+        const bool transformer = (workload == "tiny-zero" || workload == "tiny-dense") && argc == 35;
+        if (!cluster && !transformer && (workload != "gemv-2x3" || argc != 25))
             throw std::invalid_argument("unsupported workload or incomplete hardware profile");
         hardware.storage = {number<std::uint64_t>(argv[13]), number<std::uint32_t>(argv[14]),
                             number<std::uint32_t>(argv[15])};
@@ -169,6 +183,20 @@ int main(int argc, char** argv) {
         hardware.data = lane(16);
         hardware.ddr = lane(19);
         hardware.control = lane(22);
+        if (transformer) {
+            using namespace siant::llama;
+            const Options options{number<Size>(argv[25]), number<Size>(argv[26]), number<Size>(argv[27])};
+            const std::string_view format = argv[28];
+            const auto precision = format == "w4a8" ? Precision::w4a8 :
+                format == "w8a8" ? Precision::w8a8 : format == "f32" ? Precision::f32 :
+                throw std::invalid_argument("invalid model precision");
+            Prompt prompt{tokens(argv[29]), tokens(argv[30]), tokens(argv[32]),
+                          number<Size>(argv[31]), {}};
+            if (std::string_view(argv[33]) != "-") prompt.eos = number<Size>(argv[33]);
+            auto model = tiny(std::string(workload), precision);
+            return run_llama(hardware, policy, mode != "timing", model, options, prompt,
+                             std::string_view(argv[34]) == "-" ? "" : argv[34]);
+        }
         if (cluster) {
             const Workload work{number<std::uint32_t>(argv[25]), number<std::uint32_t>(argv[26]),
                                 number<unsigned>(argv[27]) != 0, number<unsigned>(argv[28]) != 0};
