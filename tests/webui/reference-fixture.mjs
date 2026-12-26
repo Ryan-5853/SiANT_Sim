@@ -49,6 +49,27 @@ export function decoderFixture(t, mode = 'full') {
   return { ...base, reference, attach };
 }
 
+export function channelFixture(t, precision = 'w8a8', mode = 'full') {
+  const f = decoderFixture(t, mode);
+  const { manifest, summary, validation, reference } = f;
+  for (const record of [manifest.model, manifest.experiment, summary, validation, reference]) {
+    record.precision = precision;
+  }
+  const conversion = {
+    converter: 'siant-channel-pow2-v1',
+    channel_balance: { version: 1, corpus_sha256: 'a'.repeat(64), source_f32_sha256: 'b'.repeat(64),
+      powers_sha256: (precision === 'w4a8' ? 'c' : 'd').repeat(64) },
+  };
+  Object.assign(manifest.model, conversion);
+  Object.assign(reference, structuredClone(conversion));
+  f.write();
+  for (const name of ['manifest', 'summary', 'validation-summary']) {
+    const file = readFileSync(f.directory + '/' + name + '.json');
+    reference[name.replace('-', '_') + '_sha256'] = createHash('sha256').update(file).digest('hex');
+  }
+  return f;
+}
+
 export function longFixture(t, count = 512) {
   const f = ledgerFixture(t);
   const { manifest, summary, validation, reference, directory } = f;

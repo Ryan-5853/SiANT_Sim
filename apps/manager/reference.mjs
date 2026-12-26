@@ -6,6 +6,25 @@ const hash = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 const metric = x => Number.isFinite(x) && x >= 0;
 const values = ['q', 'q_rope', 'k', 'v', 'heads', 'h', 'x', 'logits'];
 
+const channelConverter = 'siant-channel-pow2-v1';
+const nativeConverter = 'siant-bf16-v1';
+
+function conversion(m, report) {
+  if (!Object.hasOwn(m, 'channel_balance') && m.converter !== channelConverter) {
+    // Keep archives predating explicit converter names readable. Expose no
+    // unrecognized manifest text and never read referenced model files.
+    if (m.converter === nativeConverter) report.model.converter = nativeConverter;
+    return;
+  }
+  const balance = m.channel_balance;
+  const keys = ['corpus_sha256', 'powers_sha256', 'source_f32_sha256'];
+  check(m.converter === channelConverter && ['w8a8', 'w4a8'].includes(report.precision) &&
+    object(balance) && balance.version === 1 && Object.keys(balance).length === 4 &&
+    keys.every(key => hash(balance[key])), 'decoder.channel_balance');
+  report.model.converter = channelConverter;
+  report.model.channel_balance = { version: 1, ...fields(balance, keys, hash) };
+}
+
 export function decoder(manifest, result, report) {
   const m = manifest.model;
   const e = manifest.experiment;
@@ -29,6 +48,7 @@ export function decoder(manifest, result, report) {
   Object.assign(report.model, {
     model_id: modelId, revision: m.revision, image_bytes: m.image.bytes, image_sha256: m.image.sha256,
   });
+  conversion(m, report);
   Object.assign(report, { executed_numeric: result.executed_numeric, batch_count: result.batch_count });
 }
 
@@ -44,6 +64,11 @@ function checkedRead(dir, digests, report, manifest, limit) {
     ['manifest.json', 'manifest_sha256'], ['summary.json', 'summary_sha256'],
     ['validation-summary.json', 'validation_summary_sha256'],
   ]) check(record[key] === digests.get(name), 'reference.digest');
+  if (report.model.channel_balance || Object.hasOwn(record, 'channel_balance') ||
+      Object.hasOwn(record, 'converter')) {
+    check(record.converter === report.model.converter &&
+      isDeepStrictEqual(record.channel_balance, report.model.channel_balance), 'reference.channel_balance');
+  }
   const e = manifest.experiment;
   const complete = record.numeric_valid || !e.max_new_tokens;
   check(Array.isArray(record.input_ids) && record.input_ids.length === record.positions?.length &&

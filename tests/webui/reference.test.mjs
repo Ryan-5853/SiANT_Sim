@@ -2,7 +2,62 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, symlinkSync } from 'node:fs';
 import { openSimulation } from '../../apps/manager/simulation.mjs';
-import { decoderFixture, ledgerFixture } from './reference-fixture.mjs';
+import { channelFixture, decoderFixture, ledgerFixture } from './reference-fixture.mjs';
+
+test('channel scaling is a manifest claim tied to the same independent result, with both precision variants', t => {
+  for (const precision of ['w8a8', 'w4a8']) {
+    const f = channelFixture(t, precision);
+    symlinkSync('manifest.json', f.directory + '/do-not-open.bin');
+    const unchecked = openSimulation(f.directory).index;
+    assert.equal(unchecked.numeric_checked, false);
+    assert.deepEqual(unchecked.model.channel_balance, f.manifest.model.channel_balance);
+    assert.equal(unchecked.model.converter, f.manifest.model.converter);
+    const real = process.env['SIANT_WEBUI_CHANNEL_' + precision.toUpperCase()];
+    for (const dir of [f.attach(), real].filter(Boolean)) {
+      const r = openSimulation(dir).index;
+      assert.equal(r.validation.independent, true);
+      assert.equal(r.numeric_valid, true);
+      assert.equal(r.model.converter, 'siant-channel-pow2-v1');
+      assert.equal(r.model.channel_balance.version, 1);
+      assert.equal(r.precision, precision);
+      assert.doesNotMatch(JSON.stringify(r), /\.bin|private-content|do-not-open/);
+    }
+  }
+  const timing = channelFixture(t, 'w8a8', 'timing');
+  assert.equal(openSimulation(timing.directory).index.numeric_valid, null);
+  const standard = decoderFixture(t);
+  assert.equal(openSimulation(standard.attach()).index.model.channel_balance, undefined);
+  standard.reference.channel_balance = {};
+  assert.throws(() => openSimulation(standard.attach()), /reference.channel_balance/);
+});
+
+test('malformed channel provenance, foreign converters and mixed reference digests are rejected', t => {
+  for (const edit of [
+    m => delete m.converter, m => delete m.channel_balance, m => m.converter = 'siant-bf16-v1',
+    m => m.channel_balance.version = 2, m => m.channel_balance.powers_sha256 = 'bad',
+    m => m.channel_balance.corpus_sha256 = 'z'.repeat(64), m => delete m.channel_balance.source_f32_sha256,
+    m => m.channel_balance.path = 'untrusted',
+  ]) {
+    const f = channelFixture(t);
+    edit(f.manifest.model);
+    assert.throws(() => openSimulation(f.write()), /decoder.channel_balance/);
+  }
+  assert.throws(() => openSimulation(channelFixture(t, 'f32').directory), /decoder.channel_balance/);
+  for (const mutate of [
+    r => delete r.converter, r => delete r.channel_balance, r => r.converter = 'siant-bf16-v1',
+    r => r.channel_balance.powers_sha256 = 'f'.repeat(64),
+    r => r.channel_balance.source_f32_sha256 = 'e'.repeat(64),
+    r => r.channel_balance.corpus_sha256 = 'd'.repeat(64),
+  ]) {
+    const f = channelFixture(t);
+    mutate(f.reference);
+    assert.throws(() => openSimulation(f.attach()), /reference.channel_balance/);
+  }
+  const f = channelFixture(t);
+  f.manifest.model.channel_balance.powers_sha256 = f.reference.channel_balance.powers_sha256 = '9'.repeat(64);
+  f.write();
+  assert.throws(() => openSimulation(f.attach()), /reference.digest/);
+});
 
 test('batch ledger retention, position ranges and normalization traffic are explicit without reading frame files', t => {
   for (const ledger of ['full', 'digest']) {

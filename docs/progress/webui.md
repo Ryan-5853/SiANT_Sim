@@ -393,6 +393,12 @@ Linux 136 项网页及 7 项 CTest 通过。运行 `node --test tests/webui/repo
 
 Linux 143 项网页测试和 7 项 CTest 通过。运行 `node --test tests/webui/{alerts,jobs}.test.mjs` 和 `node --test --test-name-pattern='alert archive' tests/webui/browser.test.mjs` 可复现连续重启、超出 JS 安全整数的游标、写入失败、越界及跨目标访问和关联任务跳转。截图在 `tests/webui/test-results/alerts.png` 和 `alerts-mobile.png`。
 
+## 量化模型 · 通道均衡记录
+
+`--simulation` 读取 W8A8、W4A8 实验结果时支持 `siant-channel-pow2-v1`。在“模型推理”或“时序回放”中展开模型名称，查看校准语料、缩放指数和 F32 源映像的 SHA-256。网页只核对归档清单中的字段，以及独立参考报告和清单、运行摘要、校验摘要的绑定。精确制品登记与数值计算由离线工具负责。网页不读取语料、权重或缩放参数，不从当前量化映像的自洽性推断原模型精度。
+
+通道均衡版的独立报告必须与清单的 `converter` 和 `channel_balance` 四个字段完全匹配。未附参考时保持未独立验证，Timing 只显示回放信息。原有 `siant-bf16-v1` 及未注明转换器的旧结果无需补字段。可分别将 `SIANT_WEBUI_CHANNEL_W8A8`、`SIANT_WEBUI_CHANNEL_W4A8` 指向含独立校验的对应仿真运行目录，再执行 `node --test tests/webui/reference.test.mjs` 和 `node --test --test-name-pattern='balanced decoder' tests/webui/browser.test.mjs`。未指定目录时使用有界夹具。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

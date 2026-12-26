@@ -9,7 +9,7 @@ import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
-import { decoderFixture, ledgerFixture, longFixture } from './reference-fixture.mjs';
+import { channelFixture, decoderFixture, ledgerFixture, longFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
 import { costFixture } from './cost-fixture.mjs';
 import { calibrationFixture } from './calibration-fixture.mjs';
@@ -316,6 +316,26 @@ test('two-window decoder shows asynchronous scheduling and separate control fram
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('#sim-model').evaluate(el => el.scrollIntoView());
   if (real) await capture(page, 'simulation-pipeline-mobile');
+});
+
+test('balanced decoder variant identifies the archived calibration, scaling and source digests without reading weights', async t => {
+  const real = process.env.SIANT_WEBUI_CHANNEL_W8A8;
+  const { page } = await open(t, 1440, 960, real || channelFixture(t).attach(), '/#/simulation');
+  const model = page.locator('.model-id');
+  await model.locator('summary').filter({ hasText: '通道均衡 v1' }).click();
+  const details = model.locator('.model-conversion');
+  assert.match(await details.innerText(), /网页未读取权重/);
+  assert.match(await details.innerText(), /独立参考与清单/);
+  assert.equal(await details.locator('code').count(), 3);
+  for (const hash of await details.locator('code').allTextContents()) assert.match(hash, /^[a-f0-9]{64}$/);
+  await model.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture(page, 'simulation-balanced');
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await model.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    assert.ok(await model.evaluate(el => el.scrollWidth <= el.clientWidth));
+    if (width === 390) await capture(page, 'simulation-balanced-mobile');
+  }
 });
 
 test('decoder execution without a reference exposes layer batches without a verdict', async t => {
