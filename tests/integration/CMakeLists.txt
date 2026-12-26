@@ -47,6 +47,23 @@ endif()
 add_test(NAME p6.design_contract
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_design.py")
 set_tests_properties(p6.design_contract PROPERTIES LABELS "p6;integration" TIMEOUT 30)
+add_test(NAME p6.qwen_storage
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_qwen_assets.py")
+set_tests_properties(p6.qwen_storage PROPERTIES LABELS "p6;model-format" TIMEOUT 30)
+set(SIANT_QWEN_SOURCE "" CACHE PATH "Optional pinned source for the Qwen text census")
+set(SIANT_QWEN_FIXTURES "" CACHE PATH "Optional full 24-layer reference with head/manifest.json")
+if(SIANT_QWEN_SOURCE OR SIANT_QWEN_FIXTURES)
+    set(check_qwen_args "")
+    if(SIANT_QWEN_SOURCE)
+        list(APPEND check_qwen_args --source "${SIANT_QWEN_SOURCE}")
+    endif()
+    if(SIANT_QWEN_FIXTURES)
+        list(APPEND check_qwen_args --decoder "${SIANT_QWEN_FIXTURES}")
+    endif()
+    add_test(NAME p6.qwen_inventory
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_qwen_assets.py" ${check_qwen_args})
+    set_tests_properties(p6.qwen_inventory PROPERTIES LABELS "p6;model-assets" TIMEOUT 180)
+endif()
 set(SIANT_DESIGN_DIR "" CACHE PATH "Optional compact decoder design suite with design.json")
 if(SIANT_DESIGN_DIR)
     add_test(NAME p6.design_report

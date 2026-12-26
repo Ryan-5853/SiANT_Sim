@@ -1,0 +1,6 @@
+# Install torch from the official CPU wheel index first. Independent of the SmolLM2 venv.
+numpy==1.26.4
+tokenizers==0.22.2
+safetensors==0.7.0
+transformers==5.4.0
+torch==2.8.0+cpu
