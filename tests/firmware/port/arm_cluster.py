@@ -92,10 +92,13 @@ class ArmCluster(Cluster):
         # Alternate simulated completion order independently on each node.
         m.mode = ("dma_first", "port_first", "busy_tail")[(node + seq) % 3]
         m.transfers.clear()
-        m.m.mem_write(m.sym["lab_request"], data)
-        length = m.call("lab_frame", len(data))
-        require(length == 52, "missing ARM reply")
-        actual = bytes(m.m.mem_read(m.sym["lab_reply"], length))
+        if m.serial:
+            actual = m.serial.exchange(data)
+        else:
+            m.m.mem_write(m.sym["lab_request"], data)
+            length = m.call("lab_frame", len(data))
+            require(length == 52, "missing ARM reply")
+            actual = bytes(m.m.mem_read(m.sym["lab_reply"], length))
         self.counts["arm_frames"] += 1
         if data[16] in (2, 3):
             # Join host control and MCU startup state. No host MCU workload.
@@ -107,7 +110,13 @@ class ArmCluster(Cluster):
         return actual
 
     def stats(self):
-        return dict(super().stats(), **self.counts, transport_sha256=self.digest.hexdigest(),
+        uart = {}
+        if self.mcus[0].serial:
+            links = [m.serial for m in self.mcus]
+            uart = dict(console="native_usart3", uart_rx_stream=links[0].rx["stream"],
+                        uart_resource_sha256=links[0].digest, uart_received=sum(x.received for x in links),
+                        uart_replies=sum(x.frames for x in links), uart_wraps=sum(x.turns for x in links))
+        return dict(super().stats(), **uart, **self.counts, transport_sha256=self.digest.hexdigest(),
                     cpu="cortex-m7", cpu_model=self.mcus[0].m.ctl_get_cpu_model(),
                     mmio="synthetic", control="host_c", deployable=False)
 
@@ -117,6 +126,8 @@ class ArmCluster(Cluster):
         commits, segments = 0, 0
         for m in self.mcus:
             s = m.state()
+            if m.serial and (m.serial.words()[3] or m.serial.words()[5:] != (s[11], 0)):
+                return False
             if (s[0] != s[1] or s[2] or s[3] + s[4] != s[7] or s[7] != s[8] or s[9] or
                     s[10] == 4 or any(s[12:16]) or any(s[17:]) or m.isolated or m.active):
                 return False
@@ -141,6 +152,31 @@ class ShortTransfer(ArmCluster):
         return status
 
 
+class StaleGrant(ArmCluster):
+    def ticket(self, m, args):
+        # Probe a grant with a different window generation at the peer.
+        if not args[0]:
+            return self.lib.replay_ticket(self.handle, *args[:5], args[5] + 1, *args[6:])
+        return super().ticket(m, args)
+
+
+class Retry(ArmCluster):
+    def frame(self, data):
+        initial = super().frame(data)
+        if data[5] == 0 and data[16] not in (2, 3):
+            m = self.mcus[0]
+            before = m.state()
+            if m.serial:
+                duplicate = m.serial.exchange(data)
+            else:
+                m.m.mem_write(m.sym["lab_request"], data)
+                n = m.call("lab_frame", len(data))
+                duplicate = bytes(m.m.mem_read(m.sym["lab_reply"], n))
+            require(duplicate == initial and before == m.state(), "replayed request repeated side effects")
+            self.counts["duplicates"] += 1
+        return initial
+
+
 class WrongLocal(ArmCluster):
     def segment(self, m, window, load, local, offset, n):
         super().segment(m, window, load, local + 32, offset, n)
@@ -157,8 +193,8 @@ def run(model):
     start = time.monotonic()
     driver = load_driver(BASE / "peer.so")
 
-    def play(cls):
-        return replay(BASE / "capture", driver, 5, cluster=lambda *args: cls(*args, model))
+    def play(cls, name="capture"):
+        return replay(BASE / name, driver, 5, cluster=lambda *args: cls(*args, model))
 
     result = play(ArmCluster)
     if result["ok"] and (BASE / "self-check").is_file():
@@ -167,12 +203,26 @@ def run(model):
         assert not short["ok"] and short["first"]["line"] == 11 and short["first"]["code"] == 14, short
         assert short["dma_commits"] == 0 and short["flush_bytes"] == 0 and short["arm_segments"] == 2
         assert short["arm_read_bytes"] == 8191
+        stale = play(StaleGrant)
+        assert not stale["ok"] and stale["first"]["line"] == 11 and stale["first"]["code"] == 11, stale
+        assert stale["dma_commits"] == stale["dma_segments"] == 0
         bad = play(WrongLocal)
         assert not bad["ok"] and bad["first"]["line"] == 11 and "MDMA bounds" in bad["error"], bad
         corrupt = play(CorruptResult)
         assert not corrupt["ok"] and corrupt["first"]["line"] == 20, corrupt
         assert corrupt["first"]["byte"] == 3 and corrupt["first"]["actual"] == "fa", corrupt
-        result["fault_checks"] = ["short_second_segment", "wrong_axi_address", "changed_store_byte"]
+        result["fault_checks"] = ["short_second_segment", "stale_grant", "wrong_axi_address", "changed_store_byte"]
+        matrix = play(Retry, "gemv")
+        assert matrix["ok"] and matrix["duplicates"] == 2, matrix
+        assert matrix["arm_commits"] == 3 and matrix["arm_read_bytes"] == 36
+        assert matrix["arm_write_bytes"] == matrix["flush_bytes"] == matrix["checkpoint_bytes"] == 8
+        assert matrix["checkpoints_sha256"] == hashlib.sha256(struct.pack("<2f", 9, 10)).hexdigest()
+        result["gemv"] = dict(duplicates=2, commits=3, ddr=[9, 10], read=36, written=8, flushed=8,
+                              checkpoints_sha256=matrix["checkpoints_sha256"],
+                              transport_sha256=matrix["transport_sha256"])
+        if "console" in result:
+            from native_uart import fault_checks
+            result["uart_fault_checks"] = fault_checks(model)
     result["host_elapsed_s"] = round(time.monotonic() - start, 3)
     print(json.dumps(result, sort_keys=True), flush=True)
     return int(not result["ok"])

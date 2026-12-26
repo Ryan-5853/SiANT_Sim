@@ -1,7 +1,15 @@
-/* Test-only C fixture. No startup vector, clock tree, GPIO or physical board
- * defaults. Each dummy command and aperture is local to the CPU model. */
+/* Test-only C fixture. No startup vector or physical peer defaults.
+ * Each dummy command and aperture is local to the CPU model. */
 #include "ospi.h"
 #include <string.h>
+
+#ifdef SIANT_TEST_UART
+#include "console.h"
+#include "board.h"
+volatile struct diagnostic siant_diagnostic;
+#else
+#define FRAME_TIMEOUT_MS 10u
+#endif
 
 static OSPI_HandleTypeDef controller;
 static MDMA_HandleTypeDef dma;
@@ -16,11 +24,19 @@ _Alignas(32) uint8_t lab_dtcm[98304];
 static uint8_t aximap[sizeof lab_axi / 8] __attribute__((section(".maps")));
 static uint8_t dtcmmap[sizeof lab_dtcm / 8] __attribute__((section(".maps")));
 
+#ifdef SIANT_TEST_UART
+uint32_t HAL_GetTick(void) { return lab_ms + milliseconds; }
+#else
 uint32_t HAL_GetTick(void) { return lab_ms; }
+#endif
 __attribute__((noinline)) uint32_t lab_clock(void *context)
 {
     (void)context;
+#ifdef SIANT_TEST_UART
+    return HAL_GetTick();
+#else
     return *(volatile uint32_t *)&lab_ms;
+#endif
 }
 
 /* The CPU model supplies an immediate return code at this breakpoint. The
@@ -144,8 +160,26 @@ uint32_t lab_frame(uint32_t bytes)
     return (uint32_t)length;
 }
 
+#ifdef SIANT_TEST_UART
+/* No startup vectors. A harness invokes this after clocks, device and runtime
+ * setup, only in a private synthetic MMIO model. */
+_Noreturn void lab_service(void)
+{
+    siant_diagnostic.magic = 0x5349414e;
+    siant_diagnostic.node_id = lab_node;
+    siant_diagnostic.stage = 3;
+    for (;;) {
+        if (fw_console_poll(&node) != FW_CONSOLE_BYTE)
+            (void)lab_frame(0); /* snapshot only, do not feed additional bytes */
+    }
+}
+#endif
+
 uint32_t lab_init(unsigned instance, unsigned inject, unsigned segment, unsigned cached)
 {
+#ifdef SIANT_TEST_UART
+    board_init();
+#endif
     controller.Instance = instance == 1 ? OCTOSPI1 : OCTOSPI2;
     controller.Init = (OSPI_InitTypeDef){
         .FifoThreshold = 1, .DualQuad = HAL_OSPI_DUALQUAD_DISABLE,
@@ -174,7 +208,7 @@ uint32_t lab_init(unsigned instance, unsigned inject, unsigned segment, unsigned
         .node_id = lab_node, .axi = {lab_axi, aximap, sizeof lab_axi}, .dtcm = {lab_dtcm, dtcmmap, sizeof lab_dtcm},
         .axi_map_bytes = sizeof aximap, .dtcm_map_bytes = sizeof dtcmmap,
         .windows = lab_external_windows ? lab_external_windows : 2, .window_bytes = 65536, .segment_bytes = segment,
-        .dma_timeout_ms = 50, .frame_timeout_ms = 10,
+        .dma_timeout_ms = 50, .frame_timeout_ms = FRAME_TIMEOUT_MS,
         .cache_mode = cached ? FW_MEMORY_WRITE_BACK : FW_MEMORY_UNCACHED
     };
     struct fw_ospi_link link = {

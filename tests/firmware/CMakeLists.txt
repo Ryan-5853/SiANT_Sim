@@ -152,6 +152,12 @@ if(SIANT_FW_ST_ROOT)
     add_test(NAME firmware.ospi_peer COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
              "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" --self-check)
     set_tests_properties(firmware.ospi_peer PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-replay" TIMEOUT 180)
+    foreach(stream IN ITEMS uart uart-rx2)
+      add_test(NAME firmware.ospi_${stream} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
+               "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" --self-check "--${stream}")
+      set_tests_properties(firmware.ospi_${stream} PROPERTIES
+                           LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-replay;fw-uart" TIMEOUT 180)
+    endforeach()
     if(SIANT_FW_OSPI_CAPTURE)
       add_test(NAME firmware.ospi_cluster COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
                "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" "${SIANT_FW_OSPI_CAPTURE}")

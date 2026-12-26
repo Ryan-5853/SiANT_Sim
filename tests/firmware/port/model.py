@@ -49,6 +49,10 @@ class Model:
         self.dma = MDMA + 0x40 * (1 + self.channel)
         self.req_id = 22 if instance == 1 else 32
         m.mem_map(self.ospi, 4096)
+        if "uart" in SPEC:
+            memory = SPEC["uart"]["resource"]["memory"]
+            m.mem_map(0, memory["itcm_bytes"])
+            m.mem_map(memory["dma_region"]["base"], memory["dma_region"]["bytes"])
         for v in SPEC["sections"].values():
             if not v["noload"]:
                 m.mem_write(v["base"], IMAGE[v["offset"]:v["offset"] + v["bytes"]])
@@ -79,7 +83,13 @@ class Model:
             m.hook_add(UC_HOOK_CODE, callback, begin=pc, end=pc)
         for addr in (self.dma + 4, self.dma + 12, self.ospi, self.ospi + 0x24, INVALIDATE, CLEAN, BOTH):
             m.hook_add(UC_HOOK_MEM_WRITE, self.write, begin=addr, end=addr)
+        self.serial = None
+        if "uart" in SPEC:
+            from native_uart import Console
+            self.serial = Console(self, SPEC["uart"])
         self.status = self.call("lab_init", instance, inject, segment, cached)
+        if self.serial and self.status == 0:
+            self.serial.start()
 
     def get(self, p):
         return int.from_bytes(self.m.mem_read(p, 4), "little")

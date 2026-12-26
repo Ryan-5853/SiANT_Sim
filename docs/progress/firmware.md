@@ -569,3 +569,27 @@ ctest --test-dir "$work/arm" -R '^firmware.ospi_(peer|cluster)$' -V
 `firmware/port/console.h` 和 `console.c` 只依赖现有 `board.h` 与 `port_hal.h` 契约。板级入口完成 `fw_hal_init` 或 `fw_ospi_bind` 及 `board_init` 后，由前台循环持续调用 `fw_console_poll(&node)`，无字节时也要轮询。每次最多取一字节，然后读完所有已变得可用的应答。超时检查和收到字节用同一 `ops.clock_ms`。返回值依次为 `FW_CONSOLE_IDLE`、`FW_CONSOLE_BYTE` 或 `FW_CONSOLE_REPLY`，以有应答为先。诊断同步执行数与链路错误数。板级 `io_fault` 在接收前后、执行前后与发送后分别检查，触发 `board_fatal`。发送故障不能回滚已执行的数据操作，必须由外层隔离并重新建链。
 
 `firmware.compute_console` 使用标准板级头及宿主替身运行。覆盖逐字节 RESET、超时遮挡帧、毫秒回绕、重帧不重算、FILL 回读和收发故障。上述接口独立于现有 command 工程和 SDK，生产配置未新增 data 或 inference 支持。
+
+### 原生 USART3 和计算端口联调
+
+`fw-uart` 将上面的命令入口、原生 `firmware/h723/board.c`、计算 SDK、ST 的 OCTOSPI/MDMA 及测试票据连接到同一份 CPU 模型夹具。RX Stream0 与 Stream2 分别生成板级头并单独链接，检查旧 Stream 的中断符号不存在，RX、TX 在 D2 的地址和大小与板型相符。接收环为 2048 B，TX 为 64 B，发帧恰好 52 B。收发和 SysTick 运行实际处理函数。DMA 完成后仍须等待 USART3 的 TC。测试注入寄存器反馈和字节，不模拟串口比特时序、NVIC 抢占、异常压栈或真实多节点并发。夹具仍无启动向量，不能直接部署，完整冷启动另见 `firmware.boot_model`。
+
+```sh
+set -eu
+st=/home/ryan/SiANT_Sim/out/st
+wheel="$PWD/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+cmake -S tests/firmware -B build/fw-uart -DSIANT_FW_ST_ROOT="$st" -DSIANT_FW_UNICORN_WHEEL="$wheel"
+ctest --test-dir build/fw-uart -L fw-uart -V
+```
+
+复用上一节的三文件目录时，在 `test_ospi.py "$st" "$wheel" "$work/capture"` 末尾加 `--uart` 或 `--uart-rx2`。命令入口为本地测试专用。两种夹具都从同一节点 0 样例导出资源，测试程序按记录指定各独立 CPU 的逻辑节点号。`uart_resource_sha256` 取选定 RX 方案的 FW1 检查报告，使用 Python `json.dumps(report, sort_keys=True)` 编码。`uart_received`、`uart_replies`、`uart_wraps` 来自原生 UART 收发流程。控制队列独立在宿主执行，不计入这些值。
+
+双节点自检另运行手册 §7.2 样例。两次 PREFETCH 分别取 24 B 和 12 B。MCU 运行 LOAD、LOAD_ASYNC、WAIT、GEMV、STORE，控制端 RESERVE 和 FLUSH。原样重发两次，仍只提交三张票据，读 36 B、写出 8 B，DDR 读回 [9,10]。失效测试包含第二段短传、过期票据、地址偏移和错误结果，串口另测半帧超时跨毫秒回绕、拆帧、坏 CRC 后新帧、重复 532 B 最大帧、接收环溢出、USART3 和两个 DMA 通道错误、TX 超时。执行结果不会把失败的传输登记为完整成功。
+
+| 记录 | RX Stream | MCU 请求总字节 | 回复帧 | 回复字节 | 接收环回绕 | 检查点字节 | Linux 回放秒 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tiny Dense W8A8 五位置，pipeline | 0 | 127504 | 1476 | 76752 | 60 | 8960 | 13.196 |
+| Tiny Dense W8A8 五位置，pipeline | 2 | 127504 | 1476 | 76752 | 60 | 8960 | 13.654 |
+| SmolLM2-135M W8A8 首位置，paired | 2 | 500820 | 3065 | 159380 | 243 | 588288 | 92.611 |
+
+三组记录按端点分别累加原始请求长度，独立核对回绕和发送计数。除 Linux 回放耗时外，全部共有字段与直接送入流解析器的 M7 记录相同，包含应答、检查点及逐段传输摘要。Arm GCC 10.3.1 下，RX0 夹具 ELF 的 SHA-256 为 `df548bdf8db9f540d086d64111b2f99c08e4878107795fb1abf8711173347382`，RX2 为 `ca040ebc3cc36936c85e1867af9c2b2b2613262e791c08bdf6afe615b8a3816e`。无 UART 夹具和原 SDK 摘要不变。
