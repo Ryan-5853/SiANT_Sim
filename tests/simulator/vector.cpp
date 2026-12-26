@@ -151,5 +151,23 @@ void quantize() {
         f.send({{Op::unpack4, {d, x, 1, 3}, 4}}, Status::numeric);
         CHECK(!f.mem.readable({d, 1}));
     }
+    // Multiple rows and a three-element tail after a full interpreter block.
+    KernelFixture wide;
+    Bytes packed(3 * 34), decoded(3 * 67);
+    for (unsigned row = 0; row < 3; ++row) for (unsigned j = 0; j < 67; ++j) {
+        const auto code = static_cast<std::uint8_t>(int((7 * row + j) % 15) - 7);
+        decoded[row * 67 + j] = code;
+        packed[row * 34 + j / 2] |= (code & 15) << (4 * (j % 2));
+    }
+    CHECK(wide.mem.write({x, 102}, packed));
+    wide.send({{Op::unpack4, {d, x, 3, 67}, 4}});
+    const auto bytes = wide.mem.observe({d, 201});
+    CHECK(std::equal(bytes.begin(), bytes.end(), decoded.begin(), decoded.end()));
+    packed[100] = static_cast<std::uint8_t>((packed[100] & 15) | 0x80);
+    CHECK(wide.mem.write({x, 102}, packed));
+    auto failed = wide.send({{Op::unpack4, {d, x, 3, 67}, 4}}, Status::numeric);
+    EQ(failed.reply->detail, 199u);
+    CHECK(!wide.mem.readable({d, 1}));
+    CHECK(!wide.mem.readable({d + 200, 1}));
 }
 } // namespace test

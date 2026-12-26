@@ -167,13 +167,26 @@ public:
     Check unpack4() {
         const auto packed = input(1);
         const U cols = a_[3], stride = cols / 2 + cols % 2;
+        // Coalesce writes to the same checked local allocation. A bounded
+        // scratch block in the host interpreter avoids a map lookup per
+        // nibble without adding a tensor to the simulated device.
+        constexpr U block = 64;
+        std::array<std::uint8_t, block> decoded{};
+        auto expand = [](int n) { return static_cast<std::uint8_t>(n < 8 ? n : n - 16); };
         for (U row = 0; row < a_[2]; ++row) {
-            for (U col = 0; col < cols; ++col) {
-                const auto raw = packed[row * stride + col / 2];
-                const int nibble = (raw >> (4 * (col % 2))) & 15;
-                const auto i = row * cols + col;
-                if (nibble == 8 || (col + 1 == cols && cols % 2 && raw >> 4)) return bad(i);
-                byte(i, nibble < 8 ? nibble : nibble - 16);
+            for (U col = 0; col < cols; col += block) {
+                const U n = std::min(block, cols - col), first = row * cols + col;
+                for (U j = 0; j < n; j += 2) {
+                    const auto raw = packed[row * stride + (col + j) / 2];
+                    const int lo = raw & 15, hi = raw >> 4;
+                    if (lo == 8 || (j + 1 == n && hi)) return bad(first + j);
+                    decoded[j] = expand(lo);
+                    if (j + 1 < n) {
+                        if (hi == 8) return bad(first + j + 1);
+                        decoded[j + 1] = expand(hi);
+                    }
+                }
+                store(dest_ + first, View(decoded).first(n));
             }
         }
         return {};
