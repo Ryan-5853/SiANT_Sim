@@ -1,6 +1,7 @@
 import { basename, dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ospiBoot, ospiResource, readOSPIBundle, readOSPIResources } from './ospi-report.mjs';
+import { acceptance, readSuite } from './cube-suite.mjs';
 import { hasEntry, inChild, inDirectory, nonnegative, object, readJSON } from './report-files.mjs';
 
 const sha = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
@@ -229,6 +230,7 @@ function bundle(dir) {
       specific.includes('ram_operand_corruption') : !Object.hasOwn(item, 'boot_ram'), 'runtime_boot.ram');
     result.boot = {
       report_sha256: hashes.get(bootLog), scope: log.scope, frames: item.frames, turns: item.turns,
+      wheel_sha256: sha(log.wheel_sha256) ? log.wheel_sha256 : null,
       kind: log.kind, boot_ram: ram ? proof : null,
       cpu_model_verified: verified, cpu_model: verified ? log.cpu_model : null,
       double_probe: verified ? log.double_probe : null,
@@ -240,18 +242,24 @@ function bundle(dir) {
   return { available: true, hardware_verified: false, deployable: false, reports };
 }
 
+function suite(dir) {
+  return readSuite(dir, readResources, bundle, child => readOSPIBundle(child, memoryLayout));
+}
+
 export function loadCubeReport(path) {
   if (path === undefined) return { available: false };
   requireReport(typeof path === 'string' && path.trim(), 'directory');
   try {
     const file = basename(path);
+    if (file === acceptance) return inDirectory(dirname(path), suite);
     if (file === generated) return inDirectory(dirname(path), readResources);
     if (file === bootLog) return inDirectory(dirname(path), bundle);
     if (file === ospiResource) return inDirectory(dirname(path), readOSPIResources);
     if (file === ospiBoot) return inDirectory(dirname(path), dir => readOSPIBundle(dir, memoryLayout));
     return inDirectory(path, dir => {
-      const present = [generated, bootLog, ospiResource, ospiBoot].filter(name => hasEntry(dir, name));
+      const present = [generated, bootLog, ospiResource, ospiBoot, acceptance].filter(name => hasEntry(dir, name));
       requireReport(present.length === 1, 'report_type');
+      if (present[0] === acceptance) return suite(dir);
       if (present[0] === ospiBoot) return readOSPIBundle(dir, memoryLayout);
       if (present[0] === ospiResource) return readOSPIResources(dir);
       return present[0] === bootLog ? bundle(dir) : readResources(dir);

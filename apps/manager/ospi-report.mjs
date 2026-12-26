@@ -126,7 +126,7 @@ export function readOSPIBundle(dir, memoryLayout) {
     resource.binding = {
       scope: log.scope, cpu_model: log.cpu_model, cpu_model_verified: true, resource_digest_bound: bound,
       double_probe: bound ? log.double_probe : null, repeat_matched: bound, external_access: false,
-      report_sha256: hashes.get(ospiBoot), build_id: image.build_id,
+      report_sha256: hashes.get(ospiBoot), wheel_sha256: log.wheel_sha256, build_id: image.build_id,
       frames: boot.frames, ticks: boot.ticks, turns: boot.turns, self_test: boot.self_test,
       checked: { ...checked }, rejected: { ...rejected }, dtcm_free_after_stack_heap: runtime.dtcm_free_after_stack_heap,
       ...artifact, ...memory,

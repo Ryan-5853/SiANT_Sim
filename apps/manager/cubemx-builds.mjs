@@ -23,7 +23,7 @@ export class CubeBuilds {
     this.serviceId = serviceId;
     this.preview = previews;
     this.run = run ?? (root === undefined ? null : linuxRunner(root));
-    this.baselines = (archive.reports ?? [archive]).filter(eligibleBaseline);
+    this.baselines = (archive.groups?.commands ?? archive.reports ?? [archive]).filter(eligibleBaseline);
     if (this.run && !this.baselines.length) {
       throw new Error('离线重建需要与登记样例匹配且包含完整链接摘要的 Linux CubeMX 归档');
     }

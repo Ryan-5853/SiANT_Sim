@@ -15,6 +15,7 @@ import { costFixture } from './cost-fixture.mjs';
 import { calibrationFixture } from './calibration-fixture.mjs';
 import { cubeBundle } from './cubemx-fixture.mjs';
 import { ospiFixture } from './ospi-fixture.mjs';
+import { suiteFixture } from './cube-suite-fixture.mjs';
 
 import { fixtureRunner } from './rebuild-fixture.mjs';
 import { checkRebuildPage } from './rebuild-flow.mjs';
@@ -1030,6 +1031,43 @@ test('target history links archived deployment, observation receipts and termina
   await page.locator('#job-summary').filter({ hasText: '已完成' }).waitFor();
   assert.equal(await page.locator('#job-selector').inputValue(), job.job_id);
   assert.equal(cluster.cursor, cursor);
+});
+
+test('H723 suite keeps the selected DMA stream, command-only rebuild and OSPI resource limits', async t => {
+  const cubeReport = process.env.SIANT_WEBUI_SUITE || suiteFixture(t).directory;
+  const { page } = await open(t, 1440, 970, undefined, '', { cubeReport, cubeRunner: fixtureRunner(t).run });
+  await page.locator('#open-configuration').click();
+  await page.locator('#cube-tab').click();
+  const root = page.locator('.cube-suite');
+  const buttons = root.locator('.cube-suite-groups button');
+  await root.filter({ hasText: '8 个工程' }).waitFor();
+  assert.equal(await buttons.count(), 4);
+  assert.equal(await root.locator('.rebuild').count(), 1);
+  assert.match(await root.locator('.cube-stages').innerText(), /M7 自检通过/);
+  await capture(page, 'cubemx-suite');
+  await buttons.filter({ hasText: '基础板' }).click();
+  assert.equal(await root.locator('.rebuild').count(), 0);
+  assert.match(await root.locator('.cube-stages').innerText(), /无报告/);
+  assert.match(await root.innerText(), /不含 SiANT 命令运行时/);
+  await root.locator('.cube-choices button').last().click();
+  await buttons.filter({ hasText: 'RAM 自检' }).click();
+  assert.equal(await root.locator('.rebuild').count(), 0);
+  await root.locator('.cube-ram').waitFor();
+  await root.locator('.cube-suite-proof summary').click();
+  assert.match(await root.locator('.cube-suite-proof').innerText(), /RAM 自检 · RX2/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await buttons.filter({ hasText: 'OSPI 资源' }).click();
+  await root.locator('.cube-ospi').filter({ hasText: 'RX2' }).waitFor();
+  assert.match(await root.innerText(), /未测带宽/);
+  assert.equal(await root.locator('.rebuild').count(), 0);
+  assert.equal(await root.locator('.cube-choices button').last().getAttribute('aria-pressed'), 'true');
+  await page.locator('#configuration').evaluate(el => el.scrollTop = 0);
+  await capture(page, 'cubemx-suite-mobile');
+  await root.locator('.cube-suite-proof summary').click();
+  assert.match(await root.locator('.cube-suite-proof').innerText(), /OSPI 资源 · RX2/);
+  assert.equal(await page.locator('#configuration').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  await buttons.filter({ hasText: '命令工程' }).click();
+  assert.equal(await root.locator('.rebuild').count(), 1);
 });
 
 test('OSPI CubeMX resources and M7 read-only evidence stay separate on desktop and mobile', async t => {

@@ -445,6 +445,14 @@ Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对�
 
 可运行 `node --test tests/webui/{router,route-audit,report-polls,jobs}.test.mjs` 检查晚到切换、虚假空闲、映射与能力变化、更新独占和重启隔离。
 
+## Linux H723 套件总览
+
+`node apps/manager/server.mjs --cubemx-report <套件根目录>` 支持 `siant-h723-linux-lab` 的根目录或其 `acceptance.json`。固定读取 `boards`、`commands`、`ram`、`ospi` 各自 RX0 和 RX2 的紧凑报告，沿用各自的限制。单独载入命令、RAM 和 OSPI 子目录的用法不变。确认启动参数后服务不再接受 HTTP 路径。
+
+- 服务复算 8 份工程报告和 3 份启动记录的原始字节 SHA-256，检查资源文件、厂商树、.ioc 与模拟器包摘要关联，逐项比较 ELF、BIN 和 HEX 记录。核对清单中各区域、对齐和栈堆边界。源码、MAP 和镜像本体不由网页重读。摘要关联只能说明归档内部一致。
+- `GET /api/v1/firmware/cubemx-report` 返回 `acceptance_sha256`、`boot_sha256`、`groups`。四组各两项，切换组时保留 RX 通道。HAL 基础板只有生成与链接证据。OSPI 工程的 Flash 与临时 M7 绑定镜像的 Flash、DTCM 分开显示。仅命令工程可在另行配置 `--cubemx-root` 时申请受限重建，默认只读。
+- 可用 `SIANT_WEBUI_SUITE=<套件根目录> node --test --test-name-pattern='H723 suite' tests/webui/{cube-suite,browser}.test.mjs` 核对。浏览器测试使用进程内替身检查重建入口归属，不执行生成。截图见 `tests/webui/test-results/cubemx-suite.png` 和 `cubemx-suite-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

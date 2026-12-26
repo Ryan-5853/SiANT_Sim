@@ -173,7 +173,58 @@ function ospiEvidence(data) {
   return card;
 }
 
+function suiteEvidence(data, candidate, rebuild) {
+  const root = el('div', null, 'cube-suite');
+  const head = el('div', null, 'cube-suite-head');
+  const group = el('div', null, 'cube-suite-groups');
+  const options = el('div', null, 'cube-choices');
+  const detail = el('div');
+  const titles = { boards: 'HAL 基础板', commands: '命令工程', ram: 'RAM 自检', ospi: 'OSPI 资源' };
+  let family = 'commands';
+  let index = candidate?.settings?.rx_stream === 2 ? 1 : 0;
+  const switches = Object.keys(titles).map(key => {
+    const button = el('button');
+    button.append(el('strong', titles[key]), el('span'));
+    button.onclick = () => { family = key; update(); };
+    group.append(button);
+    return [key, button];
+  });
+  const streams = [0, 2].map((rx, i) => {
+    const button = el('button', 'DMA1 · RX ' + rx);
+    button.onclick = () => { index = i; update(); };
+    options.append(button);
+    return button;
+  });
+  function update() {
+    const selected = data.groups[family][index];
+    for (const [key, button] of switches) {
+      const report = data.groups[key][index];
+      button.setAttribute('aria-pressed', String(family === key));
+      button.lastChild.textContent = 'Flash ' + num(report.project.flash_bytes) + ' B';
+    }
+    streams.forEach((button, i) => button.setAttribute('aria-pressed', String(index === i)));
+    const proof = section('套件核对 · 当前工程与总清单', facts([
+      ['工程', titles[family] + ' · RX' + selected.settings.rx_stream],
+      ['验收清单', data.acceptance_sha256],
+      ['当前报告', selected.project.report_sha256],
+      ['来源树', selected.project.source_sha256],
+      ['MAP 记录', selected.project.map_sha256],
+      ...(family === 'boards' ? [] : [
+        ['启动记录', data.boot_sha256[family]],
+        ['模拟器包', data.wheel_sha256],
+      ]),
+    ]), el('p', '已核对 8 份工程报告和 3 份启动记录的文件摘要。ELF、BIN 和 HEX 摘要与报告一致。MAP 摘要取自清单，网页未读取镜像、源码和 MAP 文件。'));
+    proof.classList.add('cube-suite-proof');
+    detail.replaceChildren(cubeEvidence(selected, candidate, family === 'commands' ? rebuild : null), proof);
+  }
+  head.append(el('strong', '8 个工程 · 3 份模拟启动记录'), options);
+  root.append(head, group, detail);
+  update();
+  return root;
+}
+
 export function cubeEvidence(data, candidate, rebuild) {
+  if (data.kind === 'siant-h723-linux-lab') return suiteEvidence(data, candidate, rebuild);
   if (data.reports) return reportChoices(data.reports, candidate, rebuild);
   if (data.kind === 'cubemx-ospi-resources') return ospiEvidence(data);
   const card = el('div', null, 'cube-report');
@@ -187,12 +238,15 @@ export function cubeEvidence(data, candidate, rebuild) {
   const linked = command?.status === 'linked_only';
   const status = el('div', null, 'cube-stages');
   status.append(badge('资源生成', '已核对', true),
-    badge('ELF 链接', linked ? '已链接' : command ? '未绑定' : '无报告', linked),
+    badge('ELF 链接', linked || data.board_build ? '已链接' : command ? '未绑定' : '无报告',
+      linked || !!data.board_build),
     badge('模拟启动', data.boot ? data.boot.cpu_model_verified ? 'M7 自检通过' : '内核未核验' : '无报告',
       !!data.boot?.cpu_model_verified), badge('实板验证', '未验证'));
   card.append(identity(data, candidate));
   if (rebuild) card.append(rebuild.select(data), el('strong', '原有归档 · RX' + s.rx_stream));
   card.append(status);
+  if (data.board_build) card.append(el('p',
+    'HAL 基础板工程只验证生成和链接，不含 SiANT 命令运行时。启动证据归属其他工程。', 'cube-note'));
   if (command?.ram_boot_check) card.append(ramEvidence(data.boot));
   if (command && !linked) card.append(el('p', '编译报告缺少与资源文件的摘要绑定，未采用其链接结果。', 'cube-caution'));
   if (!data.source_complete) {
@@ -232,6 +286,8 @@ export function cubeEvidence(data, candidate, rebuild) {
   const hashes = [
     ['输入 .ioc', data.ioc.sha256], ['资源文件', data.evidence_sha256],
   ];
+  if (data.board_build) hashes.push(['基础板报告', data.board_build.report_sha256],
+    ['ELF', data.board_build.elf_sha256], ['BIN', data.board_build.bin_sha256], ['HEX', data.board_build.hex_sha256]);
   if (linked) hashes.push(['链接报告', data.command_sha256], ['构建标识', command.build_id],
     ['ELF', command.elf_sha256], ['BIN', command.bin_sha256]);
   if (linked && command.hex_sha256) hashes.push(['HEX', command.hex_sha256]);
