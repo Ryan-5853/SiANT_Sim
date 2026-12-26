@@ -10,6 +10,8 @@ const bad = message => new Problem(400, 'INVALID_MESSAGE', message);
 const MAX_LOG = 64;
 const LEASE_MS = 20000;
 const POLL_MS = 6000;
+const SWITCH_MS = 1000;
+const simulatedUid = value => typeof value === 'string' && /^DEMO-UID-[A-Z0-9-]{1,32}$/.test(value) ? value : null;
 
 function sameBinding(a, b) {
   return a && b && a.session_id === b.session_id && a.generation === b.generation &&
@@ -44,13 +46,70 @@ export class Arbiter extends EventEmitter {
   #interval = null;
   #lastChange = null;
 
-  constructor(cluster, adapter = new MockRouter(cluster.targets.values())) {
+  constructor(cluster, adapter = new MockRouter(cluster.targets.values(), cluster.clock), journal) {
     super();
     this.cluster = cluster;
     this.adapter = adapter;
+    this.journal = journal;
+    const latest = journal?.routes(1)[0];
+    if (latest) {
+      this.#generation = BigInt(latest.generation);
+      this.#lastChange = latest.at_ms;
+      if (!['released', 'recovered'].includes(latest.phase)) {
+        // Old session credentials cannot be replayed. A fresh mock device can
+        // appear idle even when the last process never finished its release.
+        this.#fault = {
+          target_id: latest.target_id, purpose: latest.purpose, job_id: latest.job_id,
+          code: 'RESTART_UNKNOWN', message: '上次调试通路未确认断开，需复查',
+          actual: latest.actual, expected_uid: latest.expected_uid, actual_uid: latest.actual_uid,
+        };
+      }
+    }
     this.due = cluster.clock() + POLL_MS;
     this.pollTarget = [...cluster.targets.values()].find(t => t.safe_probe)?.target_id;
     this.cluster.routers = [this.status()];
+  }
+
+  audit() {
+    return {
+      service_id: this.cluster.serviceId, mode: 'mock', inventory_revision: this.cluster.revision,
+      router: this.status(), entries: this.journal?.routes() ?? [],
+    };
+  }
+
+  #record(phase, session = this.#session) {
+    if (!this.journal) return;
+    const fault = this.#fault;
+    const target_id = session?.binding.target_id ?? fault?.target_id ?? null;
+    const expected_uid = simulatedUid(this.cluster.targets.get(target_id)?.expected_uid);
+    const purpose = session?.purpose ?? fault?.purpose ?? null;
+    const confirmed = ['held', 'releasing'].includes(phase);
+    try {
+      this.journal.recordRoute({
+        service_id: this.cluster.serviceId, at_ms: this.cluster.clock(), phase, target_id, purpose,
+        generation: String(this.#generation), mapping_revision: this.cluster.revision,
+        job_id: purpose === 'deployment' ? fault?.job_id ?? this.#reservation?.job_id ?? null : null,
+        code: fault?.code ?? null, actual: confirmed ? target_id : fault?.actual ?? null,
+        expected_uid, actual_uid: confirmed ? expected_uid : simulatedUid(fault?.actual_uid),
+      });
+    } catch {
+      this.#session = null;
+      this.#fault = {
+        target_id, purpose, code: 'AUDIT_UNAVAILABLE', message: '模拟通路审计不可用，已暂停操作',
+        job_id: purpose === 'deployment' ? this.#reservation?.job_id ?? null : null,
+      };
+      this.#changed(target_id);
+      throw conflict('AUDIT_UNAVAILABLE', this.#fault.message);
+    }
+  }
+
+  #readback() {
+    try {
+      const evidence = this.adapter.inspect();
+      if (evidence?.known === true && Number.isSafeInteger(evidence.observed_at_ms) &&
+          Math.abs(this.cluster.clock() - evidence.observed_at_ms) <= SWITCH_MS) return evidence;
+    } catch { /* An unavailable adapter provides no usable evidence. */ }
+    return { known: false, selected: null };
   }
 
   status() {
@@ -78,30 +137,55 @@ export class Arbiter extends EventEmitter {
     this.cluster.publish('router.changed', targetId, state);
   }
 
-  isolate(targetId, message, actualUid) {
-    try { this.#quarantine(targetId, message, actualUid); }
+  isolate(targetId, message, actualUid, jobId) {
+    try { this.#quarantine(targetId, message, 'REVIEW_REQUIRED', actualUid, jobId); }
     catch (error) { if (error.code !== 'QUARANTINED') throw error; }
   }
 
-  #quarantine(targetId, message, actualUid) {
+  #quarantine(targetId, message, code = 'READBACK_FAILED', actualUid, jobId) {
+    const purpose = jobId ? 'deployment' : this.#session?.purpose ?? this.#fault?.purpose ?? null;
     this.#session = null;
-    const actual = this.adapter.inspect().selected;
+    const actual = this.#readback().selected;
     this.#fault = {
-      target_id: targetId, message, actual: actual?.target_id ?? null,
-      expected_uid: this.cluster.targets.get(targetId)?.expected_uid ?? null,
-      actual_uid: actualUid ?? actual?.uid ?? null,
+      target_id: targetId, message, code, purpose,
+      job_id: purpose === 'deployment' ? jobId ?? this.#reservation?.job_id ?? null : null,
+      actual: this.cluster.targets.has(actual?.target_id) ? actual.target_id : null,
+      expected_uid: simulatedUid(this.cluster.targets.get(targetId)?.expected_uid),
+      actual_uid: simulatedUid(actualUid ?? actual?.uid),
     };
+    this.#record('isolated');
     this.#changed(targetId);
     throw conflict('QUARANTINED', message);
   }
 
-  recover() {
+  recover(jobId) {
     if (!this.#fault || this.#session) throw conflict('NOT_ISOLATED', '不在可恢复的隔离状态');
-    const result = this.adapter.recover();
-    if (!result.known || result.selected) throw conflict('UNKNOWN', '模拟路径尚未断开');
+    if (this.#fault.purpose === 'deployment' && (!jobId || jobId !== this.#fault.job_id)) {
+      throw conflict('REVIEW_REQUIRED', '须在原模拟更新任务中复核');
+    }
     const targetId = this.#fault.target_id;
+    this.#record('recovering');
+    try {
+      const result = this.adapter.recover();
+      const observed = this.#readback();
+      if (!result.known || result.selected || !observed.known || observed.selected || observed.busy !== false) {
+        throw new Error();
+      }
+    } catch {
+      this.#record('isolated');
+      this.#changed(targetId);
+      throw conflict('UNKNOWN', '模拟路径尚未确认断开，保持隔离');
+    }
+    this.#record('recovered');
     this.#fault = null;
     this.#changed(targetId);
+  }
+
+  close() {
+    // A deployment is owned by the job journal, never by the browser lease.
+    if (this.#session && this.#session.purpose !== 'deployment') {
+      try { this.#release(); } catch { /* Last durable checkpoint remains isolated. */ }
+    }
   }
 
   #verify() {
@@ -114,10 +198,11 @@ export class Arbiter extends EventEmitter {
         target.mode !== 'mock' || target.endpoint !== session.endpoint ||
         target.uart_role !== role || (!deployment && target.terminal_reason) ||
         target.maintenance !== deployment || (!deployment && role === 'siant' && !target.safe_probe)) {
-      this.#quarantine(id, '目标映射、权限或串口用途发生变化');
+      this.#quarantine(id, '目标映射、权限或串口用途发生变化', 'MAPPING_CHANGED');
     }
-    const { known, selected } = this.adapter.inspect();
-    if (!known || selected?.target_id !== id || selected.operationId !== binding.session_id ||
+    const { known, selected, busy } = this.#readback();
+    if (!known || !busy || selected?.target_id !== id || selected.operationId !== binding.session_id ||
+        selected.channel !== session.channel ||
         !target.expected_uid || selected.uid !== target.expected_uid ||
         selected.board_revision !== target.board_revision || selected.part !== target.part) {
       this.#quarantine(id, '模拟路由或 UID 核验失败，已隔离共享组');
@@ -180,15 +265,30 @@ export class Arbiter extends EventEmitter {
     const binding = { session_id: randomUUID(), target_id: id, generation: String(++this.#generation) };
     const session = {
       binding, role, purpose, endpoint: target.endpoint, mapping: target.mapping_revision, token: randomUUID(),
+      channel: deployment ? 'mock_update' : 'uart',
       expires: this.cluster.clock() + LEASE_MS, frames: [], sequence: 0, messages: new Map(),
     };
     this.#session = session;
+    const capabilities = this.adapter.capabilities();
+    const before = this.#readback();
+    if (!capabilities.available || !capabilities.can_readback || !capabilities.can_disconnect ||
+        !capabilities.exclusive || capabilities.physical !== false || !capabilities.can_detect_external ||
+        capabilities.router_id !== target.router_id || !capabilities.channels?.includes(session.channel) ||
+        !before.known || before.selected || before.busy !== false) {
+      this.#quarantine(id, '模拟适配器未就绪或路径未停稳', 'NOT_IDLE');
+    }
+    this.#record('selecting');
+    const deadline_ms = this.cluster.clock() + SWITCH_MS;
     try {
-      this.adapter.select(routes.get(id), binding.session_id);
-    } catch (error) {
-      this.#quarantine(id, error.message);
+      const decision = this.adapter.select(routes.get(id), binding.session_id, {
+        channel: session.channel, deadline_ms,
+      });
+      if (!decision?.known || this.cluster.clock() >= deadline_ms) throw new Error();
+    } catch {
+      this.#quarantine(id, '模拟选路结果未知，需复核', 'SELECT_UNKNOWN');
     }
     this.#verify();
+    this.#record('held');
     this.#changed(id);
     return {
       ...binding, role, token: session.token, confirmed_target: id,
@@ -222,13 +322,18 @@ export class Arbiter extends EventEmitter {
   #release() {
     this.#verify();
     const { binding } = this.#session;
-    this.#session = null;
+    this.#record('releasing');
+    const deadline_ms = this.cluster.clock() + SWITCH_MS;
     try {
-      const result = this.adapter.disconnect(binding.session_id);
-      if (!result.known || result.selected) throw new Error('断开状态未知');
-    } catch (error) {
-      this.#quarantine(binding.target_id, error.message);
+      const result = this.adapter.disconnect(binding.session_id, { deadline_ms });
+      const observed = this.#readback();
+      if (!result?.known || result.selected || !observed.known || observed.selected ||
+          observed.busy !== false || this.cluster.clock() >= deadline_ms) throw new Error();
+    } catch {
+      this.#quarantine(binding.target_id, '模拟通路断开结果未知', 'RELEASE_UNKNOWN');
     }
+    this.#record('released');
+    this.#session = null;
     this.#changed(binding.target_id);
   }
 
@@ -322,6 +427,7 @@ export class Arbiter extends EventEmitter {
   // Exactly one timer per service, independent of the number of observers.
   tick() {
     this.#expire();
+    if (this.#session && this.#session.purpose !== 'deployment') this.#verify();
     if (this.#session || this.#reservation || this.#fault || !this.pollTarget) return;
     const now = this.cluster.clock();
     if (!this.#pending && now < this.due) return;

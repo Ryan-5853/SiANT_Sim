@@ -6,7 +6,7 @@ import { WebSocketServer } from 'ws';
 import { Cluster, Problem } from './cluster.mjs';
 import { Arbiter } from './debug/arbiter.mjs';
 import { Queue } from './jobs/queue.mjs';
-import { defaultJournal } from './jobs/journal.mjs';
+import { Journal, defaultJournal } from './jobs/journal.mjs';
 import { PreviewService } from './preview.mjs';
 import { openSimulation } from './simulation.mjs';
 
@@ -20,6 +20,7 @@ const routes = new Map([
   ['/comparison.mjs', 'comparison.mjs'], ['/comparison.css', 'comparison.css'],
   ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
   ['/model.mjs', 'model.mjs'], ['/model.css', 'model.css'],
+  ['/audit.mjs', 'audit.mjs'], ['/audit.css', 'audit.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
 
@@ -60,8 +61,9 @@ export function createManager({
 } = {}) {
   const reports = openSimulation(simulation);
   const previews = new PreviewService();
-  const router = new Arbiter(cluster);
-  const queue = new Queue(cluster, router, { journal, firmware });
+  const db = journal ?? new Journal();
+  const router = new Arbiter(cluster, undefined, db);
+  const queue = new Queue(cluster, router, { journal: db, firmware });
   async function handle(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -90,6 +92,7 @@ export function createManager({
       }
       if (path === '/api/v1/snapshot') return json(res, cluster.snapshot());
       if (path === '/api/v1/routers') return json(res, cluster.routers);
+      if (path === '/api/v1/routers/mock-01/audit' && req.url === path) return json(res, router.audit());
       if (path === '/api/v1/artifacts') return json(res, queue.catalog());
       if (job && !job[2]) return json(res, queue.get(job[1]));
       if (target) return json(res, cluster.get(target[1]));
@@ -101,11 +104,19 @@ export function createManager({
     const ioc = path === '/api/v1/firmware/import-ioc';
     const project = path === '/api/v1/firmware/preview-project';
     const configuration = ioc || project || path === '/api/v1/firmware/preview';
-    if ((req.method === 'POST' && (configuration || refresh || session || preview || deploy || job?.[2] || path === '/api/v1/sessions')) ||
+    const recover = path === '/api/v1/routers/mock-01/recover';
+    if ((req.method === 'POST' && (configuration || recover || refresh || session || preview || deploy || job?.[2] || path === '/api/v1/sessions')) ||
         (req.method === 'DELETE' && session && !session[2])) {
       const data = await body(req, ioc ? 256 * 1024 : 8192);
       if (data.mode !== 'mock' || data.inventory_revision !== cluster.revision) {
         throw new Problem(409, 'REVISION', '模拟模式或清单版本不符，请更新快照');
+      }
+      if (recover) {
+        const allowed = ['mode', 'inventory_revision', 'service_id', 'revision', 'generation', 'target_id', 'confirmed'];
+        if (req.url !== path || Object.keys(data).some(key => !allowed.includes(key))) {
+          throw new Problem(400, 'UNKNOWN_FIELD', '模拟通路复核仅接受当前隔离记录');
+        }
+        return json(res, queue.recoverRouter(data));
       }
       if (configuration) {
         const allowed = ['mode', 'inventory_revision', ...(ioc ? ['sample', 'ioc'] :
@@ -240,6 +251,7 @@ export function createManager({
       clearInterval(poll);
       clearInterval(stages);
       previews.close();
+      router.close();
       queue.db.close();
       cluster.off('event', broadcast);
       for (const socket of sockets.clients) socket.terminate();

@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/comparison.css">
   <link rel="stylesheet" href="/timeline.css">
   <link rel="stylesheet" href="/model.css">
+  <link rel="stylesheet" href="/audit.css">
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
@@ -93,7 +94,8 @@
 
       <section id="router" class="panel" aria-label="模拟调试资源">
         <svg class="icon"><use href="/icons.svg#link"/></svg>
-        <strong>MockRouter</strong><span id="occupancy"></span>
+        <button id="open-audit" disabled aria-haspopup="dialog" aria-label="查看 MockRouter 通路审计">MockRouter · 审计</button>
+        <span id="occupancy"></span>
         <span id="poll-status"></span><span id="poll-age"></span>
       </section>
       <button id="last-job" class="panel" hidden></button>
@@ -118,6 +120,29 @@
     <div id="simulation-report"></div>
     <footer>siant-sim · 只读报告<span>与演示设备和更新任务隔离</span></footer>
   </main>
+  <dialog id="route-audit" aria-labelledby="route-heading">
+    <div class="toolbar">
+      <h2 id="route-heading"><svg class="icon"><use href="/icons.svg#link"/></svg>模拟通路审计</h2>
+      <button id="audit-reload" class="text">重读记录</button>
+      <form method="dialog"><button class="button" aria-label="关闭通路审计">关闭</button></form>
+    </div>
+    <p id="audit-status" role="status"></p>
+    <div id="audit-content" hidden>
+      <div id="audit-details"></div>
+      <section id="audit-fault" hidden>
+        <h3>共享组已隔离</h3>
+        <p id="audit-reason"></p>
+        <p id="audit-identity" class="mono"></p>
+        <form id="audit-recovery">
+          <label><input type="checkbox" required>我已核对隔离记录，仅确认断开模拟通路</label>
+          <button class="button primary" disabled>复核并断开</button>
+        </form>
+      </section>
+      <h3 id="audit-count"></h3>
+      <div id="audit-events" tabindex="0" aria-labelledby="audit-count"></div>
+      <p class="audit-note">仅留存模拟通路状态，最多 256 条。不记录终端收发内容与会话凭据。</p>
+    </div>
+  </dialog>
   <dialog id="data-dialog">
     <div class="toolbar"><h2>原始观测</h2><form method="dialog"><button class="button" aria-label="关闭原始观测">关闭</button></form></div>
     <pre></pre>

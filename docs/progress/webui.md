@@ -212,6 +212,17 @@ SIANT_WEBUI_MODEL="$MODEL_RUN" npm test --prefix apps/manager
 
 运行 `npm test --prefix apps/manager` 可复现测试。可选环境变量 `SIANT_WEBUI_DECODER` 指向未附独立检查的 Full 成功目录，`SIANT_WEBUI_PROBE` 指向首个探测超时目录，`SIANT_WEBUI_REFERENCE` 指向附有独立检查的 Full 成功目录。实际截图为 `tests/webui/test-results/simulation-decoder.png`、`simulation-reference-overview.png`、`simulation-reference.png` 和 `simulation-reference-mobile.png`。
 
+## UI4 · 模拟通路审计与重启隔离
+
+点击总览的“MockRouter · 审计”，查看独占状态、模拟回读能力、当前目标、选择代次与最近记录。未实现实板驱动。`uart` 和 `mock_update` 只表示模拟会话用途。测试可以注入断开失败、超时、UID 变化、过期回读和模拟适配器离线，管理 API 不接受故障注入或驱动路径。
+
+- `GET /api/v1/routers/mock-01/audit` 提供最近 32 条记录、服务和清单标识、当前通路状态。CLI 服务在原 SQLite 数据库中独占保存最后 256 条状态。日志包含代次、用途、时间、目标、模拟身份、任务关联和错误码，不记录会话凭据、路由键或终端数据。
+- 选路前确认适配器支持所需模拟通道并且已空闲。模拟选路与断开各有 1 秒截止时间。每次交换核对选择、操作、通道和身份，250 ms 定时检查活跃终端，模拟更新则由作业逐步核对。断开后还需独立回读。状态未知时隔离整个共享组。
+- 未能确认断开的会话在服务重启后失效，并保留上次选择代次。终端和轮询的隔离只能由操作者确认后复核。`POST /api/v1/routers/mock-01/recover` 要求 `mode=mock`、`inventory_revision`、`service_id`、`revision`、`generation`、`target_id` 和 `confirmed=true` 与最新隔离记录一致。该动作只检查并断开模拟通路，不重放请求。若涉及更新，则仅允许从原任务的 `review` 入口复核，普通恢复返回 `REVIEW_REQUIRED`。
+- 读取日志不会轮询设备。连接中断、通路变化或服务重启后需重读，旧确认失效。关闭管理服务时主动结束终端。部署中断则保留未决记录，包括刚获得通路、尚未写入身份检查点的时刻。
+
+`node --test tests/webui/route-audit.test.mjs tests/webui/jobs.test.mjs tests/webui/router.test.mjs` 覆盖单独进程异常退出、旧会话拒绝、错误恢复对象、超时和外部切换、主动断开、作业复核与日志上限。Linux 实测 79 项网页测试和 7 项相关 CTest 通过。桌面和手机证据为 `tests/webui/test-results/audit.png` 与 `audit-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

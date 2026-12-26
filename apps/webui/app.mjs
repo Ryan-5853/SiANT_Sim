@@ -3,6 +3,7 @@ import { Terminal } from './terminal.mjs';
 import { Jobs } from './jobs.mjs';
 import { Configuration } from './configuration.mjs';
 import { showSimulation } from './simulation.mjs';
+import { RouteAudit } from './audit.mjs';
 
 const $ = selector => document.querySelector(selector);
 const icon = id => `<svg class="icon ${id}" aria-hidden="true"><use href="/icons.svg#${id}"/></svg>`;
@@ -19,6 +20,7 @@ let focus, online = false, requestInFlight = false;
 const terminal = new Terminal({ api, sendSubscription: data => socket.send(JSON.stringify(data)) });
 const jobs = new Jobs(api, () => selection().length ? selection() : [focus]);
 const configuration = new Configuration(api);
+const audit = new RouteAudit(api);
 
 const clock = time => new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
 function age(field) {
@@ -64,6 +66,7 @@ function setConnection(connected, message = '') {
     terminal.connection(snapshot, connected);
     jobs.update(snapshot, online);
     configuration.update(snapshot.inventory_revision, online);
+    audit.update(snapshot, online);
   }
 }
 
@@ -301,6 +304,7 @@ function drawDetails() {
 
 function drawRouter() {
   const router = snapshot.routers[0], poll = router.poll;
+  audit.update(snapshot, online);
   const node = id => snapshot.targets.find(t => t.target_id === id)?.name;
   text($('#occupancy'), router.fault ? '已隔离 · ' + router.fault.message :
     router.owner ? `${node(router.confirmed_target)} · ${{ terminal: '终端独占', deployment: '更新独占', poll: '轮询中' }[router.owner]}` :
@@ -421,6 +425,7 @@ function navigate() {
   text($('#side-source'), report ? 'siant-sim · 合成参数' : '模拟环境 · LAB-01');
   clearInterval(redraw);
   if (report) {
+    audit.close();
     ++generation;
     clearTimeout(retry);
     clearTimeout(watchdog);

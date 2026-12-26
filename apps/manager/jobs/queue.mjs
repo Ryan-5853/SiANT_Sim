@@ -93,8 +93,10 @@ export class Queue {
   #restore(job) {
     // A crash between committing "writing" and receiving evidence is ambiguous.
     // Conservatively stop this group instead of blindly continuing at startup.
-    if (job.status === 'running') {
-      const current = job.items.find(item => phases.includes(item.phase));
+    const interrupted = this.router.status().fault;
+    if (job.status === 'running' || (job.status === 'queued' && interrupted?.job_id === job.job_id)) {
+      const current = job.items.find(item => phases.includes(item.phase) ||
+        (item.phase === 'queued' && interrupted?.job_id === job.job_id && interrupted.target_id === item.target_id));
       if (current) {
         this.#step(current, current.phase, 'RESTART_UNKNOWN');
         if (current.phase === 'writing') this.#unknownWrite(current);
@@ -106,7 +108,7 @@ export class Queue {
     }
     for (const item of job.items) {
       if (item.phase === 'review') {
-        this.router.isolate(item.target_id, '上次操作结果未知，需先复查模拟目标', item.actual_uid);
+        this.router.isolate(item.target_id, '上次操作结果未知，需先复查模拟目标', item.actual_uid, job.job_id);
       }
       if (!this.cluster.targets.has(item.target_id)) continue;
       if (item.phase === 'review' || item.failed_maintenance) this.cluster.maintenance(item.target_id, true);
@@ -304,7 +306,7 @@ export class Queue {
     item.error = code;
     item.phase = review ? 'review' : 'failed';
     if (review) {
-      this.router.isolate(item.target_id, '身份或执行结果异常，需复查模拟目标', item.actual_uid);
+      this.router.isolate(item.target_id, '身份或执行结果异常，需复查模拟目标', item.actual_uid, job.job_id);
       this.#held = null;
     } else if (this.#held) this.#unlock(item, !!(item.writes || item.was_maintenance));
     this.#stop(job, review ? 'needs_review' : 'failed');
@@ -390,6 +392,22 @@ export class Queue {
     this.#reserve();
   }
 
+  recoverRouter(data) {
+    const state = this.router.status();
+    if (state.fault?.purpose === 'deployment' ||
+        [...this.#jobs.values()].some(job => job.status === 'needs_review')) {
+      throw conflict('REVIEW_REQUIRED', '须在原模拟更新任务中复核');
+    }
+    if (!state.fault || data.confirmed !== true || data.service_id !== this.cluster.serviceId ||
+        data.revision !== state.revision || data.generation !== state.generation ||
+        data.target_id !== state.fault.target_id) {
+      throw conflict('STALE_REVIEW', '通路状态或复核对象已变更，请重新读取');
+    }
+    this.router.recover();
+    this.#reserve();
+    return this.router.audit();
+  }
+
   review(id, data) {
     const job = this.#lookup(id);
     if (job.status !== 'needs_review' || data.confirmed !== true || data.plan_digest !== job.plan_digest) {
@@ -401,7 +419,7 @@ export class Queue {
     if (!preflight.ok || digest(preflight.artifact) !== digest(item.artifact)) {
       throw conflict('FIRMWARE_CHANGED', '模拟镜像摘要不符，保持隔离');
     }
-    this.router.recover();
+    this.router.recover(job.job_id);
     try {
       this.router.reserve(job.job_id, item.target_id);
       this.#held = this.router.hold(job.job_id, item.target_id);
@@ -414,7 +432,7 @@ export class Queue {
       });
       this.#unlock(item, !!(item.writes || item.write_unknown || item.was_maintenance));
     } catch (error) {
-      this.router.isolate(item.target_id, '复核未完成，保持隔离');
+      this.router.isolate(item.target_id, '复核未完成，保持隔离', undefined, job.job_id);
       this.#held = null;
       throw error;
     }

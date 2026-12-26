@@ -1,0 +1,39 @@
+#open-audit { color: #1859b6; font-weight: 600; font-size: inherit; white-space: nowrap; }
+#open-audit:hover { text-decoration: underline; }
+#route-audit { width: min(720px, 94vw); max-height: 94dvh; overflow-y: auto; font-size: 13px; }
+#route-audit .toolbar { position: sticky; top: 0; background: white; border-bottom: 1px solid var(--line); }
+#route-audit .toolbar svg { color: var(--primary); }
+#route-audit h3 { font-size: 14px; margin: 0; }
+#audit-status { padding: 10px 20px; background: #edf4ff; color: #225193; font-size: 12px; }
+#audit-details { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; padding: 15px 20px; }
+#audit-details div { display: grid; gap: 3px; }
+#audit-details span, .audit-event :is(time,span), .audit-note { color: var(--muted); font-size: 12px; }
+#audit-details strong { font-weight: 600; }
+#audit-fault { margin: 0 20px 10px; background: #fff4ea; border: 1px solid #f7cfaa; padding: 13px 15px; border-radius: 8px; color: #843d11; }
+#audit-fault p { margin-top: 5px; }
+#audit-identity { font-size: 12px; overflow-wrap: anywhere; }
+#audit-recovery, #audit-recovery label { display: flex; align-items: center; gap: 8px; }
+#audit-recovery { flex-wrap: wrap; justify-content: space-between; margin-top: 12px; }
+#route-audit #audit-count { padding: 5px 20px 11px; }
+#audit-events { max-height: 32vh; overflow-y: auto; }
+.audit-event { display: grid; grid-template-columns: 1fr 1.2fr 1fr auto; align-items: center; gap: 7px; padding: 8px 20px; border-top: 1px solid var(--line); }
+.audit-event b { font-weight: 500; }
+.audit-event strong { padding: 3px 8px; border-radius: 5px; background: #f1f4f9; color: #48617f; font-size: 12px; font-weight: 500; }
+.audit-event :is(.held,.released,.recovered) { color: #06725d; background: #e2f8ef; }
+.audit-event .isolated { color: #ac3042; background: #ffebee; }
+.audit-note { padding: 12px 20px; border-top: 1px solid var(--line); }
+@media (max-width: 610px) {
+  #audit-details { grid-template-columns: repeat(2, minmax(0,1fr)); padding: 12px 14px; }
+  #route-audit .toolbar { gap: 7px; }
+  #route-audit .toolbar :is(h2,button) { font-size: 13px; }
+  #route-audit .toolbar .button { padding-inline: 9px; }
+  #route-audit .toolbar svg { display: none; }
+  #route-audit #audit-count, #audit-status, .audit-note { padding-inline: 14px; }
+  #audit-fault { margin-inline: 14px; padding: 11px; }
+  #audit-recovery label { font-size: 12px; }
+  #audit-recovery button { width: 100%; }
+  .audit-event { grid-template-columns: 1fr auto; gap: 2px 6px; padding: 8px 14px; }
+  .audit-event b { grid-area: 1 / 1; }
+  .audit-event :is(span,strong) { justify-self: end; }
+  .audit-event strong { grid-area: 1 / 2; }
+}

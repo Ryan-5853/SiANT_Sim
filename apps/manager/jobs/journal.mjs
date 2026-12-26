@@ -21,6 +21,9 @@ export class Journal {
           id TEXT PRIMARY KEY, request_key TEXT UNIQUE NOT NULL,
           preview TEXT UNIQUE NOT NULL, data TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS mock_routes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL
+        );
         BEGIN EXCLUSIVE;
         COMMIT;
       `);
@@ -46,6 +49,24 @@ export class Journal {
 
   save(job) {
     this.db.prepare('UPDATE mock_jobs SET data=? WHERE id=?').run(JSON.stringify(job), job.job_id);
+  }
+
+  recordRoute(entry) {
+    // The last row doubles as the recovery checkpoint. Prune old entries
+    // in the same transaction, never deleting the current checkpoint.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('INSERT INTO mock_routes(data) VALUES(?)').run(JSON.stringify(entry));
+      this.db.exec('DELETE FROM mock_routes WHERE id <= last_insert_rowid() - 256; COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  routes(limit = 32) {
+    return this.db.prepare('SELECT id, data FROM mock_routes ORDER BY id DESC LIMIT ?')
+      .all(limit).map(row => ({ id: row.id, ...JSON.parse(row.data) }));
   }
 
   close() { if (this.db.isOpen) this.db.close(); }

@@ -46,6 +46,32 @@ async function capture(page, name) {
   if (name.startsWith('simulation')) await page.screenshot({ path: evidence + name + '-full.png', fullPage: true });
 }
 
+test('route audit requires fresh, explicit confirmation and shows a verified disconnect', async t => {
+  const { page, service } = await open(t);
+  const { router } = service;
+  const b = router.acquire('sim-b', 'console');
+  router.release(b, b.token);
+  router.adapter.fault = 'wrong_uid';
+  assert.throws(() => router.acquire('sim-a', 'console'), { code: 'QUARANTINED' });
+  router.adapter.fault = null;
+  await page.locator('#router.faulted').waitFor();
+  await page.locator('#open-audit').click();
+  await page.locator('#audit-recovery input').waitFor();
+  assert.match(await page.locator('#audit-identity').innerText(), /DEMO-UID-MISMATCH/);
+  assert.equal(await page.locator('#audit-recovery button').isDisabled(), true);
+  await capture(page, 'audit');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#audit-recovery input').check();
+  assert.equal(await page.locator('#audit-recovery button').isEnabled(), true);
+  await capture(page, 'audit-mobile');
+  await page.locator('#audit-recovery button').click();
+  await page.locator('#audit-events .recovered').waitFor();
+  await page.locator('#router:not(.faulted)').waitFor();
+  assert.equal(router.status().fault, null);
+  assert.equal(await page.locator('#audit-recovery').isVisible(), false);
+  await page.getByRole('button', { name: '关闭通路审计' }).click();
+});
+
 test('decoder execution without a reference exposes layer batches without a verdict', async t => {
   const real = process.env.SIANT_WEBUI_DECODER;
   const { page } = await open(t, 1440, 960, real || decoderFixture(t).directory, '/#/simulation');

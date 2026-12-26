@@ -40,9 +40,9 @@ class Probe {
 
 function rig(t, file) {
   const cluster = new Cluster();
-  const router = new Arbiter(cluster);
   const firmware = new Probe();
   const journal = new Journal(file);
+  const router = new Arbiter(cluster, undefined, journal);
   const queue = new Queue(cluster, router, { journal, firmware });
   t.after(() => journal.close());
   const preview = (data = {}) => queue.preview({
@@ -228,6 +228,9 @@ test('SQLite restart retains idempotency and prevents replay of unknown work or 
   const next = rig(t, path);
   const restored = next.queue.get(job.job_id);
   assert.equal(restored.status, 'needs_review');
+  assert.equal(next.router.status().fault.job_id, job.job_id);
+  assert.throws(() => next.router.recover(), { code: 'REVIEW_REQUIRED' });
+  assert.throws(() => next.queue.recoverRouter({ confirmed: true }), { code: 'REVIEW_REQUIRED' });
   assert.equal(restored.items[0].writes, 1);
   assert.equal(restored.items[0].error, 'RESTART_UNKNOWN');
   assert.equal(next.queue.submit(request).job_id, job.job_id);
@@ -237,6 +240,30 @@ test('SQLite restart retains idempotency and prevents replay of unknown work or 
   next.queue.review(job.job_id, { confirmed: true, plan_digest: job.plan_digest });
   assert.equal(next.queue.get(job.job_id).items[0].phase, 'failed');
   assert.equal(next.queue.get(job.job_id).counts.not_run, 3);
+  next.journal.close();
+  unlinkSync(path);
+});
+
+test('restart between acquiring a job route and first identity checkpoint is reviewed in the original job', t => {
+  const folder = new URL('./test-results/', import.meta.url);
+  mkdirSync(folder, { recursive: true });
+  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+  const first = rig(t, path);
+  const job = first.queue.submit(first.request(first.preview()));
+  const id = job.items[0].target_id;
+  first.cluster.maintenance(id, true);
+  first.router.hold(job.job_id, id);
+  first.journal.close();
+  const next = rig(t, path);
+  assert.equal(next.queue.get(job.job_id).status, 'needs_review');
+  assert.equal(next.router.status().fault.job_id, job.job_id);
+  assert.throws(() => next.queue.recoverRouter({ confirmed: true }), { code: 'REVIEW_REQUIRED' });
+  next.finish();
+  assert.deepEqual(next.firmware.calls, []);
+  next.queue.review(job.job_id, { confirmed: true, plan_digest: job.plan_digest });
+  assert.equal(next.queue.get(job.job_id).items[0].writes, 0);
+  assert.equal(next.queue.get(job.job_id).items[0].phase, 'failed');
+  assert.equal(next.router.status().fault, null);
   next.journal.close();
   unlinkSync(path);
 });
