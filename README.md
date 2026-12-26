@@ -6,18 +6,40 @@
 
 ## 快速验证
 
-在 Linux 仓库根目录执行。C++20 编译器、CMake 3.22+、Ninja 和 Python 3.10+ 可完成以下离线检查。现有端点可以执行单节点命令，完整实验入口及模拟计时仍在开发。
+在 Linux 仓库根目录执行。仿真器使用 C++20、CMake 3.22+、Ninja 和 Python 3.10+。运行时请把 `siant-sim` 和 `siant-sim-engine` 保存在同一目录。
 
 ```sh
-cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
-cmake --build build/debug --parallel 4
-ctest --test-dir build/debug --output-on-failure --no-tests=error
-python3 tests/integration/check_endpoints.py build/debug/bin/siant-endpoint-test
-tools/firmware/siant-fw check --target configs/targets/node0.json
-python3 -m unittest discover -s tests/firmware -v
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug
+run=$(mktemp -d)
+build/debug/bin/siant-sim --experiment configs/experiments/p1-fill.json --output "$run"
+cat "$run/result.json"
 ```
 
-板型样例只用于配置校验，不能直接部署。固件入口及限制见[固件进度](docs/progress/firmware.md)。
+单节点实验应报告 `OK`。AXI 地址 `0x01000000` 起的 32 字节均为 `A5`，命令口 104 B，合成耗时 346,830 ns。输出目录必须为空或尚未创建。查看 `manifest.json`、`result.json` 和 `events.jsonl` 核对输入、结果与时序。改用 `release` 预设可复核优化构建。
+
+### 固件与模拟管理台
+
+```sh
+tools/firmware/siant-fw check --target configs/targets/node0.json
+npm ci --prefix apps/manager --offline --ignore-scripts --no-audit --no-fund
+node apps/manager/server.mjs --port 8787
+```
+
+服务只监听 Linux 本机的 [127.0.0.1:8787](http://127.0.0.1:8787/)。Windows 端可通过 SSH 本地端口转发访问。模拟设备无真实路由和烧录权限。板型示例是合成输入，禁止据此给实际板卡烧录。
+
+### 三线联合回归
+
+上述离线安装依赖本机 npm 缓存。联合回归还需宿主 C 编译器、Node.js、npm 和与 lockfile 匹配的 Playwright Chromium，详见[网页进度](docs/progress/webui.md)。普通仿真构建不需要这些依赖。执行下列命令无需预先启动服务。
+
+```sh
+cmake --preset offline
+cmake --build --preset offline
+ctest --preset offline
+```
+
+测试按需启动临时回环服务。集成检查用同一批请求分别驱动 C++ 模拟端点和宿主编译的 C 固件端点，交给管理端解码 REPORT。另以 FW1 导出的板型和实验档的合成成本共同驱动 P1。完整测试依据见[仿真进度](docs/progress/sim.md)、[固件进度](docs/progress/firmware.md)、[网页进度](docs/progress/webui.md)和[主线交接](docs/HANDOFF.md)。
 
 ## 从哪里开始
 
@@ -31,7 +53,7 @@ python3 -m unittest discover -s tests/firmware -v
 | 网页查看计算板、更新固件和与 MCU 通信 | [WebUI 与板卡管理](docs/WEBUI.md) | 状态来源、设备树、终端、批量更新、服务接口和离线验收 |
 | 接入用户后续提供的调试板 | [调试路由接口](docs/DEBUG_ROUTER.md) | 目标映射、SWD 与串口选路、共享互斥、异常恢复及模拟适配器 |
 
-**第一项可交付工作**是把 [ISA 第 7 节](docs/ISA.md) 的 FILL 帧送进单个虚拟节点，检查本地 32 B、应答字节与 346,830 ns 测试时长。接着跑 2×3 GEMV 得 [9,10]，再扩为四节点 4096×4096 W8A8。每一步都有独立的期望值，前两步不需要模型下载或硬件接入。
+**第一项端到端验收**是把 [ISA 第 7 节](docs/ISA.md) 的 FILL 帧送进单个虚拟节点，检查本地 32 B、应答字节与 346,830 ns 测试时长。接着跑 2×3 GEMV 得 [9,10]，再扩为四节点 4096×4096 W8A8。每一步都有独立的期望值，前两步不需要模型下载或硬件接入。
 
 ## 系统分工
 
