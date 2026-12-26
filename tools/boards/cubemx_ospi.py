@@ -265,7 +265,7 @@ def stage_probe(root, run, rx, dest, fixtures):
                 vendor_tree_sha256=VENDOR[rx], board_ioc_sha256=evidence["ioc_sha256"], build=build)
 
 
-def probe(root, runs, wheel, out):
+def probe(root, runs, wheel, out, *, clock_inputs=None):
     sys.path.insert(0, str(ROOT/"tests/firmware"))
     from test_boot import run_isolated
     with tempfile.TemporaryDirectory(prefix="siant-octal-") as folder:
@@ -274,6 +274,10 @@ def probe(root, runs, wheel, out):
         f.mkdir()
         shutil.copyfile(TESTS/"hal_model.py", f/"hal_model.py")
         images = [stage_probe(root, runs[i], i, tmp/str(i), f) for i in (0, 2)]
+        if clock_inputs is not None:
+            for rx in (0, 2):
+                for ext in (".bin", ".json"):
+                    shutil.copyfile(f/f"rx{rx}{ext}", clock_inputs/f"bind-rx{rx}{ext}")
         entry = TESTS/"hal_ospi_model.py"
         raw = run_isolated(wheel, f, entry, capture=True)
         require(run_isolated(wheel, f, entry, capture=True) == raw, "two resource probes disagree")

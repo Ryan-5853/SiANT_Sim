@@ -50,6 +50,17 @@ class ArchivedBuild(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 board.linkage(*self.files(dict(self.sections, **{key: alt})), True)
 
+    def test_main_success_is_distinct_from_error_handler(self):
+        text = (" 8000010: f7ff fee0 bl 8003456 <HAL_UARTEx_DisableFifoMode>\n"
+                " 8000014: b108 cbz r0, 800001a <main+0xe0>\n")
+        raw = bytes(20)+bytes.fromhex("08 b1 72 b6 fe e7 fe e7")
+        self.assertEqual(board.clocks.idle_loop(text, raw), 0x0800001a)
+        for edited, image in ((text*2, raw), (text.replace("800001a", "8000018"), raw),
+                              (text.replace("cbz", "cbnz"), raw), (text, raw[:-1]),
+                              (text, raw.replace(b"\x72\xb6", b"\x00\xbf"))):
+            with self.assertRaises(ValueError):
+                board.clocks.idle_loop(edited, image)
+
     def test_original_build_directory(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)

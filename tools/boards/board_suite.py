@@ -24,6 +24,7 @@ from ioc import read_file
 
 sys.path.insert(0, str(ROOT/"tests/integration"))
 import check_cubemx_runtime as runtime
+import check_hal_clock as clocks
 
 LIMIT = 16 << 20
 REGIONS = {"FLASH": (0x08000000, 512 << 10), "ITCMRAM": (0, 64 << 10),
@@ -173,10 +174,13 @@ def audit(st, folder, wheel):
     projects, boots = {}, {}
     with tempfile.TemporaryDirectory(prefix="siant-h723-check-") as scratch:
         tmp = Path(scratch)
+        captures = tmp/"clocks"/"fixtures"
+        captures.mkdir(parents=True)
         for rx in (0, 2):
             for ospi in (False, True):
                 name = ("ospi/ospi-" if ospi else "boards/hal-tick-")+f"rx{rx}"
                 projects[name] = primary(st, folder/name, rx, tmp/name, ospi=ospi)
+                clocks.vendor(tmp/name/"build", "ospi" if ospi else "boards", rx, captures)
         for ram in (False, True):
             kind = "ram" if ram else "commands"
             base = tmp/kind
@@ -188,17 +192,21 @@ def audit(st, folder, wheel):
             for rx in (0, 2):
                 path = kind+("/hal-ram-" if ram else "/hal-command-")+f"rx{rx}"
                 projects[path] = derivative(folder/path, tmp/path, rx, ram)
+                runtime.fixture(tmp/path, kind+f"-rx{rx}", captures, ram)
         record = tmp/"ospi-boot.json"
-        octal.probe(st, {i: folder/"ospi"/f"ospi-rx{i}" for i in (0, 2)}, wheel, record)
+        probe = octal.probe(st, {i: folder/"ospi"/f"ospi-rx{i}" for i in (0, 2)}, wheel, record,
+                            clock_inputs=captures)
         data = load(folder/"ospi", "resource-boot.json")
         require(data == record.read_bytes(), "different driver admission record")
         boots["ospi"] = sha(data)
+        readback = clocks.check(st, wheel, captures.parent, projects, probe)
     require(len(projects) == 8 and len(boots) == 3, "incomplete suite")
-    return dict(schema_version=1, kind="siant-h723-linux-lab", part="STM32H723ZET6", cube=lab.VERSION,
+    acceptance = dict(schema_version=1, kind="siant-h723-linux-lab", part="STM32H723ZET6", cube=lab.VERSION,
                 firmware=lab.PACKAGE, hardware_verified=False, deployable=False, flashed=False, mmio="synthetic",
                 physical_protocol=None, measured_bandwidth=None, measured_power=None, external_access=False,
                 wheel_sha256=lab.digest(wheel), matched_formats=["elf", "bin", "hex", "map"],
                 boot_sha256=boots, projects=projects)
+    return acceptance, readback
 
 
 def main():
@@ -206,25 +214,35 @@ def main():
     p.add_argument("action", choices=("generate", "verify"))
     p.add_argument("--st-root", type=Path, default=ROOT/"out/st")
     p.add_argument("--wheel", type=Path, required=True, help="verified local Unicorn 2.1.4 wheel")
+    p.add_argument("--clocks", type=Path, help="save the active register paths to a new JSON outside the suite")
     p.add_argument("--suite", type=Path, required=True, help="new directory for generate, existing for verify")
     args = p.parse_args()
     require(sys.platform == "linux" and platform.machine() == "x86_64", "Linux x86-64 only")
     st, folder, wheel = args.st_root.resolve(), args.suite.absolute(), args.wheel.resolve()
     require(not folder.is_symlink() and not any(p.is_symlink() for p in folder.parents), "lab path alias")
     require(not any(i in folder.parts for i in ("..", ".")), "relative lab path component")
+    if args.clocks:
+        require(not os.path.lexists(args.clocks) and args.clocks.parent.is_dir() and
+                not args.clocks.resolve().is_relative_to(folder.resolve()), "expected a new clock file outside the suite")
     if args.action == "generate":
         status = doctor.report(st, None)
         require(status["ok"], "run siant-fw doctor for details "+str(status["diagnostics"]))
         create(st, folder, wheel)
-    result = audit(st, folder, wheel)
+    result, readback = audit(st, folder, wheel)
     content = (json.dumps(result, indent=2, sort_keys=True, allow_nan=False)+"\n").encode()
     if args.action == "generate":
         with (folder/"acceptance.json").open("xb") as fp:
             fp.write(content)
     else:
         require(content == load(folder, "acceptance.json"), "different lab acceptance record")
+    readback["acceptance_sha256"] = sha(content)
+    if args.clocks:
+        with args.clocks.open("x", encoding="utf-8") as fp:
+            json.dump(readback, fp, indent=2, sort_keys=True, allow_nan=False)
+            fp.write("\n")
     print(json.dumps(dict(ok=True, projects=len(result["projects"]), matched=result["matched_formats"],
-                          sha256=sha(content), hardware_verified=False, deployable=False)))
+                          clock_images=len(readback["images"]), sha256=sha(content),
+                          hardware_verified=False, deployable=False)))
 
 
 if __name__ == "__main__":
