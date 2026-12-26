@@ -13,6 +13,7 @@ import { modelFixture } from './model-fixture.mjs';
 import { decoderFixture, ledgerFixture, longFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
 import { costFixture } from './cost-fixture.mjs';
+import { cubeBundle } from './cubemx-fixture.mjs';
 
 const { chromium } = createRequire(new URL('../../apps/manager/package.json', import.meta.url))('playwright');
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
@@ -737,6 +738,47 @@ test('mobile shows UID failure, stops other targets, permits review and limits r
   await page.locator('#submit-plan').waitFor();
   assert.equal(await page.locator('#plan-items .job-row').count(), 1);
   assert.match(await page.locator('#plan-items').innerText(), /MCU 01/);
+});
+
+test('CubeMX viewer distinguishes a matching IOC, same settings and another RX image', async t => {
+  const source = process.env.SIANT_WEBUI_CUBES;
+  const cubeReport = source || cubeBundle(t).directory;
+  const { page } = await open(t, 1440, 970, undefined, '', { cubeReport });
+  await page.locator('#open-configuration').click();
+  await page.locator('#board-scope summary').click();
+  assert.match(await page.locator('#board-scope').innerText(), /LQFP144[\s\S]*PB11/);
+  const verify = async reason => {
+    await page.locator('#cube-tab').click();
+    await page.locator(`.cube-origin[data-match=${reason}]`).waitFor();
+  };
+  await verify('settings');
+  await page.locator('.cube-choices button').last().click();
+  await page.locator('.cube-origin[data-match=different]').waitFor();
+  assert.match(await page.locator('.cube-facts').first().innerText(), /Stream 2/);
+  await page.locator('#ioc-tab').click();
+  if (source) {
+    const buffer = await readFile(process.env.SIANT_WEBUI_CUBE_IOC);
+    await page.locator('#ioc-file').setInputFiles({ name: 'checked.ioc', mimeType: 'text/plain', buffer });
+    await page.locator('#ioc-analyze').click();
+  } else await page.locator('#ioc-sample').click();
+  await page.locator('#config-status.valid').waitFor();
+  await verify(source ? 'exact' : 'different');
+  assert.match(await page.locator('.cube-stages').innerText(), /未验证/);
+  const boot = page.locator('.cube-section').filter({ hasText: '模拟外设启动' });
+  await boot.locator('summary').click();
+  assert.match(await boot.innerText(), /87 帧.*通过/);
+  assert.match(await boot.innerText(), /发送超时|RX 传输错误/);
+  await page.locator('#configuration').evaluate(el => el.scrollTop = 0);
+  if (source) await capture(page, 'cubemx-evidence');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.locator('#configuration').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  if (source) await capture(page, 'cubemx-evidence-mobile');
+  const options = page.locator('.cube-section').filter({ hasText: 'OCTOSPIM' });
+  await options.locator('summary').click();
+  assert.ok((await options.locator('.blocked').count()) > 0);
+  assert.equal(await page.locator('#configuration').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  await page.locator('#ioc-tab').click();
+  assert.equal(await page.locator('#adopt-ioc').isEnabled(), true);
 });
 
 test('configuration preview exports an independently checked JSON, with changes and conflicts', async t => {

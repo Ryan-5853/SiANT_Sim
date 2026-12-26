@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/terminal.css">
   <link rel="stylesheet" href="/jobs.css">
   <link rel="stylesheet" href="/configuration.css">
+  <link rel="stylesheet" href="/cubemx.css">
   <link rel="stylesheet" href="/simulation.css">
   <link rel="stylesheet" href="/comparison.css">
   <link rel="stylesheet" href="/timeline.css">
@@ -257,11 +258,25 @@
     <div class="config-tabs">
       <button id="native-tab" aria-pressed="true">原生配置</button>
       <button id="ioc-tab" aria-pressed="false">导入 .ioc</button>
+      <button id="cube-tab" aria-pressed="false">Linux CubeMX 证据</button>
     </div>
-    <div class="config-body">
+    <section id="cube-view" class="config-body" hidden>
+      <div class="cube-head">
+        <h3>已归档的离线检查</h3>
+        <button id="cube-reload" class="text">重读报告</button>
+      </div>
+      <div id="cube-content" aria-live="polite"></div>
+    </section>
+    <div id="config-editor" class="config-body">
       <div class="config-intro">
         <strong>h723-lab · node0 · STM32H723ZET6</strong>
         <p id="config-caption"></p>
+        <details id="board-scope">
+          <summary>H723 选板与资源边界 · LQFP144</summary>
+          <p>仅登记 h723-lab 合成板。USART3 使用 AF7，发送可选 PD8、PB10、PC10，接收可选 PD9、PB11、PC11。</p>
+          <p>DMA1 发送与接收分别占用不同的 Stream 0–7。原生面板的 PLL2_Q 与 PCLK1 选项仅用于本板配置检查。</p>
+          <p>导入 .ioc 只提取候选项。PCB 接线、时钟与电气条件、独立数据口协议和实板运行仍须核验。候选引脚不代表已分配资源。</p>
+        </details>
       </div>
       <div id="ioc-source" hidden>
         <div id="ioc-pick">

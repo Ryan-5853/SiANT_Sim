@@ -9,6 +9,7 @@ import { Queue } from './jobs/queue.mjs';
 import { Journal, defaultJournal } from './jobs/journal.mjs';
 import { PreviewService } from './preview.mjs';
 import { openSimulation } from './simulation.mjs';
+import { loadCubeReport } from './cubemx-report.mjs';
 
 const routes = new Map([
   ['/', 'index.html'], ['/style.css', 'style.css'], ['/app.mjs', 'app.mjs'],
@@ -16,6 +17,7 @@ const routes = new Map([
   ['/terminal.mjs', 'terminal.mjs'], ['/terminal.css', 'terminal.css'],
   ['/jobs.mjs', 'jobs.mjs'], ['/jobs.css', 'jobs.css'],
   ['/configuration.mjs', 'configuration.mjs'], ['/configuration.css', 'configuration.css'],
+  ['/cubemx.mjs', 'cubemx.mjs'], ['/cubemx.css', 'cubemx.css'],
   ['/simulation.mjs', 'simulation.mjs'], ['/simulation.css', 'simulation.css'],
   ['/comparison.mjs', 'comparison.mjs'], ['/comparison.css', 'comparison.css'],
   ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
@@ -58,9 +60,10 @@ async function body(req, limit = 8192) {
 }
 
 export function createManager({
-  cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation,
+  cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation, cubeReport,
 } = {}) {
   const reports = openSimulation(simulation);
+  const cube = loadCubeReport(cubeReport);
   const previews = new PreviewService();
   const db = journal ?? new Journal();
   const router = new Arbiter(cluster, undefined, db);
@@ -90,6 +93,10 @@ export function createManager({
         const key = path.slice('/api/v1/simulation/'.length);
         if (reports.extras.has(key)) return json(res, reports.extras.get(key));
         throw new Problem(404, 'NO_RUN', '没有此项离线报告');
+      }
+      if (path === '/api/v1/firmware/cubemx-report') {
+        if (req.url !== path) throw new Problem(400, 'NO_PARAMETERS', '离线证据不接受查询参数');
+        return json(res, { ...cube, service_id: cluster.serviceId, mode: 'mock' });
       }
       if (path === '/api/v1/snapshot') return json(res, cluster.snapshot());
       if (path === '/api/v1/routers') return json(res, cluster.routers);
@@ -219,12 +226,14 @@ export function createManager({
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
-    port: { type: 'string', default: '8787' }, simulation: { type: 'string' },
+    port: { type: 'string', default: '8787' }, simulation: { type: 'string' }, 'cubemx-report': { type: 'string' },
   } });
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
     throw new Error('端口范围为 0–65535，0 表示自动选择');
   }
-  const manager = createManager({ journal: defaultJournal(), simulation: values.simulation });
+  const manager = createManager({
+    journal: defaultJournal(), simulation: values.simulation, cubeReport: values['cubemx-report'],
+  });
   console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => manager.stop());
 }

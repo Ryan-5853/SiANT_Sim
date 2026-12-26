@@ -1,3 +1,5 @@
+import { cubeEvidence } from './cubemx.mjs';
+
 const $ = selector => document.querySelector(selector);
 const labels = {
   tx_pin: '发送引脚 TX', rx_pin: '接收引脚 RX', tx_stream: 'TX · DMA1', rx_stream: 'RX · DMA1',
@@ -33,7 +35,11 @@ export class Configuration {
       this.mode(false);
     };
     $('#close-configuration').onclick = () => $('#configuration').close();
-    $('#configuration').onclose = () => { $('#ioc-file').value = ''; };
+    $('#configuration').onclose = () => {
+      $('#ioc-file').value = '';
+      this.showEvidence(false);
+    };
+    $('#cube-tab').onclick = $('#cube-reload').onclick = () => this.showEvidence(true);
     $('#native-tab').onclick = () => this.mode(false);
     $('#ioc-tab').onclick = () => this.mode(true);
     $('#choose-ioc').onclick = () => $('#ioc-file').click();
@@ -51,7 +57,34 @@ export class Configuration {
     $('#export-configuration').onclick = () => this.download();
   }
 
+  async showEvidence(active) {
+    this.reviewing = active;
+    $('#cube-view').hidden = !active;
+    $('#configuration .toolbar .sim').textContent = active ? '只读归档 · 离线' : '合成样例 · 离线';
+    $('#config-editor').hidden = active;
+    $('#cube-tab').setAttribute('aria-pressed', String(active));
+    $('#native-tab').setAttribute('aria-pressed', String(!active && !this.importing));
+    $('#ioc-tab').setAttribute('aria-pressed', String(!active && !!this.importing));
+    $('#configuration').scrollTop = 0;
+    const outlet = $('#cube-content');
+    this.readVersion = (this.readVersion ?? 0) + 1;
+    const version = this.readVersion;
+    if (!active) return outlet.replaceChildren();
+    outlet.replaceChildren(el('p', '正在读取本机归档…'));
+    try {
+      const data = await this.api('/firmware/cubemx-report');
+      if (version !== this.readVersion) return;
+      if (data.service_id !== this.service || data.mode !== 'mock' || !this.online) throw new Error();
+      outlet.replaceChildren(cubeEvidence(data, this.report));
+    } catch {
+      if (version === this.readVersion) outlet.replaceChildren(el('p', '证据不可用或管理服务已切换，请重新读取。'));
+    }
+  }
+
   mode(importing, settings = {}, expected = null) {
+    const preserve = this.reviewing && importing === this.importing && !expected;
+    this.showEvidence(false);
+    if (preserve) return;
     this.importing = importing;
     $('#native-tab').setAttribute('aria-pressed', String(!importing));
     $('#ioc-tab').setAttribute('aria-pressed', String(importing));
@@ -68,9 +101,16 @@ export class Configuration {
     else this.check(settings, false, expected);
   }
 
-  update(revision, online) {
+  update(revision, online, service) {
+    const restarted = this.service && service !== this.service;
     this.revision = revision;
+    this.service = service;
     this.online = online;
+    if (restarted) this.invalidate('服务已切换，请重新检查');
+    if (this.reviewing && (!online || restarted)) {
+      this.readVersion++;
+      $('#cube-content').replaceChildren(el('p', '管理服务失联或已切换。恢复后请重读报告。'));
+    }
     this.controls();
   }
 
@@ -81,6 +121,7 @@ export class Configuration {
     $('#check-configuration').disabled = disabled;
     $('#export-configuration').disabled = !this.report;
     $('#native-tab').disabled = $('#ioc-tab').disabled = disabled;
+    $('#cube-tab').disabled = $('#cube-reload').disabled = disabled;
     $('#choose-ioc').disabled = $('#ioc-file').disabled = $('#ioc-sample').disabled = disabled;
     $('#ioc-analyze').disabled = disabled || !$('#ioc-file').files.length;
     $('#adopt-ioc').disabled = disabled || !this.report?.ioc;
@@ -126,12 +167,14 @@ export class Configuration {
   async check(settings, sample = false, expected = null) {
     this.pending = true;
     this.invalidate('检查中…');
+    const owner = this.service;
     try {
       const action = this.importing ? '/firmware/import-ioc' : '/firmware/preview';
       const payload = this.importing ? await this.source(sample) : { settings };
       const result = await this.api(action, {
         mode: 'mock', inventory_revision: this.revision, ...payload,
       });
+      if (owner !== this.service) throw new Error('服务已切换，请重新检查');
       if (expected && expected !== result.input_sha256) throw new Error('配置来源已变化，请重新导入后核对');
       this.report = result;
       this.render();

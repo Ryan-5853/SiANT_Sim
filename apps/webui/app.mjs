@@ -66,7 +66,7 @@ function setConnection(connected, message = '') {
     drawDetails();
     terminal.connection(snapshot, connected);
     jobs.update(snapshot, online);
-    configuration.update(snapshot.inventory_revision, online);
+    configuration.update(snapshot.inventory_revision, online, snapshot.service_id);
     audit.update(snapshot, online);
   }
 }

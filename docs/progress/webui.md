@@ -292,6 +292,17 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 
 已核对 2 / 4 节点的 F32、W8A8、W4A8 Tiny 实验及 4 节点 W8A8 解码器共 7 套样例。Linux 105 项网页测试和 7 项相关 CTest 通过。`SIANT_WEBUI_PAIRED="$PREFIX" node --test --test-name-pattern=paired tests/webui/reference.test.mjs tests/webui/browser.test.mjs` 中的可选前缀指向 `-tiny-{2,4}-{f32,w8a8,w4a8}` 与 `-smol-4-w8a8` 前面的目录名部分。
 
+## H723 · Linux CubeMX 离线证据
+
+`node apps/manager/server.mjs --cubemx-report "$BUNDLE"` 在启动时读取已归档的 Linux CubeMX 报告。外设配置预览的“Linux CubeMX 证据”页显示这份静态记录。可与 `--simulation` 同时使用。未指定报告时原生预览、`.ioc` 导入和工程导出仍然可用。
+
+- 指定单一目录时只读 `cubemx-evidence.json`（最多 256 KiB）与可选 `command-report.json`（最多 64 KiB）。也可指定前者的文件名。核对 H723ZET6、封装、复用引脚、目标时钟、DMA 资源、HAL 时基源码检查与警告。只有 `.ioc` 字节数、SHA-256 和七项配置均匹配时，才把当前候选与归档关联。原生设置相同不能证明 `.ioc` 相同。此操作保持候选报告原本的 `generator_verified=false`。
+- 链接报告须绑定资源报告原始字节的 SHA-256。核对命令功能集、软件包、时基、DMA 和 UART 向量、构建标识和地址。旧文件缺少绑定时标为未绑定。若只有生成结果，不推断 ELF 或启动状态。
+- 指定包含 `runtime_boot.json`（最多 32 KiB）的总目录或该文件时，服务只读同级的 `hal-command-rx0` 和 `hal-command-rx2` 两组报告。查验各自的命令报告摘要和 BIN 标识。分别展示资源生成、ELF 链接、模拟外设启动和实板验证。模拟启动报告以 `synthetic_mmio` 为限，含收发回绕、时基及故障检查。仅有六条命令，真实数据口、推理与实物启动均未验证。OCTOSPIM 复用选项仅为芯片候选，标明受限项和未分配状态。
+- `GET /api/v1/firmware/cubemx-report` 返回启动时投影的固定字段，拒绝路径参数。管理台不调用 CubeMX、编译器、探针、烧录工具或模拟启动器。服务重算各报告的 SHA-256，镜像和 ELF 摘要来自档案，不另读二进制文件。报告需来自操作者信任的本机目录。
+
+实际 RX0 和 RX2 各完成 87 帧、2 次 RX 环形 DMA 回绕与 20 次模拟时基更新。Linux 110 项网页测试和 7 项相关 CTest 通过。可用 `SIANT_WEBUI_CUBES="$BUNDLE" SIANT_WEBUI_CUBE="$BUNDLE/hal-command-rx0" SIANT_WEBUI_CUBE_IOC="$IOC" node --test --test-name-pattern=CubeMX tests/webui/cubemx.test.mjs tests/webui/browser.test.mjs` 重跑。`IOC` 指向与 RX0 归档匹配的输入文件。截图为 `tests/webui/test-results/cubemx-evidence.png` 和 `cubemx-evidence-mobile.png`。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
