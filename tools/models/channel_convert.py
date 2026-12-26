@@ -54,8 +54,10 @@ def transformed(key, value, p):
     return balanced
 
 
-def write_weights(base, precision, p, file):
+def write_weights(base, precision, p, file, *, row_encoder=None):
     """Read only the verified F32 image, never modify its tied embedding or tokenizer."""
+    require((p is None) == (row_encoder is not None) and (not row_encoder or precision == "w4a8"),
+            "expected exactly one channel table or a W4 row encoder")
     original = load_manifest(base)
     require(original["precision"] == "f32" and precision in ("w8a8", "w4a8")
             and np.little_endian, "expected a locked little-endian F32 source")
@@ -73,14 +75,18 @@ def write_weights(base, precision, p, file):
         for entry in original["tensors"]:
             key, offset = entry["name"], entry["offset"]
             data = view[offset:offset+entry["bytes"]].view("<f4").reshape(entry["shape"])
-            out = transformed(key, data, p)
+            out = transformed(key, data, p) if p is not None else data
             if out.ndim == 1:
                 emit(key, out.tobytes())
                 continue
             bits = 8 if key == EMBED or precision == "w8a8" else 4
             codes, scales = bytearray(), bytearray()
             for first in range(0, len(out), 1024):
-                values, steps = encode_rows(out[first:first+1024], bits)
+                block = out[first:first+1024]
+                if bits == 4 and row_encoder:
+                    values, steps = row_encoder(key, first, block)
+                else:
+                    values, steps = encode_rows(block, bits)
                 codes.extend(values)
                 scales.extend(steps)
             emit(key, codes)

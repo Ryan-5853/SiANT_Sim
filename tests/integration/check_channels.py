@@ -91,15 +91,18 @@ def contract(tmp):
 
 
 def run_one(args, tmp, fmt, variant):
-    source = args.balanced if variant else args.canonical
+    source = getattr(args, variant)
     path = source/fmt/"manifest.json"
     model = Image(path)
-    sha = BALANCE[fmt]["image_sha256"] if variant else DIGESTS[fmt]
+    if variant == "fitted":
+        sha = image.ROW_IMAGE
+    else:
+        sha = BALANCE[fmt]["image_sha256"] if variant == "balanced" else DIGESTS[fmt]
     require(model.spec["image"]["sha256"] == sha, "image identity")
     exp = read_json((ROOT/f"configs/experiments/p5-smollm2-{fmt}.json").read_bytes())
     exp.update(ledger="digest", schedule="paired", windows_per_node=2, norm_policy="stream",
                hardware=os.path.relpath(ROOT/"configs/hardware/lab-4.json", tmp), model=os.path.relpath(path, tmp))
-    stem = fmt+("-balanced" if variant else "-original")
+    stem = fmt+"-"+variant
     config, run = tmp/(stem+".json"), tmp/stem
     config.write_text(json.dumps(exp), encoding="utf-8")
     subprocess.run([args.simulator, "--experiment", config, "--output", run], check=True, timeout=300)
@@ -107,12 +110,16 @@ def run_one(args, tmp, fmt, variant):
     result = evaluate(model, exp["prompt_ids"], exp["forced_ids"], 0, run/"validation.json", binding)
     require(result["numeric_valid"] and result["elements"] == 147072*7 and not result["differing_binary32"],
             "paired numerical mismatch")
-    if variant:
-        require(result["channel_balance"] == model.spec["channel_balance"] and
-                result["converter"] == image.BALANCE_CONVERTER, "unbound channel provenance")
+    if variant != "canonical":
+        if variant == "balanced":
+            evidence, field, expected = "channel_balance", "powers_sha256", image.BALANCE_CONVERTER
+        else:
+            evidence, field, expected = "row_fit", "steps_sha256", image.ROW_CONVERTER
+        require(result[evidence] == model.spec[evidence] and
+                result["converter"] == expected, "unbound calibration provenance")
         manifest = run/"manifest.json"
         wrong = read_json(manifest.read_bytes())
-        wrong["model"]["channel_balance"]["powers_sha256"] = "0"*64
+        wrong["model"][evidence][field] = "0"*64
         manifest.write_text(image.canonical(wrong))
         rejects(run_metadata, run, model)
     return binding[1], result
@@ -126,8 +133,8 @@ def official(args, tmp):
         require(rebuilt["image"]["sha256"] == lock["image_sha256"] and
                 (dest/"manifest.json").read_bytes() == (args.balanced/fmt/"manifest.json").read_bytes(),
                 "rebuild mismatch")
-        a, orig = run_one(args, tmp, fmt, False)
-        b, alt = run_one(args, tmp, fmt, True)
+        a, orig = run_one(args, tmp, fmt, "canonical")
+        b, alt = run_one(args, tmp, fmt, "balanced")
         for key in (*COUNTERS, "batches_sha256", "batches_bytes", "input_ids", "kv_valid_range"):
             require(a[key] == b[key], "channel transform changed resource demand at "+key)
         require(orig["validation_sha256"] != alt["validation_sha256"], "no observed numerical change")

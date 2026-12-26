@@ -32,7 +32,18 @@ endif()
 
 set(SIANT_REFERENCE_PYTHON "" CACHE FILEPATH "Linux Python with tools/reference/requirements.txt")
 set(SIANT_BALANCED_DIR "" CACHE PATH "Optional locked SmolLM2 channel search and converted images")
+set(SIANT_ROW_FIT_DIR "" CACHE PATH "Optional locked SmolLM2 W4 fitted image and step table")
 if(SIANT_REFERENCE_PYTHON)
+    add_test(NAME p6.row_contract
+        COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_rows.py")
+    set_tests_properties(p6.row_contract PROPERTIES LABELS "p6;reference;model-format" TIMEOUT 30)
+    if(SIANT_ROW_FIT_DIR AND SIANT_MODEL_DIR)
+        add_test(NAME p6.row_image
+            COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_rows.py"
+                    --canonical "${SIANT_MODEL_DIR}" --fitted "${SIANT_ROW_FIT_DIR}" --simulator "${simulator}")
+        set_tests_properties(p6.row_image PROPERTIES LABELS "p6;reference;integration;model-assets"
+            TIMEOUT 480 RUN_SERIAL TRUE ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+    endif()
     add_test(NAME p5.channel_contract
         COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_channels.py")
     set_tests_properties(p5.channel_contract PROPERTIES LABELS "p5;reference;model-format" TIMEOUT 30)

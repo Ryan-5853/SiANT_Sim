@@ -51,8 +51,9 @@ def check_layout(header, spec):
             raise RuntimeError(f"native allocation disagrees with manifest at {asset['name']}")
     model.update({key: spec[key] for key in ("model_id", "revision", "image", "tokenizer",
                                             "converter", "quantization", "kv_dtype", "source_files")})
-    if "channel_balance" in spec:
-        model["channel_balance"] = spec["channel_balance"]
+    for feature in ("channel_balance", "row_fit"):
+        if feature in spec:
+            model[feature] = spec[feature]
 
 
 class Trace:

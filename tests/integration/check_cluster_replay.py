@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/"tools/models"))
-from siant_image import BALANCE, DIGESTS, MODEL, read_json, require
+from siant_image import BALANCE, DIGESTS, MODEL, ROW_IMAGE, read_json, require
 
 
 KINDS = ("f32", "w8a8", "w4a8")
@@ -30,6 +30,7 @@ STATS = {
 # The first W8 position contains no reductions over earlier KV. Keep a byte anchor
 # on the Linux reference build in addition to schedule-to-schedule comparison.
 LAB_W8 = "8f89582ce139de75533af48f4266e92c67c89bad9b9cd8f61fbab573135dc062"
+LAB_ROW_FIT = "12d097a945273a97e1d23ede27b1720dc82c0ab82d59e5a196e474aa5ac3345f"
 LAB_BALANCED = {
     "w8a8": "1b29ff3dd12a263ff68565a2555354b08fe04c61e67505bdb1a605ca3c26f895",
     "w4a8": "f6209a7d54afeb7b527198a1ec9a4ea5a1896186ecb787aa65e182ecd3de5496",
@@ -45,7 +46,7 @@ def run(executable, args):
     return result.stdout.encode("utf-8")
 
 
-def verify(meta, result, model, precision, schedule, ids, strict, *, balanced=False):
+def verify(meta, result, model, precision, schedule, ids, strict, *, balanced=False, row_fit=False):
     real = model == "smollm2"
     require(result["ok"] is True and result["hardware_verified"] is False and
             result["nodes"] == 4 and result["windows"] == 8, "not the four-node C interpreter")
@@ -54,7 +55,10 @@ def verify(meta, result, model, precision, schedule, ids, strict, *, balanced=Fa
     require(meta["precision"] == result["precision"] == precision and
             meta["model_id"] == result["model_id"] == (MODEL if real else model), "model mismatch")
     expected = DIGESTS[precision] if real else None
-    if real and balanced:
+    if real and row_fit:
+        require(precision == "w4a8" and not balanced, "only W4 uses a fitted row table")
+        expected = ROW_IMAGE
+    elif real and balanced:
         require(precision in BALANCE, "no balanced image for this precision")
         expected = BALANCE[precision]["image_sha256"]
     require(meta["image_sha256"] == expected, "different weight image")
@@ -76,13 +80,15 @@ def verify(meta, result, model, precision, schedule, ids, strict, *, balanced=Fa
     if schedule == "pipeline" and (not real or len(ids) == 1):
         require(tuple(result[k] for k in FIELDS) == base, "pipeline resource accounting drift")
     if real and len(ids) == 1 and strict:
-        if balanced:
+        if row_fit:
+            require(result["checkpoints_sha256"] == LAB_ROW_FIT, "locked fitted result changed")
+        elif balanced:
             require(result["checkpoints_sha256"] == LAB_BALANCED[precision], "locked balanced result changed")
         elif precision == "w8a8":
             require(result["checkpoints_sha256"] == LAB_W8, "locked Linux W8A8 result bytes changed")
 
 
-def case(args, model, precision, schedule, *, audit=None, balanced=False):
+def case(args, model, precision, schedule, *, audit=None, balanced=False, row_fit=False):
     real = model == "smollm2"
     ids = REAL_IDS[:args.positions] if real else TINY_IDS
     with tempfile.TemporaryDirectory(prefix="siant-replay-", dir=args.scratch) as scratch:
@@ -96,7 +102,7 @@ def case(args, model, precision, schedule, *, audit=None, balanced=False):
         meta = read_json(data)
         result = read_json(run(ROOT/"tests/firmware/replay.py", [args.driver, dst, "--progress", "0"]))
         require(result["metadata_sha256"] == hashlib.sha256(data).hexdigest(), "metadata changed")
-        verify(meta, result, model, precision, schedule, ids, args.strict, balanced=balanced)
+        verify(meta, result, model, precision, schedule, ids, args.strict, balanced=balanced, row_fit=row_fit)
         if audit:
             audit(dst, result, schedule)
         result.update(schedule=schedule, input_ids=ids, image_sha256=meta["image_sha256"])

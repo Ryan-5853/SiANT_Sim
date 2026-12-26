@@ -319,7 +319,10 @@ def run_metadata(directory, model):
             run["repetition"] == mini["repetition"] == exp["repetitions"] and
             exp["precision"] == run["precision"] == asset["precision"] == mini["precision"] == model.precision,
             "run metadata mismatch")
-    require(asset.get("channel_balance") == model.spec.get("channel_balance"), "channel balance mismatch")
+    for key in ("channel_balance", "row_fit"):
+        require((key in asset) == (key in model.spec) and
+                json.dumps(asset.get(key), sort_keys=True) == json.dumps(model.spec.get(key), sort_keys=True),
+                key+" mismatch")
     for field in ("revision", "model_id", "image", "tokenizer", "source_files", "aliases",
                   "converter", "quantization"):
         require(asset[field] == model.spec[field], f"model mismatch {field}")
@@ -335,8 +338,10 @@ def evaluate(model, prompt, forced, count, check=None, bound=None):
                   max_new_tokens=count, input_ids=[], generated_ids=[], positions=[],
                   numeric_checked=check is not None, numeric_valid=None, first_mismatch=None,
                   atol=ATOL, rtol=RTOL, max_abs_error=None, elements=0, differing_binary32=0)
-    if "channel_balance" in model.spec:
-        report.update(converter=model.spec["converter"], channel_balance=model.spec["channel_balance"])
+    for key in ("channel_balance", "row_fit"):
+        if key in model.spec:
+            report["converter"] = model.spec["converter"]
+            report[key] = model.spec[key]
     if check:
         checkpoints = Validation(check)
         doc = checkpoints.meta

@@ -81,7 +81,7 @@ class Framework:
                                for i, row in enumerate(layers)])
 
 
-def weight_check(framework, image):
+def weight_check(framework, image, *, fitted=None):
     """Re-derive every row with torch from the source BF16, including rounded scales."""
     state = framework.model.state_dict()
     total = scales = 0
@@ -95,8 +95,11 @@ def weight_check(framework, image):
         limit = 7 if image.precision == "w4a8" and key != EMBED else 127
         for j in range(0, len(weight), 1024):
             block = weight[j:j+1024]
-            scale = block.abs().amax(dim=1)/limit
-            scale[scale == 0] = 1
+            if fitted is not None and limit == 7:
+                scale = fitted[key][j:j+1024]
+            else:
+                scale = block.abs().amax(dim=1)/limit
+                scale[scale == 0] = 1
             codes = torch.round(block/scale[:, None]).clamp(-limit, limit).to(torch.int8)
             require(np.array_equal(scale.numpy(), image.tensors[key+".scale"][j:j+1024]), f"scale {key}")
             require(np.array_equal(codes.numpy(), actual[j:j+1024]), f"quantized codes {key}")

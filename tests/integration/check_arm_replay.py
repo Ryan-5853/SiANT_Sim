@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 import check_cluster_replay as host
-from siant_image import BALANCE_CONVERTER, canonical, read_json, require
+from siant_image import BALANCE_CONVERTER, ROW_CONVERTER, canonical, read_json, require
 
 
 def byte_counts(tape):
@@ -84,7 +84,8 @@ def audit(args, capture, result, schedule):
 
 def run_case(args, key):
     name, fmt, schedule = key
-    return host.case(args, name, fmt, schedule, audit=partial(audit, args), balanced=args.balanced)
+    return host.case(args, name, fmt, schedule, audit=partial(audit, args),
+                     balanced=args.balanced, row_fit=args.row_fit)
 
 
 def run(args):
@@ -92,6 +93,8 @@ def run(args):
             "check output or image directory")
     if args.balanced:
         require(args.images and set(args.precisions) <= host.BALANCE.keys(), "choose locked W8A8 or W4A8 images")
+    if args.row_fit:
+        require(args.images and args.precisions == ["w4a8"], "choose a fitted image and --precisions w4a8")
     require(len(set(args.precisions)) == len(args.precisions), "duplicate precision")
     models = (["smollm2"] if args.images else [])+([] if args.real_only else ["tiny-zero", "tiny-dense"])
     keys = [(m, p, s) for m in models for p in args.precisions for s in ("pipeline", "paired")]
@@ -125,6 +128,8 @@ def run(args):
                unique_case_totals=totals, by_route=by_route, cases=cases)
     if args.balanced:
         doc["converter"] = BALANCE_CONVERTER
+    elif args.row_fit:
+        doc["converter"] = ROW_CONVERTER
     if args.output:
         with args.output.open("x", encoding="utf-8") as fp:
             json.dump(doc, fp, indent=2, allow_nan=False)
@@ -135,7 +140,9 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--output", type=Path, help="save evidence to a new JSON file")
-    parser.add_argument("--balanced", action="store_true", help="require locked channel-balanced SmolLM2 weights")
+    choices = parser.add_mutually_exclusive_group()
+    choices.add_argument("--balanced", action="store_true", help="require locked channel-balanced SmolLM2 weights")
+    choices.add_argument("--row-fit", action="store_true", help="require locked row-fitted W4A8 weights")
     for key in ("exporter", "driver", "st-root", "wheel"):
         parser.add_argument("--"+key, type=Path, required=True)
     parser.add_argument("--images", type=Path, help="add one forced SmolLM2 position per precision")

@@ -43,6 +43,9 @@ BALANCE = {
         "image_sha256": "43d1161aa898153eb8e0f5b739be81dee189b17917accfb5e4c978fb7c2f72d7",
     },
 }
+ROW_CONVERTER = "siant-row-fit-v1"
+ROW_STEPS = "a313e5d52af0e1daf8426f47c8eacdfd12cf93be218a38b1dbabd6c4db4c1d31"
+ROW_IMAGE = "434b4a81ca10b2a7d13018853d8a252a4d454f20d5334a8e6db5b98634ff5220"
 EMBED = "model.embed_tokens.weight"
 CONTEXT = 512
 
@@ -200,6 +203,16 @@ def balanced_manifest(precision, digest):
     return doc
 
 
+def row_manifest(precision, digest):
+    require(precision == "w4a8" and digest == ROW_IMAGE, "different row-fitted image")
+    doc = manifest(precision, DIGESTS[precision])
+    doc["image"]["sha256"] = digest
+    doc.update(converter=ROW_CONVERTER, quantization="row-symmetric-rne-fitted-w4-v1",
+               row_fit=dict(version=1, corpus_sha256=BALANCE_CORPUS, steps_sha256=ROW_STEPS,
+                            source_f32_sha256=DIGESTS["f32"]))
+    return doc
+
+
 def load_manifest(path, verify_image=True):
     """Validate the canonical layout; never follow an arbitrary path from a manifest."""
     path = Path(path)
@@ -207,7 +220,9 @@ def load_manifest(path, verify_image=True):
         data = read_json(f.read(1024*1024+1))
     spec = data.get("image")
     require(isinstance(spec, dict), "missing image descriptor")
-    builder = balanced_manifest if data.get("converter") == BALANCE_CONVERTER else manifest
+    converter = data.get("converter")
+    require(type(converter) is str, "missing converter")
+    builder = {BALANCE_CONVERTER: balanced_manifest, ROW_CONVERTER: row_manifest}.get(converter, manifest)
     expected = builder(data.get("precision"), spec.get("sha256"))
     for key, value in expected.items():
         require(key in data and canonical(data[key]) == canonical(value), f"invalid manifest.{key}")
