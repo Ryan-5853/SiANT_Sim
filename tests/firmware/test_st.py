@@ -14,10 +14,26 @@ sys.path.insert(0, str(CLI.parent))
 from config import Invalid  # noqa: E402
 from panel import candidate  # noqa: E402
 from st_data import data_candidates, example  # noqa: E402
-from st_check import DB, PACKAGE, compile_evidence, pins, read_db  # noqa: E402
+from st_check import DB, PACKAGE, compile_evidence, pins, read_db, stage_headers  # noqa: E402
 
 
 class Vendor(unittest.TestCase):
+    def test_compile_read_only_dwt_adapter(self):
+        with TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            includes = stage_headers(VENDOR, dest)
+            source = ROOT / "firmware/bench/dwt_cmsis.c"
+            subprocess.run(["arm-none-eabi-gcc", "-std=c11", "-mcpu=cortex-m7", "-mthumb",
+                            "-mfpu=fpv5-d16", "-mfloat-abi=hard", "-DSTM32H723xx", "-Os",
+                            "-ffreestanding", "-Wall", "-Wextra", "-Werror", *includes,
+                            "-c", source, "-o", dest / "dwt.o"], check=True)
+            disassembly = subprocess.check_output(["arm-none-eabi-objdump", "-d", dest / "dwt.o"],
+                                                   text=True).lower()
+            for token in ("<fw_read_dwt>", "dsb", "isb"):
+                self.assertIn(token, disassembly)
+            self.assertNotIn("cpsid", disassembly)
+            self.assertNotIn("cpsie", disassembly)
+
     def test_real_headers_and_pins(self):
         for flag, path, rx, tx in (("--input", "configs/boards/h723-lab.ioc", 70, 69),
                                    ("--target", "configs/targets/node0.json", 78, 77)):

@@ -183,6 +183,8 @@ def library(folder):
         raise RuntimeError("Stack frame exceeds 2 KiB")
     size = run(folder, "arm-none-eabi-size", "check.elf").splitlines()[-1].split()
     run(folder, "arm-none-eabi-gcc", *FLAGS, "-c", ROOT / "firmware/bench/dot.c", "-o", "dot.o")
+    for module in ("bench", "counter"):
+        run(folder, "arm-none-eabi-gcc", *FLAGS, "-c", ROOT / f"firmware/bench/{module}.c", "-o", f"{module}.o")
     instructions = run(folder, "arm-none-eabi-objdump", "-d", "dot.o").lower()
     if (len(re.findall(r"\bsmlad\b", instructions)) < 2 or len(re.findall(r"\bsxtb16\b", instructions)) < 4 or
             len(re.findall(r"\bror\s+#8\b", instructions)) < 2):
@@ -203,7 +205,7 @@ def replay(folder, driver, root, tapes):
     run(folder, "arm-none-eabi-gcc", *FLAGS, "-c", ROOT / "firmware/selftest/ram_loop.c", "-o", "ram_loop.o")
     run(folder, "arm-none-eabi-gcc", *ARCH, "-c", HERE / "m7/fixture.S", "-o", "fixture.o")
     run(folder, "arm-none-eabi-gcc", *ARCH, "-nostdlib", "-Wl,--gc-sections,--build-id=none,-Map=lab.map",
-        "-T", HERE / "m7/mps2.ld", "runner.o", "ram_loop.o", "dot.o", "fixture.o", LIBRARY, "-lm", "-lc", "-lgcc",
+        "-T", HERE / "m7/mps2.ld", "runner.o", "ram_loop.o", "dot.o", "bench.o", "counter.o", "fixture.o", LIBRARY, "-lm", "-lc", "-lgcc",
         "-o", "lab.elf")
     # No network, device passthrough, writable host paths or caller-supplied
     # firmware. BKPT semihosting in this locally compiled runner prints and exits.
@@ -221,10 +223,10 @@ def replay(folder, driver, root, tapes):
     if fail and int(fail[1], 16):
         index = int(fail[1], 16) - 1
         print("Failure", index, repr(Recorder.actions[index])[:500], file=sys.stderr)
-    if (result.returncode or "DSP Q8 -118 OK" not in log or "HAL checks OK" not in log or "RAM loop 41100000\n41200000" not in log
+    if (result.returncode or "BENCH 00000197" not in log or "DSP Q8 -118 OK" not in log or "HAL checks OK" not in log or "RAM loop 41100000\n41200000" not in log
             or f"PASS {len(Recorder.actions):08x}" not in log):
         raise RuntimeError("MPS2 replay failed: " + log)
-    return dict(machine="mps2-an500", hal_checks=True, dsp_q8=-118, mcu_transport="byte_stream", tapes=summaries, actions=len(Recorder.actions), cpuid=re.search("CPUID ([0-9a-f]{8})", log)[1],
+    return dict(machine="mps2-an500", hal_checks=True, synthetic_bench_cases=407, dsp_q8=-118, mcu_transport="byte_stream", tapes=summaries, actions=len(Recorder.actions), cpuid=re.search("CPUID ([0-9a-f]{8})", log)[1],
                 fixture_sha256=sha256(data).hexdigest(), elf_sha256=sha256((folder / "lab.elf").read_bytes()).hexdigest())
 
 

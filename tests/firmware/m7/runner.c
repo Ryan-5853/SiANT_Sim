@@ -3,6 +3,7 @@
 #include "hal_scenarios.h"
 #include "ram_loop.h"
 #include "bench/dot_cases.h"
+#include "bench/smoke.h"
 
 extern const uint8_t fixture[], fixture_end[];
 extern uint32_t bss_start[], bss_end[], stack_top[];
@@ -93,6 +94,14 @@ static _Noreturn void boot_m7(void)
         stop(7);
     }
     host_message(4, "DSP Q8 -118 OK\n");
+    int bench_error = bench_cases();
+    if (bench_error) {
+        host_message(4, "BENCH error ");
+        number((uint32_t)bench_error);
+        stop(8);
+    }
+    host_message(4, "BENCH ");
+    number(fw_bench_count());
     struct fw_ram_evidence e;
     if (fw_ram_selftest(&board, 0, (struct fw_pool){axi, aximap, sizeof axi},
                         (struct fw_pool){dtcm, dtcmmap, sizeof dtcm}, &e) != FW_RAM_OK) {

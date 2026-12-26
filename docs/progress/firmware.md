@@ -468,3 +468,31 @@ DDR 按声明的有效对象分配，虚拟位置为 64 位，可有空洞。数
 | SmolLM2-135M W4A8 | 14234 | 588288 | 171666021 | 3.130 |
 
 共 73553 帧、73409 工作批次、1569 个检查点、1818624 B 结果，逐字节一致。初值 756490752 B，LOAD 767786584 B，STORE 4551168 B，208809 段。Linux 单进程最大驻留内存 570388 KiB。SmolLM2-135M W8A8 的检查点 SHA-256 为 `8f89582ce139de75533af48f4266e92c67c89bad9b9cd8f61fbab573135dc062`。另以 AddressSanitizer 和 UndefinedBehaviorSanitizer 跑过六组独立测试及 Tiny Dense W8A8。所有数值均来自宿主 C 固件回放，没有实板或部署资格。
+
+补充双窗口 paired 验证。仿真线随后导出的 Tiny Dense 三精度和 SmolLM2-135M W8A8、W4A8 共五组，合计 26086 帧、951 个检查点、1203456 B，与 pipeline 对应的结果摘要逐一相同。真实权重两组各 9586 个工作批次，覆盖同帧 WAIT 后重用事件以及跨窗口的异步 LOAD 和 STORE。未新增物理命令。
+
+### 独立 Q8 原型和 CPU 微基准
+
+`firmware/bench` 供离线比较和以后单独集成。它没有加入已发布的命令镜像或计算 SDK。DSP 对照先检查余长、双向 4 字节对齐、非法码和累加器余量。只有四个乘积的最坏绝对值之和 64516 不会导致任何次序的 32 位中间溢出时，才以 [SXTB16 和 SMLAD](https://arm-software.github.io/CMSIS_6/latest/Core/group__intrinsic__SIMD__gr.html) 做偶、奇两组。其余路径按原序逐项处理，遇到 −128 或中间溢出记录首个位置。反汇编核对两个双路乘加、四个符号扩展和两次右旋。宿主与 QEMU MPS2 Cortex-M7 均通过手册的 −118、19 种长度、7 个初始累加器、16 种对齐及各字节值在两个向量八个位置的 4096 个组合。没有据此宣称加速。
+
+```sh
+set -eu
+cmake -G Ninja -S tests/firmware -B build/fw-bench -DCMAKE_BUILD_TYPE=Release
+cmake --build build/fw-bench -j4
+ctest --test-dir build/fw-bench -L fw-bench --output-on-failure
+python3 tests/firmware/bench/report.py build/fw-bench/siant-fw-bench >build/fw-bench/report.json
+```
+
+报告使用数值 `op`、`fmt`、`flags` 和七个原始参数 `args`。`arithmetic_base_cycles`、`axi_bytes`、`dtcm_bytes` 为 P7 合成基准的逻辑特征。Linux 上按模拟器 `siant::cost_breakdown` 逐一复核了所有 370 个指令样例，含 NOP，ATT_END 按 2d。测量范围由 `scope` 指定。多个口径覆盖同一项时不得相加。
+
+| scope | 个数 | 范围 |
+| --- | ---: | --- |
+| empty | 1 | 计数采样边界间的间接空调用，提供固定开销对照 |
+| dispatch | 181 | 预组好的整帧入口，含帧解析、CRC、状态与范围校验、计算、重放缓存和应答构造。排除串口、组帧和外部结果核对。含一个 NOP |
+| kernel | 180 | 已验证操作数上的裸内核调用，覆盖 15 条计算指令、20 种指令与格式配对、长度 5/32/129 和三种内存布局 |
+| dsp | 9 | 受检查的 Q8 点积原型和结果写入，宿主用可移植分组实现，M7 用实际 DSP 指令 |
+| traffic | 36 | AXI 或 DTCM 单独读并求和、写入或复制，各测 32/128/512/1024/4096/8192 B。复制的逻辑流量是有效长度两倍。此类与 empty 的 op、fmt 为 0 占位，不发送指令 |
+
+每个样例先准备独占工作区，参考整帧派发取得期望字节，后续在计时段外比较结果。宿主每点预热 10 次，保留 100 组起止计数、回绕差值和独立计时刻度，另列最小、最大、中位数、最近秩 P95，未扣空调用开销。共 407 点、40700 条人工样本。所有点使用完全相同的计数序列，均有一次回绕。`source=synthetic_counter`、`fit_eligible=false`、`hardware_verified=false`，禁止当作性能、拟合或部署证据。宿主通过 ASan、UBSan。MPS2 另运行 407 点功能回归，包括故意损坏参考字节后必须失败。其 AXI/DTCM 只是逻辑布局。
+
+以后可在受控测试固件中把两个独立 `fw_bench_pool` 放入对应存储区，调用 `fw_bench_prepare` 与 `fw_bench_run`。`fw_measure` 使用 32 位差值和独立单调微秒时基，最大时长加一个量化刻度乘时钟上界必须短于一圈。无时基、计数停滞、倒退、预算超时或读数超过限值均拒绝。超时检查只能在调用返回后发现问题，仍需平台看门狗。可选 `dwt_cmsis.c` 对照 [CMSIS Core CM7](https://raw.githubusercontent.com/ARM-software/CMSIS_5/5.9.0/CMSIS/Core/Include/core_cm7.h) 和已锁定的 CubeH7 头文件，检查 TRCENA、NOCYCCNT 和 CYCCNTENA 后仅读取 CYCCNT。此适配器仅通过 Arm 交叉编译和反汇编检查，未运行。真实采样前须由平台确认访问权限、计数器已启用、独立时基和中断策略。还要记录板号、硅版本、实测主频、链接区域、构建选项、缓存及预热策略、栈峰值和数值误差。
