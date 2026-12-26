@@ -6,7 +6,7 @@
 
 ## 快速验证
 
-在 Linux 仓库根目录执行。仿真器使用 C++20、CMake 3.22+、Ninja 和 Python 3.10+。运行时请把 `siant-sim` 和 `siant-sim-engine` 保存在同一目录。
+在 Linux 仓库根目录执行。仿真器使用 C++20、CMake 3.22+、Ninja 和 Python 3.10+。可直接运行单节点、六批 GEMV 和四节点 W8A8。分发时请把 `siant-sim`、`siant-sim-engine` 和 `siant_profile.py` 保存在同一目录。
 
 ```sh
 cmake --preset debug
@@ -27,6 +27,29 @@ build/debug/bin/siant-sim --experiment configs/experiments/p2-gemv.json --output
 cat "$gemv/result.json"
 ```
 
+### 四节点与串行对照
+
+下面的实验使用合成数据。无需模型、FPGA 或实板。`p3-w8a8` 对全部 4,096 行做数值校验，并把原始事件和可视化轨迹分别保存在 `events.jsonl` 和 `trace.json`。
+
+```sh
+cmake --preset release
+cmake --build --preset release
+mkdir -p runs
+cluster=$(mktemp -d runs/w8a8.XXXXXX)
+sim=build/release/bin/siant-sim
+"$sim" --experiment configs/experiments/p3-w8a8.json --output "$cluster"
+printf 'Report directory %s\n' "$cluster"
+```
+
+四节点默认结果为 104,242,505 ns，完成 16,777,216 次乘加。更换节点数或缓冲策略时，用[对照工具](tools/experiments/compare_w8a8.py)在新目录生成八组运行记录、`comparison.csv` 和 `comparison.json`。
+
+```sh
+study=$(mktemp -d runs/scaling.XXXXXX)
+python3 tools/experiments/compare_w8a8.py --simulator build/release/bin/siant-sim --output "$study"
+```
+
+每种调度以自身单节点耗时为加速比基准。各节点拥有独立的命令口和数据口，共享 DDR 与控制口。窗口大小均为 64 KiB，8 节点双缓冲须 16 个窗口，其他配置为 8 个。这里统计的是一次矩阵向量乘的虚拟时间，不代表模型吞吐量或板级测量。
+
 ### 离线固件
 
 ```sh
@@ -45,11 +68,17 @@ ls "$fw/project" "$fw/artifacts"
 
 ### 模拟管理台
 
-在 Linux 仓库根目录安装锁定依赖，已有依赖时可直接执行第二行。服务在前台运行，按 Ctrl+C 退出。
+在 Linux 仓库根目录使用 Node.js 22.15+、npm 和 Python 3.10+。管理端使用仓库内的固件工具与登记样例。以下离线安装需要 npm 缓存，已有依赖时可直接执行第二行。服务在前台运行，按 Ctrl+C 退出。
 
 ```sh
 npm ci --prefix apps/manager --offline --ignore-scripts --no-audit --no-fund
 node apps/manager/server.mjs --port 8787
+```
+
+要查看刚才的四节点结果，在保留了 `$cluster` 变量的终端将启动命令换成下面这行，或将变量换成已有结果目录。服务启动时加载固定的 `manifest.json` 和 `result.json`，在[仿真结果](http://127.0.0.1:8787/#/simulation)展示只读摘要。Timing 只报告时序，仿真节点不能选择为更新目标。
+
+```sh
+node apps/manager/server.mjs --port 8787 --simulation "$cluster"
 ```
 
 从 Windows 访问时，在另一个终端建立隧道，将 `user@server` 换成 SSH 登录地址。
@@ -59,6 +88,8 @@ ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@server
 ```
 
 服务只监听 Linux 本机的 [127.0.0.1:8787](http://127.0.0.1:8787/)。隧道连接期间在客户端打开同一地址。在设备树中选择 MCU 01 可测试模拟文本或 HEX 收发，MCU 02 可发送只读 REPORT 探测。模拟设备无真实路由和烧录权限。板型示例是合成输入，禁止据此给实际板卡烧录。
+
+在总览中勾选 MCU 后可以预检并提交模拟更新，故障场景可核对每颗的执行记录。队列保存在 `apps/manager/runs/mock-jobs.sqlite`。外设预览仅检查登记样例，可导出 JSON 后按[固件复建步骤](docs/progress/firmware.md#预览导出与独立复建)生成独立工程。面板不会改写板型或部署固件。
 
 ### 三线联合回归
 
@@ -84,7 +115,7 @@ ctest --preset offline
 | 网页查看计算板、更新固件和与 MCU 通信 | [WebUI 与板卡管理](docs/WEBUI.md) | 状态来源、设备树、终端、批量更新、服务接口和离线验收 |
 | 接入用户后续提供的调试板 | [调试路由接口](docs/DEBUG_ROUTER.md) | 目标映射、SWD 与串口选路、共享互斥、异常恢复及模拟适配器 |
 
-**第一项端到端验收**是把 [ISA 第 7 节](docs/ISA.md) 的 FILL 帧送进单个虚拟节点，检查本地 32 B、应答字节与 346,830 ns 测试时长。接着跑 2×3 GEMV 得 [9,10]，再扩为四节点 4096×4096 W8A8。每一步都有独立的期望值，前两步不需要模型下载或硬件接入。
+**第一项端到端验收**是把 [ISA 第 7 节](docs/ISA.md) 的 FILL 帧送进单个虚拟节点，检查本地 32 B、应答字节与 346,830 ns 测试时长。接着跑 2×3 GEMV 得 [9,10]，再扩为四节点 4096×4096 W8A8。每一步都有独立的期望值，这三步均不需要模型下载或硬件接入。
 
 ## 系统分工
 
@@ -187,4 +218,4 @@ D1–D7 已由项目负责人确认。D6 以 Linux 优先为准。其余决策�
 
 ## 文档维护
 
-README 记录目标、阶段和项目决策。[开发手册](docs/DEVELOPMENT.md)定义工程接口和 Linux 验收流程，[交接单](docs/HANDOFF.md)记录实际完成度。协议字段由 [ISA](docs/ISA.md) 维护，张量与数值由[算子规范](docs/OPERATORS.md)维护，计时与实验由[仿真手册](docs/SIMULATION.md)维护，芯片约束由[硬件手册](docs/STM32H723.md)维护，实板配置和交叉构建由[固件手册](docs/FIRMWARE.md)维护。网页行为与调试接口分别查阅 [WebUI](docs/WEBUI.md) 和[调试路由](docs/DEBUG_ROUTER.md)。工程首次可构建时同步更新本文开头的状态及实际运行入口。
+README 记录目标、阶段和项目决策。[开发手册](docs/DEVELOPMENT.md)定义工程接口和 Linux 验收流程，[交接单](docs/HANDOFF.md)记录实际完成度。协议字段由 [ISA](docs/ISA.md) 维护，张量与数值由[算子规范](docs/OPERATORS.md)维护，计时与实验由[仿真手册](docs/SIMULATION.md)维护，芯片约束由[硬件手册](docs/STM32H723.md)维护，实板配置和交叉构建由[固件手册](docs/FIRMWARE.md)维护。网页行为与调试接口分别查阅 [WebUI](docs/WEBUI.md) 和[调试路由](docs/DEBUG_ROUTER.md)。每次更改运行入口时同步更新本页和交接单。
