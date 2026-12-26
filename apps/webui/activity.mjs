@@ -18,7 +18,14 @@ function node(tag, text, cls) {
 function row(time, label, note, fault = false) {
   const line = node('div', null, 'activity-row' + (fault ? ' fault' : ''));
   const body = node('div');
-  body.append(node('strong', label), node('small', note));
+  const caption = node('small');
+  if (Array.isArray(note)) {
+    note.forEach((part, index) => {
+      if (index) caption.append(' · ');
+      caption.append(node('span', part));
+    });
+  } else caption.textContent = note;
+  body.append(node('strong', label), caption);
   line.append(node('time', stamp(time)), body);
   return line;
 }
@@ -62,6 +69,7 @@ function signals(data) {
       type === 'job.step' ? '步骤 ' + p.step + ' · ' + phaseLabel(p.phase) + ' · ' + p.code :
         '终端结束 · ' + reasons[p.reason];
     const info = ['游标 ' + event.cursor];
+    if (type === 'alert.raised' && p.archived === false) info.push('归档失败');
     if (p.generation != null) info.push('通路代次 ' + p.generation);
     if (p.job_id) info.push('任务 ' + p.job_id.slice(0,8));
     panel.append(row(event.observed_at_ms, title, info.join(' · '), type === 'alert.raised'));
@@ -86,7 +94,8 @@ export class TargetHistory {
     $('#open-activity').onclick = () => {
       this.target = selected();
       this.page = 'deployments';
-      this.data = null;
+      this.data = this.archive = null;
+      this.error = '';
       $('#device-history-heading').textContent = this.target.name + ' · 目标历史';
       $('#activity-content').replaceChildren();
       this.view.showModal();
@@ -94,7 +103,12 @@ export class TargetHistory {
     };
     this.view.onclose = () => { this.version++; this.loading = false; };
     $('#activity-reload').onclick = () => this.load();
-    for (const tab of tabs()) tab.onclick = () => { this.page = tab.dataset.tab; this.draw(); };
+    for (const tab of tabs()) tab.onclick = () => {
+      this.page = tab.dataset.tab;
+      this.error = '';
+      this.draw();
+      if (this.page === 'alerts' && !this.archive && this.online) this.load();
+    };
   }
 
   update(snapshot, online) {
@@ -106,14 +120,15 @@ export class TargetHistory {
   }
 
   controls() {
-    const changed = this.data && this.data.service_id !== this.service;
+    const active = this.page === 'alerts' ? this.archive : this.data;
+    const changed = active && active.service_id !== this.service;
     const blocked = !this.online || this.loading || changed;
     $('#activity-reload').disabled = !this.online || this.loading;
     for (const tab of tabs()) tab.disabled = !this.data || this.loading;
     for (const button of this.view.querySelectorAll('#activity-content button')) button.disabled = blocked;
     const summary = $('#activity-summary');
     const t = this.target;
-    const time = !this.data ? '' : ' · 读取于 ' + stamp(this.data.server_time_ms);
+    const time = !active ? '' : ' · 读取于 ' + stamp(active.server_time_ms);
     summary.textContent = !this.online ? '服务断开，仅保留上次记录。' :
       this.loading ? '正在读取模拟记录…' : changed ? '管理服务已切换，请重新读取历史。' :
         this.error || `模拟记录 · ${t.board_id} / ${t.mcu_slot}${time}`;
@@ -125,12 +140,17 @@ export class TargetHistory {
     this.controls();
     try {
       const target = this.target.target_id;
-      const data = await this.api(`/targets/${target}/history` + (before ? '/' + before : ''));
+      const archive = this.page === 'alerts';
+      const view = archive ? 'alerts' : 'history';
+      const data = await this.api(`/targets/${target}/${view}` + (before ? '/' + before : ''));
       if (id !== this.version) return;
       if (data.target_id !== target || data.service_id !== this.service ||
           data.mode !== 'mock' || data.inventory_revision !== this.inventory) throw new Error();
-      if (!this.data && !data.deployments.length) this.page = 'observations';
-      this.data = data;
+      if (archive) this.archive = { ...data, older: !!before };
+      else {
+        if (!this.data && !data.deployments.length) this.page = 'observations';
+        this.data = data;
+      }
       this.error = '';
       this.draw();
     } catch {
@@ -148,8 +168,46 @@ export class TargetHistory {
     for (const tab of tabs()) tab.setAttribute('aria-pressed', String(tab.dataset.tab === this.page));
     if (this.page === 'observations') observations(data);
     else if (this.page === 'events') signals(data);
+    else if (this.page === 'alerts') this.alerts(panel);
     else this.deployments(data, panel);
     this.controls();
+  }
+
+  alerts(panel) {
+    const data = this.archive;
+    const nav = node('div', null, 'activity-pages');
+    nav.append(node('span', '持久化告警 · 按接收顺序倒排'));
+    panel.append(nav);
+    if (!data) return;
+    if (data.older) {
+      const latest = node('button', '最新告警', 'text');
+      latest.onclick = () => this.load();
+      nav.append(latest);
+    }
+    if (data.next) {
+      const older = node('button', '更早告警', 'text');
+      older.onclick = () => this.load(data.next);
+      nav.append(older);
+    }
+    if (data.unsaved) panel.append(node('p', '本次服务另有 ' + data.unsaved + ' 条告警未能归档。', 'activity-loss'));
+    if (!data.records.length) panel.append(node('p', '此目标尚无已归档的告警。', 'activity-empty'));
+    for (const event of data.records) {
+      const label = names[event.source] + ' 告警 · ' + event.code;
+      const info = [event.service_id === this.service ? '本次服务' : '历史服务', event.service_id.slice(0,8),
+        '游标 ' + event.cursor];
+      if (event.consecutive_failures) info.push('连续失败 ' + event.consecutive_failures + ' 次');
+      if (event.cause) info.push(event.cause === 'NO_RESPONSE' ? '未应答' : '应答校验失败');
+      if (event.generation != null) info.push('通路代次 ' + event.generation);
+      if (event.phase) info.push(phaseLabel(event.phase));
+      if (event.job_id) info.push('任务 ' + event.job_id.slice(0,8));
+      const line = row(event.observed_at_ms, label, info, true);
+      if (event.job_id) {
+        const view = node('button', '查看任务', 'button');
+        view.onclick = () => { this.view.close(); this.openJob(event.job_id); };
+        line.append(view);
+      }
+      panel.append(line);
+    }
   }
 
   deployments(data, panel) {

@@ -65,6 +65,7 @@ export class Queue {
     this.cluster = cluster;
     this.router = router;
     this.db = journal;
+    this.cluster.saveAlert = (event, revision) => journal.recordAlert(event, revision);
     this.firmware = firmware;
     for (const job of journal.history()) {
       this.#jobs.set(job.job_id, job);
@@ -138,6 +139,8 @@ export class Queue {
     // A crash between committing "writing" and receiving evidence is ambiguous.
     // Conservatively stop this group instead of blindly continuing at startup.
     const interrupted = this.router.status().fault;
+    const restoredIsolation = job.status === 'needs_review' &&
+      interrupted?.purpose === 'deployment' && interrupted.job_id === job.job_id;
     if (job.status === 'running' || (job.status === 'queued' && interrupted?.job_id === job.job_id)) {
       const current = job.items.find(item => phases.includes(item.phase) || item.phase === 'draining' ||
         (item.phase === 'queued' && interrupted?.job_id === job.job_id && interrupted.target_id === item.target_id));
@@ -151,7 +154,10 @@ export class Queue {
       }
     }
     for (const item of job.items) {
-      if (item.phase === 'review') {
+      // Do not manufacture a new incident on every restart while the same
+      // route is already quarantined for this job. A missing or mismatched
+      // checkpoint still requires isolation before the queue can proceed.
+      if (item.phase === 'review' && !(restoredIsolation && interrupted.target_id === item.target_id)) {
         this.router.isolate(item.target_id, '上次操作结果未知，需先复查模拟目标', item.actual_uid, job.job_id);
       }
       if (!this.cluster.targets.has(item.target_id)) continue;
@@ -174,6 +180,19 @@ export class Queue {
   get(id) {
     const job = this.#lookup(id);
     return structuredClone({ ...job, counts: summary(job).counts });
+  }
+
+  alerts(targetId, before) {
+    this.cluster.get(targetId);
+    let page;
+    try { page = this.db.alerts(targetId, before); }
+    catch { throw new Problem(503, 'ALERT_STORE', '告警归档当前不可读取'); }
+    if (!page) throw new Problem(404, 'NO_ALERT', '此目标没有对应的告警记录');
+    return {
+      service_id: this.cluster.serviceId, inventory_revision: this.cluster.revision, mode: 'mock',
+      target_id: targetId, server_time_ms: this.cluster.clock(), unsaved: this.cluster.unsavedAlerts(targetId),
+      ...page,
+    };
   }
 
   history(targetId, before) {

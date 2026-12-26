@@ -27,6 +27,7 @@ export class Cluster extends EventEmitter {
   cursor = 0n;
   history = [];
   #recent = new Map();
+  #unsaved = new Map();
   targets = new Map();
   boards = [];
   routers = [];
@@ -157,12 +158,27 @@ export class Cluster extends EventEmitter {
     return { request_id: randomUUID(), queued: false, reason: '模拟 Host 已返回观测' };
   }
 
+  unsavedAlerts(id) {
+    return this.#unsaved.get(id) ?? 0;
+  }
+
   publish(event_type, target_id, object) {
     const event = {
       service_id: this.serviceId, cursor: String(++this.cursor), event_type,
       target_id, job_id: object.job_id, observed_at_ms: this.clock(), revision: object.revision,
       payload: structuredClone(object),
     };
+    if (event_type === 'alert.raised' && this.saveAlert) {
+      try {
+        this.saveAlert(event, this.revision);
+        event.payload.archived = true;
+      } catch {
+        // A degraded alert store must not mask a route quarantine. Signal
+        // the failure explicitly without publishing any database diagnostics.
+        this.#unsaved.set(target_id, this.unsavedAlerts(target_id) + 1);
+        event.payload.archived = false;
+      }
+    }
     if (['session.ended', 'job.step', 'alert.raised'].includes(event_type)) {
       const list = this.#recent.get(target_id)?.events;
       if (list) {

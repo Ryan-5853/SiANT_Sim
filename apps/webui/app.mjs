@@ -140,7 +140,8 @@ async function connect(full) {
       if (change === 'heartbeat') return syncTime(event.server_time_ms);
       if (online && event.event_type === 'alert.raised') {
         const label = snapshot.targets.find(t => t.target_id === event.target_id)?.name;
-        notice((label ?? '共享组') + ' 告警 · ' + event.payload.code + '，可查看目标历史');
+        notice((label ?? '共享组') + ' 告警 · ' + event.payload.code +
+          (event.payload.archived === false ? '，未能归档' : '，可查看目标历史'));
       }
       if (change === 'ready') {
         syncTime(event.server_time_ms);

@@ -117,6 +117,8 @@ export function createManager({
       if (target) return json(res, cluster.get(target[1]));
       const history = /^\/api\/v1\/targets\/([\w-]{1,64})\/history(?:\/([\w-]{1,64}))?$/.exec(path);
       if (history) return json(res, queue.history(history[1], history[2]));
+      const alerts = /^\/api\/v1\/targets\/([\w-]{1,64})\/alerts(?:\/([0-9]{1,19}))?$/.exec(path);
+      if (alerts) return json(res, queue.alerts(alerts[1], alerts[2]));
     }
     const refresh = /^\/api\/v1\/targets\/([\w-]+)\/refresh$/.exec(path);
     const session = /^\/api\/v1\/sessions\/([\w-]+)(?:\/(messages|renew))?$/.exec(path);

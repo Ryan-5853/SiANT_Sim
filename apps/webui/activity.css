@@ -2,7 +2,9 @@
 #device-history[open] { display: flex; flex-direction: column; }
 #activity-summary { margin: 0 20px 12px; color: var(--dim); font-size: 12px; }
 #activity-tabs, .activity-pages { display: flex; align-items: center; gap: 16px; padding: 0 20px; border-bottom: 1px solid var(--line); }
+#activity-tabs { flex-wrap: wrap; gap: 0 14px; }
 #activity-tabs button { font-size: 13px; font-weight: 550; padding: 9px 0; border-bottom: 2px solid transparent; }
+.activity-loss { background: #fff3dd; color: #873e0a; padding: 9px 16px; font-size: 13px; }
 #activity-tabs button[aria-pressed=true] { color: #1257bd; border-color: currentColor; }
 #activity-content { overflow-y: auto; max-height: 61dvh; }
 .activity-pages, .activity-caption { padding: 10px 20px; font-size: 12px; color: var(--dim); background: #f6f9fe; }
@@ -13,6 +15,7 @@
 .activity-row time { font-family: var(--mono); }
 .activity-row strong { font-weight: 550; overflow-wrap: anywhere; }
 .activity-row small { display: block; margin-top: 2px; overflow-wrap: anywhere; }
+.activity-row small span { display: inline-block; max-width: 100%; }
 .activity-row.fault strong { color: #ad3638; }
 .activity-routes summary { color: #1759bb; font-size: 13px; cursor: pointer; padding: 14px 20px; }
 .activity-progress { display: flex; gap: 10px; align-items: center; font: 12px var(--mono); }

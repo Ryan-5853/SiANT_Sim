@@ -819,6 +819,39 @@ test('mobile shows UID failure, stops other targets, permits review and limits r
   assert.match(await page.locator('#plan-items').innerText(), /MCU 01/);
 });
 
+test('alert archive pages include a linked job, source and unrecorded count on desktop and mobile', async t => {
+  const { page, service: { cluster, queue } } = await open(t, 1440, 960, undefined, '', { tickMs: 0 });
+  for (let i = 0; i < 11; i++) {
+    cluster.observe('sim-b', 'host', { state: 'FAULT' });
+    cluster.observe('sim-b', 'host', { state: 'READY' });
+  }
+  const plan = queue.preview({ target_ids: ['sim-a', 'sim-b'], profile: 'command', scenario: 'wrong_uid' });
+  const job = queue.submit({ preview_id: plan.preview_id, plan_digest: plan.plan_digest, idempotency_key: 'archived-job' });
+  for (let i = 0; i < 20; i++) queue.tick();
+  queue.db.recordAlert = () => { throw new Error('failed archive storage'); };
+  cluster.observe('sim-b', 'host', { state: 'FAULT' });
+  await page.locator('#sim-b .node').click();
+  await page.locator('#open-activity').click();
+  await page.locator('#activity-tabs [data-tab=alerts]').click();
+  const rows = page.locator('.activity-row');
+  await page.locator('.activity-loss').filter({ hasText: '另有 1 条' }).waitFor();
+  assert.equal(await rows.count(), 12);
+  assert.match(await rows.first().innerText(), /UID_MISMATCH/);
+  await capture(page, 'alerts');
+  await page.getByRole('button', { name: '更早告警' }).click();
+  await page.getByRole('button', { name: '最新告警' }).waitFor();
+  assert.equal(await rows.count(), 1);
+  assert.match(await rows.first().innerText(), /Host 告警/);
+  await page.getByRole('button', { name: '最新告警' }).click();
+  await rows.first().filter({ hasText: 'UID_MISMATCH' }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('#device-history').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture(page, 'alerts-mobile');
+  await rows.first().locator('.button').click();
+  await page.locator('#job-summary').filter({ hasText: '已隔离' }).waitFor();
+  assert.equal(await page.locator('#job-selector').inputValue(), job.job_id);
+});
+
 test('target history links archived deployment, observation receipts and terminal release without showing bytes', async t => {
   const { page, service } = await open(t, 1440, 950, undefined, '', { tickMs: 0 });
   const { cluster, router, queue } = service;

@@ -383,6 +383,16 @@ Linux 136 项网页及 7 项 CTest 通过。运行 `node --test tests/webui/repo
 
 `SIANT_WEBUI_RAM="$RAM_BUNDLE" SIANT_WEBUI_ALIGNMENT="$COMMAND_BUNDLE" node --test --test-name-pattern=CubeMX tests/webui/{browser,cubemx,rebuild}.test.mjs` 可核对正式归档。Linux 139 项网页测试和 7 项 CTest 通过。截图为 `tests/webui/test-results/cubemx-ram.png` 与 `cubemx-ram-mobile.png`。
 
+## UI4 · 关键告警归档
+
+在目标详情的“目标历史”中选择“告警归档”。设备进入故障、REPORT 连续失败达到阈值、调试通路进入隔离或更新步骤失败时，管理服务会先尝试把告警写入同一 SQLite 日志，再发布 `alert.raised`。数据库沿用服务启动位置，旧日志会补建表和索引。相同故障的连续观测、仍在隔离中的同一任务再次启动都不会重复产生告警。需要复核的任务在重启后仍需原任务的显式复核。
+
+- `GET /api/v1/targets/{target_id}/alerts` 按接收次序倒排，最多返回 12 条。`next` 非空可用 `GET /api/v1/targets/{target_id}/alerts/{next}` 继续读取。游标为此目标已存在的正整数记录号，始终以字符串传输。并发插入新告警不会挤掉后续页的旧记录。
+- 记录保留原服务、清单修订、接收时间、事件游标、故障代码和适用的任务号、步骤及通路代次。网页可跳转到原任务。终端正文、会话凭据、任意诊断文本和底层数据库错误均不写入告警。
+- 存储失败时仍执行路由隔离并推送 `archived=false`，网页单列本次服务未归档数量。此计数仅保存在内存中。数据库不可读时接口返回 503。既有最近 32 条事件视图保持独立，无长期留存承诺。
+
+Linux 143 项网页测试和 7 项 CTest 通过。运行 `node --test tests/webui/{alerts,jobs}.test.mjs` 和 `node --test --test-name-pattern='alert archive' tests/webui/browser.test.mjs` 可复现连续重启、超出 JS 安全整数的游标、写入失败、越界及跨目标访问和关联任务跳转。截图在 `tests/webui/test-results/alerts.png` 和 `alerts-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

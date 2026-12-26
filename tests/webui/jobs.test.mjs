@@ -171,6 +171,10 @@ test('activity streams only committed step indices, never raw job evidence, and 
   assert.deepEqual(failures.map(e => e.payload.source), ['job', 'router']);
   assert.equal(failures[0].payload.code, 'UID_MISMATCH');
   assert.equal(failures[0].job_id, job.job_id);
+  const archived = queue.alerts('sim-b').records;
+  assert.deepEqual(archived.map(row => row.source), ['job', 'router']);
+  assert.ok(archived.every(row => row.job_id === job.job_id));
+  assert.equal(queue.alerts('sim-a').records.length, 0);
   assert.equal(queue.history('sim-c').deployments[0].phase, 'not_run');
   const steps = received.filter(e => e.event_type === 'job.step' && e.target_id === 'sim-a');
   assert.deepEqual(steps.map(e => e.payload.phase), queue.get(job.job_id).items[0].steps.map(s => s.phase));
@@ -417,6 +421,33 @@ test('losing host maintenance after selection stops dispatch and blocks review u
   review();
   assert.equal(router.status().fault, null);
   assert.equal(cluster.get('sim-a').maintenance, true);
+});
+
+test('reopening a quarantined job keeps its original incidents and audit checkpoint without repeated alerts', t => {
+  const folder = new URL('./test-results/', import.meta.url);
+  mkdirSync(folder, { recursive: true });
+  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+  const first = rig(t, path);
+  const job = first.queue.submit(first.request(first.preview({ scenario: 'wrong_uid' })));
+  first.finish();
+  const incidents = first.queue.alerts('sim-b').records;
+  const routes = first.journal.routes();
+  assert.ok(incidents.some(row => row.code === 'UID_MISMATCH'));
+  first.journal.close();
+  for (let round = 0; round < 2; round++) {
+    const restored = rig(t, path);
+    assert.equal(restored.router.status().fault.job_id, job.job_id);
+    assert.equal(restored.queue.get(job.job_id).status, 'needs_review');
+    assert.deepEqual(restored.queue.alerts('sim-b').records, incidents);
+    assert.deepEqual(restored.journal.routes(), routes);
+    assert.throws(() => restored.queue.recoverRouter({ confirmed: true }), { code: 'REVIEW_REQUIRED' });
+    if (round === 1) {
+      restored.queue.review(job.job_id, { confirmed: true, plan_digest: job.plan_digest });
+      assert.equal(restored.router.status().fault, null);
+    }
+    restored.journal.close();
+  }
+  unlinkSync(path);
 });
 
 test('SQLite restart retains idempotency and prevents replay of unknown work or a switch to another target', t => {
