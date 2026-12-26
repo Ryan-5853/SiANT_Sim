@@ -30,4 +30,23 @@ uint32_t fw_crc32(const uint8_t *data, size_t length);
 size_t fw_request(struct fw_endpoint *ep, const uint8_t *data, size_t length,
                   uint8_t out[FW_REPLY_BYTES]);
 
+/* Optional offline profiles share framing, epochs, probes and replay. The cold-reset
+ * command firmware always uses fw_request, which has no application callbacks. */
+struct fw_result {
+    uint16_t code, index;
+    uint32_t detail, completed;
+};
+
+struct fw_backend {
+    void *context;
+    unsigned max_records;
+    uint32_t resource_a, resource_b;
+    void (*reset)(void *context, uint32_t epoch);
+    struct fw_result (*batch)(void *context, struct fw_endpoint *ep,
+                              const uint8_t *records, unsigned count);
+};
+
+size_t fw_dispatch(struct fw_endpoint *ep, const uint8_t *data, size_t length,
+                   uint8_t out[FW_REPLY_BYTES], const struct fw_backend *backend);
+
 #endif

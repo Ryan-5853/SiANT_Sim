@@ -46,3 +46,13 @@ if(SIANT_FW_CUBE_RUN)
            "${SIANT_FW_ST_ROOT}" "${SIANT_FW_CUBE_DB}" "${SIANT_FW_CUBE_RUN}" -v)
   set_tests_properties(firmware.cubemx PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-cubemx" TIMEOUT 90)
 endif()
+add_library(siant_fw_compute STATIC "${runtime_dir}/compute.c" "${runtime_dir}/layout.c"
+            "${runtime_dir}/kernels.c")
+target_link_libraries(siant_fw_compute PUBLIC siant_fw_command m)
+target_compile_features(siant_fw_compute PUBLIC c_std_11)
+target_compile_options(siant_fw_compute PRIVATE -ffp-contract=off -fno-fast-math)
+add_executable(siant-fw-compute compute_driver.c)
+target_link_libraries(siant-fw-compute PRIVATE siant_fw_compute)
+add_test(NAME firmware.compute COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_compute.py"
+         "$<TARGET_FILE:siant-fw-compute>" -v)
+set_tests_properties(firmware.compute PROPERTIES LABELS "firmware;offline;fw-runtime;fw-compute" TIMEOUT 90)

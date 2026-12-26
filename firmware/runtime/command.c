@@ -186,7 +186,8 @@ static void execute(struct fw_endpoint *ep, const struct operation *plan, unsign
 }
 
 static size_t respond(struct fw_endpoint *ep, const uint8_t *request, uint8_t *out,
-                      enum error code, unsigned index, uint32_t detail, unsigned completed)
+                      enum error code, unsigned index, uint32_t detail, unsigned completed,
+                      const struct fw_backend *backend)
 {
     copy_bytes(out, request, 16);
     out[2] = 0;
@@ -202,15 +203,15 @@ static size_t respond(struct fw_endpoint *ep, const uint8_t *request, uint8_t *o
         write32(out + 28, ep->state);
         write32(out + 32, ep->epoch);
         write32(out + 36, ep->next_seq);
-        write32(out + 40, ep->pools[0].bytes);
-        write32(out + 44, ep->pools[1].bytes);
+        write32(out + 40, backend ? backend->resource_a : ep->pools[0].bytes);
+        write32(out + 44, backend ? backend->resource_b : ep->pools[1].bytes);
     }
     write32(out + 48, fw_crc32(out, 48));
     return FW_REPLY_BYTES;
 }
 
-size_t fw_request(struct fw_endpoint *ep, const uint8_t *data, size_t length,
-                  uint8_t out[FW_REPLY_BYTES])
+size_t fw_dispatch(struct fw_endpoint *ep, const uint8_t *data, size_t length,
+                   uint8_t out[FW_REPLY_BYTES], const struct fw_backend *backend)
 {
     if (length < 20 || length > FW_REQUEST_BYTES || data[0] != 0x53 || data[1] != 0x41) {
         ++ep->link_errors;
@@ -222,9 +223,9 @@ size_t fw_request(struct fw_endpoint *ep, const uint8_t *data, size_t length,
         return 0;
     }
     if (data[2] != 0 || data[3] != 1)
-        return respond(ep, data, out, VERSION, NO_INDEX, 1, 0);
-    if (!count || data[4] != 1 || data[5] != ep->node_id)
-        return respond(ep, data, out, FRAME, NO_INDEX, count, 0);
+        return respond(ep, data, out, VERSION, NO_INDEX, 1, 0, backend);
+    if (!count || (backend && count > backend->max_records) || data[4] != 1 || data[5] != ep->node_id)
+        return respond(ep, data, out, FRAME, NO_INDEX, count, 0, backend);
 
     uint32_t epoch = read32(data + 8), seq = read32(data + 12);
     int report = count == 1 && data[16] == REPORT;
@@ -236,22 +237,28 @@ size_t fw_request(struct fw_endpoint *ep, const uint8_t *data, size_t length,
             while (i < length && ep->previous[i] == data[i])
                 ++i;
         if (i != length)
-            return respond(ep, data, out, SEQUENCE, NO_INDEX, ep->next_seq, 0);
+            return respond(ep, data, out, SEQUENCE, NO_INDEX, ep->next_seq, 0, backend);
         copy_bytes(out, ep->reply, FW_REPLY_BYTES);
         return FW_REPLY_BYTES;
     }
 
     if (!probe && (reset ? (epoch <= ep->epoch || seq != 0) :
                    (!epoch || epoch != ep->epoch || seq != ep->next_seq || seq == UINT32_MAX)))
-        return respond(ep, data, out, SEQUENCE, NO_INDEX, ep->next_seq, 0);
+        return respond(ep, data, out, SEQUENCE, NO_INDEX, ep->next_seq, 0, backend);
 
     struct operation plan[FW_MAX_RECORDS];
     enum error code = OK;
     uint32_t detail = 0;
-    unsigned failed = NO_INDEX;
+    unsigned failed = NO_INDEX, completed = 0;
     if (!reset && !report && ep->state != FW_READY) {
         code = STATE;
         detail = ep->state;
+    } else if (backend && !reset && !report) {
+        struct fw_result result = backend->batch(backend->context, ep, data + 16, count);
+        code = (enum error)result.code;
+        detail = result.detail;
+        failed = result.index;
+        completed = result.completed;
     } else {
         for (unsigned i = 0; i < count; ++i) {
             code = validate(ep, data + 16 + 32 * i, plan, i, count, &detail);
@@ -263,19 +270,28 @@ size_t fw_request(struct fw_endpoint *ep, const uint8_t *data, size_t length,
     }
 
     if (probe || (reset && code != OK))
-        return respond(ep, data, out, code, failed, detail, code == OK ? 1 : 0);
+        return respond(ep, data, out, code, failed, detail, code == OK ? 1 : 0, backend);
     if (reset) {
         invalidate(ep);
         ep->executions = ep->link_errors = 0;
         ep->epoch = epoch;
+        if (backend && backend->reset)
+            backend->reset(backend->context, epoch);
         ep->state = FW_READY;
-    } else if (code == OK && !report) {
+    } else if (code == OK && !report && !backend) {
         execute(ep, plan, count);
     }
     ep->next_seq = seq + 1;
     ep->previous_size = length;
     copy_bytes(ep->previous, data, length);
-    respond(ep, data, out, code, failed, detail, code == OK ? count : 0);
+    respond(ep, data, out, code, failed, detail, code == OK ? count : completed, backend);
     copy_bytes(ep->reply, out, FW_REPLY_BYTES);
     return FW_REPLY_BYTES;
+}
+
+
+size_t fw_request(struct fw_endpoint *ep, const uint8_t *data, size_t length,
+                  uint8_t out[FW_REPLY_BYTES])
+{
+    return fw_dispatch(ep, data, length, out, NULL);
 }
