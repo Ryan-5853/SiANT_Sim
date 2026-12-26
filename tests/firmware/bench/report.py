@@ -9,6 +9,10 @@ import statistics
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools/firmware"))
+from bench_data import export
+from config import Invalid
+
 COUNT = 407
 SCOPES = {"empty": 1, "dispatch": 181, "kernel": 180, "dsp": 9, "traffic": 36}
 BOUNDARIES = {
@@ -113,16 +117,19 @@ def main():
     parser.add_argument("driver", type=Path, help="Trusted build of siant-fw-bench")
     parser.add_argument("--summary", action="store_true", help="Omit individual cases")
     parser.add_argument("--include-nops", action="store_true", help="Add the independent 1/2/4/8/16 NOP series")
+    parser.add_argument("--export", type=Path, help="Publish raw synthetic CSV, feature plan, report and hashes")
     args = parser.parse_args()
     try:
         report = collect(args.driver.resolve())
-        if args.include_nops:
+        if args.include_nops or args.export:
             report["nop_sweep"] = nops(args.driver.resolve())
-            if args.summary:
-                del report["nop_sweep"]["cases"]
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
+        if args.export:
+            report["export"] = export(report, args.export)
+    except (Invalid, OSError, ValueError, KeyError, subprocess.SubprocessError) as err:
         sys.exit(str(err))
     if args.summary:
+        if "nop_sweep" in report:
+            del report["nop_sweep"]["cases"]
         del report["cases"]
     print(json.dumps(report, separators=(",", ":"), sort_keys=True))
 

@@ -688,3 +688,27 @@ python3 tests/firmware/bench/test_dwt.py "$st" "$wheel" build/fw-bench/siant-fw-
 407 个原样例和 5 个附加批长分别在模型上运行一次，核对全部操作数字段、逻辑计算与访存特征、结果签名和宿主输出。每次都让模拟的 CYCCNT 从 0xffffff9b 回绕到 22，独立保护时钟的低 32 位同时回绕。另有 17 个边界检查，覆盖采样前和采样后禁止跟踪、缺少计数器、计数未启用、保护时钟失败与倒退、读数停滞、超时、上界相邻值。成功或失败时均检查实际执行次数，区分采样开始前拒绝和任务完成后采样失败。共观测到 843 次读取 CYCCNT，没有写入跟踪或调试寄存器。
 
 这些计数由测试程序逐次注入。输出固定 `source=synthetic_counter`、`mmio=synthetic`、`hardware_verified=false`、`fit_eligible=false`、`deployable=false`。该测试只验证实际 Arm 指令如何取样及处理失效，真实时钟、计数权限、频率漂移和中断干扰仍需板上验证。
+
+### 基准原始表与标定接口
+
+```sh
+set -eu
+cmake -G Ninja -S tests/firmware -B build/fw-bench -DCMAKE_BUILD_TYPE=Release
+cmake --build build/fw-bench --target siant-fw-bench -j4
+work=$(mktemp -d)
+python3 tests/firmware/bench/report.py build/fw-bench/siant-fw-bench --export "$work/bench" --summary
+ctest --test-dir build/fw-bench -R '^firmware.bench_bridge$' --output-on-failure
+```
+
+仅对自己编译的本机测试程序运行。导出复用 `tools/firmware/bench_data.py`，只接受本测试的人工序列，自动包含额外 NOP 批长。程序不会写入已有非空目录。输出含完整的 `report.json`、逐次计数 `raw.csv`、独立设计表 `design.csv` 和绑定前三项及宿主程序 SHA-256 的 `manifest.json`。测量资格始终为假，工具没有将人工计数升级为设备数据的选项。
+
+- `raw.csv` 共 41200 行。保留来源、资格、样例号、样本下标、范围、原始参数、派发条数、请求字节、算术与流量特征、签名、起止值、回绕差与保护时钟间隔。预热阶段不在表内。计数值是人工刻度。
+- `design.csv` 只有 197 行特征和预先分好的训练或留出标签，不含起止值、周期差或观测值。派发取 5 个独立 NOP 批长。两种池各取 6 个复制长度，逻辑字节计读写之和。20 个算术操作码和格式组合各取 3 个长度与 3 个存放方案的整帧派发。中间长度的三种方案全部留出。裸内核、DSP 原型、空调用、单独读写和重复的单条 NOP 不进入设计表。
+- `firmware.bench_bridge` 逐行对照原始计数，并验证 [fit.py](../../tools/calibration/fit.py) 拒绝直接将上述四份产物当作观测输入。另从独立设计表读取特征，在测试临时内存中用已知整数公式产生 `source=synthetic` 的观测，核对 23 组参数、131 个训练点和 66 个留出点，197 个残差均为零。相同设计点跨集合、缺少不同派发批长、擅改来源或计数、错误表字段都会触发失败。标定工具输出的 `samples.csv` 存放观测、预测和残差，不能代替原始采样记录。
+
+**真实标定仍缺以下资料。**
+
+1. 登记目标的板号、芯片与硅版本、运行镜像 SHA-256、编译器与浮点选项、链接区域和内存分区。需要可追溯的实测频率、供电与时钟条件、缓存和 MPU 策略、中断与并发负载策略。
+2. 确认 DWT 访问权限、计数是否连续、独立单调保护时钟的精度与频率上界。对空调用、不同派发批长、每个实际操作和存放方案分别记录预热、校验结果、原始计数、异常、回绕和中断。事先确定扣除采样开销、统计和排除失效样本的方法，保留原始证据及其摘要。
+3. 用独立复核的设备数据形成 `siant-observations-v1`，写明来源、条件、训练与留出划分。操作样本含一次派发，采样开销只扣一次。各组至少三个训练点和一个不重合的留出点。派发与本地流量训练需两个不同规模，算术拟合需至少两个不同的算术主导工作量。未满足辨识条件时需补测。人工表没有实测来源，校验格式本身不能证明设备身份。
+4. 数据、DDR 和控制链路的测量须另有接线与对端定义、可信时间戳、长度、方向与换向记录。原生 MCU 计数无法单独提供这些证据。未测项仍保留合成标记。
