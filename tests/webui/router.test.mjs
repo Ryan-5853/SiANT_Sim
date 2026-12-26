@@ -4,6 +4,7 @@ import { crc32 } from 'node:zlib';
 import { Cluster } from '../../apps/manager/cluster.mjs';
 import { mockReport } from '../../apps/manager/isa.mjs';
 import { Arbiter } from '../../apps/manager/debug/arbiter.mjs';
+import { routes } from '../../apps/manager/debug/mock-router.mjs';
 import { applyEvent, stateOf } from '../../apps/webui/state.mjs';
 
 const message = { client_message_id: 'id-1', format: 'text', length: 2, hex: '6869' };
@@ -82,6 +83,120 @@ test('wrong selection, no readback, timeout and disconnection failure quarantine
     adapter.fault = null;
     router.recover();
     assert.equal(router.acquire('sim-b', 'console').confirmed_target, 'sim-b');
+  }
+});
+
+test('a late selector is fenced by resynchronization before a different target can acquire the group', () => {
+  for (const completes of [false, true]) {
+    const { router, adapter } = rig();
+    adapter.fault = 'timeout';
+    assert.throws(() => router.acquire('sim-a', 'console'), { code: 'QUARANTINED' });
+    const { operationId } = adapter.history[0];
+    adapter.fault = null;
+    assert.equal(adapter.inspect().pending_selection, true);
+    assert.equal(adapter.inspect().busy, true);
+    assert.equal(adapter.completeDelayed('unknown'), false);
+    if (completes) {
+      assert.equal(adapter.completeDelayed(operationId), true);
+      assert.equal(adapter.inspect().selected.target_id, 'sim-a');
+    }
+    assert.throws(() => router.acquire('sim-b', 'console'), { code: 'QUARANTINED' });
+    const recover = adapter.recover.bind(adapter);
+    adapter.recover = () => ({ known: true, selected: null, busy: false, pending_selection: false, synchronized: true });
+    assert.throws(() => router.recover(), { code: 'UNKNOWN' });
+    assert.equal(router.status().fault.code, 'SELECT_UNKNOWN');
+    adapter.recover = recover;
+    router.recover();
+    assert.equal(adapter.inspect().pending_selection, false);
+    const b = router.acquire('sim-b', 'console');
+    assert.equal(adapter.completeDelayed(operationId), false);
+    assert.equal(adapter.inspect().selected.target_id, 'sim-b');
+    assert.equal(router.exchange(b, b.token, message).status, 'sent');
+    router.release(b, b.token);
+  }
+});
+
+test('recovery requires a timely positive synchronization acknowledgement even with idle readback', () => {
+  for (const problem of ['late', 'missing', 'external']) {
+    const { router, adapter, advance } = rig();
+    adapter.fault = 'timeout';
+    assert.throws(() => router.acquire('sim-a', 'console'), { code: 'QUARANTINED' });
+    adapter.fault = null;
+    const recover = adapter.recover.bind(adapter);
+    adapter.recover = options => {
+      const result = recover(options);
+      if (problem === 'late') advance(1001);
+      if (problem === 'missing') delete result.synchronized;
+      if (problem === 'external') adapter.fault = 'offline';
+      return result;
+    };
+    assert.throws(() => router.recover(), { code: 'UNKNOWN' });
+    assert.throws(() => router.acquire('sim-b', 'console'), { code: 'QUARANTINED' });
+    adapter.fault = null;
+    adapter.recover = recover;
+    router.recover();
+  }
+});
+
+test('every direction checks the original route, board, slot, endpoint and independently pinned identity', () => {
+  const actions = [
+    (r, a) => r.renew(a, a.token), (r, a) => r.release(a, a.token),
+    (r, a) => r.exchange(a, a.token, message), (r, a) => r.receive(a, Buffer.from('late'), 'id'),
+    (r, a) => r.subscribe(a, a.token, 0), r => r.tick(),
+  ];
+  for (const [key, value] of Object.entries({ board_id: 'B03', parent_board_id: 'B00', target_id: 'sim-b',
+    node_id: 1, mcu_slot: 'U2', part: 'other', profile: 'other', router_id: 'mock-02',
+    expected_uid: 'DEMO-UID-C', board_revision: 'B', endpoint: 1, uart_role: 'siant' })) {
+    for (const action of actions) {
+      const { router, cluster, adapter } = rig();
+      const a = router.acquire('sim-a', 'console');
+      cluster.get('sim-a')[key] = value;
+      adapter.selected[key === 'expected_uid' ? 'uid' : key] = value;
+      assert.throws(() => action(router, a), { code: 'QUARANTINED' });
+      assert.equal(router.status().fault.code, 'MAPPING_CHANGED');
+      assert.equal(router.status().fault.expected_uid, 'DEMO-UID-A');
+    }
+  }
+  for (const held of [true, false]) {
+    const { router, adapter } = rig();
+    const a = held ? router.acquire('sim-a', 'console') : null;
+    const key = routes.get('sim-a');
+    try {
+      routes.set('sim-a', routes.get('sim-b'));
+      assert.throws(() => held ? router.renew(a, a.token) : router.acquire('sim-a', 'console'),
+        { code: 'QUARANTINED' });
+      assert.equal(adapter.history.length, held ? 1 : 0);
+      assert.equal(router.status().fault.code, 'MAPPING_CHANGED');
+    } finally { routes.set('sim-a', key); }
+  }
+});
+
+test('loss of single-owner capabilities during or after selection blocks access without leaking adapter fields', () => {
+  for (const patch of [null, { exclusive: 1 }, { router_id: 'other' }, { resource_group: 'other' },
+    { adapter: 'other' }, { channels: 'uart' }, { channels: ['mock_update'] }, { available: false },
+    { physical: true }, { can_detect_external: false }, { can_disconnect: null }, { can_readback: false }]) {
+    for (const during of [true, false]) {
+      const { router, adapter } = rig();
+      const caps = adapter.capabilities();
+      const change = () => {
+        adapter.capabilities = () => {
+          if (patch === null) throw new Error('disconnected');
+          return { ...caps, ...patch, route_key: 'private-key' };
+        };
+      };
+      if (during) {
+        const select = adapter.select.bind(adapter);
+        adapter.select = (...args) => { const result = select(...args); change(); return result; };
+      }
+      assert.throws(() => {
+        const a = router.acquire('sim-a', 'console');
+        if (!during) change();
+        router.exchange(a, a.token, message);
+      }, { code: 'QUARANTINED' });
+      assert.equal(router.status().fault.code, 'CAPABILITY_CHANGED');
+      assert.doesNotMatch(JSON.stringify(router.status()), /private-key|route_key/);
+      assert.throws(() => router.acquire('sim-b', 'console'), { code: 'QUARANTINED' });
+    }
   }
 });
 

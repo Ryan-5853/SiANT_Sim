@@ -94,7 +94,7 @@ test('a separate manager exiting during a terminal leaves a durable isolation an
 });
 
 test('selector deadline, stale readback, disappearing adapter and external changes isolate before writes', async () => {
-  for (const failure of ['late', 'unavailable', 'stale', 'external', 'channel', 'false_disconnect']) {
+  for (const failure of ['late', 'unavailable', 'stale', 'future', 'external', 'channel', 'false_disconnect']) {
     let now = 10000;
     const service = createManager({ cluster: new Cluster({ clock: () => now }), tickMs: 0 });
     const { router } = service;
@@ -104,9 +104,9 @@ test('selector deadline, stale readback, disappearing adapter and external chang
         const select = mock.select.bind(mock);
         mock.select = (...args) => { const result = select(...args); now += 1001; return result; };
       }
-      if (failure === 'stale') {
+      if (failure === 'stale' || failure === 'future') {
         const inspect = mock.inspect.bind(mock);
-        mock.inspect = () => ({ ...inspect(), observed_at_ms: now - 1001 });
+        mock.inspect = () => ({ ...inspect(), observed_at_ms: failure === 'stale' ? now - 1001 : now + 1 });
       }
       assert.throws(() => {
         const lease = router.acquire('sim-b', 'console');
@@ -124,6 +124,26 @@ test('selector deadline, stale readback, disappearing adapter and external chang
       assert.equal(router.audit().entries[0].phase, 'isolated');
     } finally { await service.stop(); }
   }
+});
+
+test('route audit preserves the pre-change inventory revision and expected UID after a mapping fault', async t => {
+  const service = createManager({ tickMs: 0 });
+  t.after(() => service.stop());
+  const { router, cluster } = service;
+  const a = router.acquire('sim-a', 'console');
+  const before = cluster.revision;
+  cluster.revision = 'demo-v2';
+  Object.assign(cluster.get('sim-a'), { expected_uid: 'DEMO-UID-Z', mapping_revision: cluster.revision });
+  router.adapter.selected.uid = 'DEMO-UID-Z';
+  assert.throws(() => router.renew(a, a.token), { code: 'QUARANTINED' });
+  const entry = router.audit().entries[0];
+  assert.equal(entry.phase, 'isolated');
+  assert.equal(entry.mapping_revision, before);
+  assert.equal(entry.expected_uid, 'DEMO-UID-A');
+  assert.equal(entry.actual_uid, 'DEMO-UID-Z');
+  assert.equal(router.audit().inventory_revision, 'demo-v2');
+  router.recover();
+  assert.equal(router.audit().entries[0].expected_uid, 'DEMO-UID-A');
 });
 
 test('bounded route metadata never evicts the active checkpoint', async () => {
