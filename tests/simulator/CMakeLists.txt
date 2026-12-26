@@ -1,6 +1,7 @@
 add_executable(siant-endpoint-test endpoint_driver.cpp)
 target_link_libraries(siant-endpoint-test PRIVATE siant_core)
-add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp data.cpp dma.cpp)
+add_executable(siant-tests main.cpp memory.cpp wire.cpp endpoint.cpp runtime.cpp data.cpp dma.cpp
+    quantized.cpp cluster.cpp plan.cpp)
 target_link_libraries(siant-tests PRIVATE siant_core)
 foreach(group IN ITEMS memory isolation wire sequence batch control clock retry)
     add_test(NAME p1.${group} COMMAND siant-tests ${group})
@@ -22,3 +23,14 @@ add_test(NAME p2.gemv
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
             "${PROJECT_SOURCE_DIR}/configs/experiments/p2-gemv.json")
 set_tests_properties(p2.gemv PROPERTIES LABELS p2 TIMEOUT 90)
+foreach(group IN ITEMS quantized arbitration plan w8a8)
+    add_test(NAME p3.${group} COMMAND siant-tests ${group})
+    set_tests_properties(p3.${group} PROPERTIES LABELS p3)
+endforeach()
+foreach(group IN ITEMS timeline variants scaling)
+    add_test(NAME p3.${group}
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/w8a8.py"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim"
+                "${PROJECT_SOURCE_DIR}/configs/experiments/p3-w8a8.json" "Cluster.${group}")
+    set_tests_properties(p3.${group} PROPERTIES LABELS p3 TIMEOUT 300)
+endforeach()

@@ -20,6 +20,10 @@ Check Endpoint::fields(const Instruction& inst) const {
         } else if (op == Op::fill || op == Op::copy) used = 3;
         else if (op != Op::nop && op != Op::halt) {
             if (!windows_) return unsupported; // P1-only MCU
+            if (op == Op::dequantize) {
+                DequantLayout layout;
+                return dequant_layout(inst, layout);
+            }
             if (is_dot(op)) {
                 DotLayout layout;
                 return dot_layout(inst, layout);
@@ -96,6 +100,13 @@ Result Endpoint::preflight(const FrameView& frame) const {
             for (auto r : {layout.dest, layout.matrix, layout.vector})
                 if (auto c = accessible(r); !c) return c;
             if (auto c = check_dot(layout, memory_, writes); !c) return c;
+            writes.push_back(layout.dest);
+        } else if (op == Op::dequantize) {
+            DequantLayout layout;
+            if (auto c = dequant_layout(inst, layout); !c) return c;
+            for (auto r : {layout.dest, layout.input, layout.scale, layout.activation})
+                if (auto c = accessible(r); !c) return c;
+            if (auto c = check_dequant(layout, memory_, writes); !c) return c;
             writes.push_back(layout.dest);
         } else if (is_dma(op)) {
             const Region local{a[0], a[3]};

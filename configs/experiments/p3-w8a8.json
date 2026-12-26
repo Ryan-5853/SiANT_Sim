@@ -1,0 +1,15 @@
+{
+  "schema_version": "0.1",
+  "id": "p3-w8a8",
+  "hardware": "../hardware/lab-4.json",
+  "workload": "gemv-4096-w8a8",
+  "mode": "full",
+  "seed": 0,
+  "repetitions": 1,
+  "timeout_ns": 1000000000,
+  "max_retries": 2,
+  "trace": true,
+  "rows": 4096,
+  "schedule": "pipeline",
+  "replan": false
+}

@@ -169,6 +169,12 @@ Bytes Endpoint::complete(Check execution) {
             if (execution) execution = execute_dot(layout, memory_);
             break;
         }
+        case Op::dequantize: {
+            DequantLayout layout;
+            execution = dequant_layout(inst, layout);
+            if (execution) execution = execute_dequant(layout, memory_);
+            break;
+        }
         case Op::reserve: case Op::drop:
             execution = fabric_->begin(route_, inst);
             break;
@@ -202,6 +208,10 @@ Bytes Endpoint::complete(Check execution) {
         if (is_dot(inst.op)) {
             DotLayout layout;
             if (dot_layout(inst, layout)) memory_.invalidate(layout.dest);
+        }
+        if (inst.op == Op::dequantize) {
+            DequantLayout layout;
+            if (dequant_layout(inst, layout)) memory_.invalidate(layout.dest);
         }
         auto completed = index_;
         if (inflight_) {

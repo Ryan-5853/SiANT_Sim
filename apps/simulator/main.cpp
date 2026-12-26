@@ -39,7 +39,7 @@ void write_events(const Transaction& tx, Time offset, std::size_t batch) {
     for (const auto& ev : tx.events) {
         if (!first) std::cout << ',';
         first = false;
-        std::cout << "{\"time_ns\":" << plus_ns(offset, ev.time_ns)
+        std::cout << "{\"time_ns\":" << plus_ns(offset, ev.time_ns) << ",\"step\":" << ev.step
                   << ",\"type\":\"" << ev.type << "\",\"resource\":\"" << ev.resource
                   << "\",\"ready_ns\":" << plus_ns(offset, ev.slot.ready) << ",\"start_ns\":" << plus_ns(offset, ev.slot.start)
                   << ",\"end_ns\":" << plus_ns(offset, ev.slot.end) << ",\"attempt\":" << ev.attempt
@@ -141,7 +141,8 @@ int simulate(const Hardware& hw, Policy policy, bool numeric) {
 int main(int argc, char** argv) {
     using namespace simulation;
     try {
-        if (argc != 13 && argc != 25) throw std::invalid_argument("invoke siant-sim --help for usage");
+        if (argc != 13 && argc != 25 && argc != 29)
+            throw std::invalid_argument("invoke siant-sim --help for usage");
         const std::string_view mode = argv[1];
         if (mode != "full" && mode != "timing" && mode != "functional")
             throw std::invalid_argument("unsupported execution mode");
@@ -156,7 +157,8 @@ int main(int argc, char** argv) {
                             number<unsigned>(argv[11]) != 0};
         const std::string_view workload = argv[12];
         if (workload == "fill32" && argc == 13) return simulate(hardware, policy, mode != "timing");
-        if (workload != "gemv-2x3" || argc != 25)
+        const bool cluster = workload == "gemv-4096-w8a8" && argc == 29;
+        if (!cluster && (workload != "gemv-2x3" || argc != 25))
             throw std::invalid_argument("unsupported workload or incomplete hardware profile");
         hardware.storage = {number<std::uint64_t>(argv[13]), number<std::uint32_t>(argv[14]),
                             number<std::uint32_t>(argv[15])};
@@ -167,6 +169,11 @@ int main(int argc, char** argv) {
         hardware.data = lane(16);
         hardware.ddr = lane(19);
         hardware.control = lane(22);
+        if (cluster) {
+            const Workload work{number<std::uint32_t>(argv[25]), number<std::uint32_t>(argv[26]),
+                                number<unsigned>(argv[27]) != 0, number<unsigned>(argv[28]) != 0};
+            return run_w8a8(hardware, policy, mode != "timing", work);
+        }
         return run_gemv(hardware, policy, mode != "timing");
     } catch (const std::invalid_argument& error) {
         std::cerr << error.what() << '\n';

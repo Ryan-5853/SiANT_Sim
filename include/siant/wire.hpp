@@ -30,7 +30,7 @@ enum class State : std::uint32_t { idle, ready, running, halted, fault };
 enum class Op : std::uint8_t {
     nop = 0, halt = 1, reset = 2, report = 3, wait = 4, signal = 5,
     load = 0x10, store = 0x11, copy = 0x12, fill = 0x13,
-    load_async = 0x14, store_async = 0x15, dot = 0x20, gemv = 0x21,
+    load_async = 0x14, store_async = 0x15, dot = 0x20, gemv = 0x21, dequantize = 0x2b,
     prefetch = 0x80, reserve = 0x81, flush = 0x82, drop = 0x83
 };
 constexpr bool is_load(Op op) { return op == Op::load || op == Op::load_async; }

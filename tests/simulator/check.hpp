@@ -37,4 +37,8 @@ void windows();
 void dot();
 void dma();
 void commit();
+void quantized();
+void arbitration();
+void plan();
+void w8a8();
 } // namespace test

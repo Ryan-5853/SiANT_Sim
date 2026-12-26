@@ -27,6 +27,7 @@ public:
         void cancel() const { if (cancelled) *cancelled = true; }
     };
     Time now() const { return now_; }
+    std::uint64_t step_number() const { return processed_; }
     Ticket post(Time time, Phase phase, Key key, std::function<void()> callback);
     bool step();
     void run() { while (step()) {} }
@@ -47,6 +48,7 @@ private:
     };
     Time now_ = 0;
     std::uint64_t serial_ = 0;
+    std::uint64_t processed_ = 0;
     std::priority_queue<Event, std::vector<Event>, std::greater<>> pending_;
 };
 
@@ -62,6 +64,9 @@ public:
     using Callback = std::function<void(Slot)>;
     Time available() const { return free_at_; }
     void request(Clock& clock, Key key, Time duration, Callback begin, Callback end);
+    // Compute direction-dependent cost only after deterministic arbitration.
+    void request(Clock& clock, Key key, std::function<Time()> duration,
+                 Callback begin, Callback end);
 private:
     Time free_at_ = 0;
 };
