@@ -28,7 +28,8 @@ function field(label, value, note, cls) {
 function overview(r) {
   const panel = el('section', 'panel run-overview');
   const title = el('div', 'run-title');
-  const policy = r.kind === 'model' ? { ...scheduleName, pipeline: '异步合帧', batched: '同步合帧' } : scheduleName;
+  const policy = r.kind === 'model'
+    ? { ...scheduleName, pipeline: '异步合帧', batched: '同步合帧', paired: '成对并行' } : scheduleName;
   const flags = [modeName[r.mode], r.precision?.toUpperCase(), policy[r.schedule], unit(r.node_count, '个虚拟节点')];
   if (r.kind === 'model' && r.windows_per_node != null) flags.push('每节点 ' + r.windows_per_node + ' 个窗口');
   if (r.rows != null && r.columns != null) flags.push(`${r.rows} × ${r.columns}`);

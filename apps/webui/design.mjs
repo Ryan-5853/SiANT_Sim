@@ -2,7 +2,7 @@ const groups = {
   scale: '节点扩展', schedule: '调度策略', window: '窗口配置', transport: '链路带宽', tile: '分块',
   precision: '量化格式', residency: '权重驻留', clock: '主频', combined: '组合参数',
 };
-const schedules = { 'row-sharded': '按行分片', serial: '串行', pipeline: '异步合帧', batched: '同步合帧' };
+const schedules = { 'row-sharded': '按行分片', serial: '串行', pipeline: '异步合帧', batched: '同步合帧', paired: '成对并行' };
 const num = n => n.toLocaleString('en-US');
 const seconds = n => (n / 1e9).toFixed(3) + ' s';
 const percent = n => (100 * n).toFixed(1) + '%';

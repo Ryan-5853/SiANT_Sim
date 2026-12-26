@@ -286,6 +286,12 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 
 已用外部合成档的五位置 Tiny 实验验证 GEMV 和 RMSNORM 参数，另有 20 项沿用默认值。Linux 103 项网页测试和 7 项相关 CTest 通过。`SIANT_WEBUI_COST="$COST" node --test --test-name-pattern='CPU|external parameters' tests/webui/cost.test.mjs tests/webui/browser.test.mjs` 可复核。截图为 `tests/webui/test-results/simulation-cost.png` 和 `simulation-cost-mobile.png`。
 
+## P6 · 成对并行
+
+`schedule=paired` 用于 2 或 4 节点的 Tiny 与解码器实验，要求每个节点具有两个窗口。成对计算 K / V 和门控 / 上投影时，两个等大的节点组分别承担一组投影。模型页显示组大小、窗口数与同一运行内的耗时和验证状态。
+
+已核对 2 / 4 节点的 F32、W8A8、W4A8 Tiny 实验及 4 节点 W8A8 解码器共 7 套样例。Linux 105 项网页测试和 7 项相关 CTest 通过。`SIANT_WEBUI_PAIRED="$PREFIX" node --test --test-name-pattern=paired tests/webui/reference.test.mjs tests/webui/browser.test.mjs` 中的可选前缀指向 `-tiny-{2,4}-{f32,w8a8,w4a8}` 与 `-smol-4-w8a8` 前面的目录名部分。
+
 ## 待验证
 
 网页导入不替代 Linux CubeMX 的独立重生成核验，`generator_verified=false`。网页未执行交叉编译或实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

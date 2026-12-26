@@ -103,6 +103,29 @@ test('external mismatches include first numerical difference, never mark an unch
   assert.equal(openSimulation(greedy.attach()).index.validation.first_mismatch.expected, 11);
 });
 
+test('paired projections require two or four nodes with two windows each', t => {
+  const f = decoderFixture(t);
+  for (const [nodes, windows, supported] of [[4,2,true],[2,2,true],[8,2,false],[1,2,false],[4,1,false]]) {
+    Object.assign(f.manifest.experiment, { schedule: 'paired', windows_per_node: windows });
+    f.manifest.hardware.node_count = nodes;
+    Object.assign(f.summary, { schedule: 'paired', windows_per_node: windows, node_count: nodes, nodes: [] });
+    if (supported) assert.equal(openSimulation(f.write()).index.schedule, 'paired');
+    else assert.throws(() => openSimulation(f.write()), /paired/);
+  }
+  const path = process.env.SIANT_WEBUI_PAIRED;
+  if (!path) return;
+  for (const nodes of [2, 4]) {
+    for (const precision of ['f32', 'w8a8', 'w4a8']) {
+      const run = openSimulation(`${path}-tiny-${nodes}-${precision}`).index;
+      assert.equal(run.schedule, 'paired');
+      assert.equal(run.node_count, nodes);
+      assert.equal(run.precision, precision);
+      assert.equal(run.windows_per_node, 2);
+    }
+  }
+  assert.equal(openSimulation(path + '-smol-4-w8a8').index.schedule, 'paired');
+});
+
 test('decoder schedules bind policy and window count before exposing per-node costs', t => {
   for (const [schedule, n] of [['serial',1], ['row-sharded',1], ['batched',2], ['pipeline',1], ['pipeline',2]]) {
     const f = decoderFixture(t);

@@ -101,6 +101,10 @@ function inference(r) {
     }
     panel.append(more);
   }
+  if (r.schedule === 'paired') {
+    panel.append(el('p', 'run-note',
+      `成对并行将 K / V、门控 / 上投影分别交给两组节点。每组 ${r.node_count / 2} 个节点，每节点两个窗口。`));
+  }
   if (r.norm_policy) {
     const labels = { resident: '节点驻留', distributed: '分布驻留', stream: '流式读取' };
     const details = el('details', 'model-output');

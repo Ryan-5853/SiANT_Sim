@@ -211,6 +211,16 @@ test('digest-only ledger keeps long SHA values bounded and marks raw frames unav
   if (source) await capture(page, 'simulation-ledger-mobile');
 });
 
+test('paired decoder describes its node groups and window count', async t => {
+  const path = process.env.SIANT_WEBUI_PAIRED;
+  const f = decoderFixture(t);
+  for (const obj of [f.manifest.experiment, f.summary]) Object.assign(obj, { schedule: 'paired', windows_per_node: 2 });
+  const { page } = await open(t, 390, 844, path ? path + '-smol-4-w8a8' : f.write(), '/#/simulation');
+  assert.match(await page.locator('.run-flags').innerText(), /成对并行/);
+  assert.match(await page.locator('#sim-model').innerText(), /每组 2 个节点/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
 test('two-window decoder shows asynchronous scheduling and separate control frames', async t => {
   const real = process.env.SIANT_WEBUI_PIPELINE;
   const f = decoderFixture(t);

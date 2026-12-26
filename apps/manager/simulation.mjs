@@ -24,7 +24,11 @@ function summary(manifest, result) {
   check(model || ['fill32', 'gemv-2x3', 'gemv-4096-w8a8'].includes(experiment.workload), 'workload');
   if (model) {
     const schedule = result.schedule;
-    const multi = ['pipeline', 'batched'].includes(schedule);
+    const multi = ['pipeline', 'batched', 'paired'].includes(schedule);
+    if (schedule === 'paired') {
+      check([2, 4].includes(hardware.node_count) && result.windows_per_node === 2 &&
+        experiment.windows_per_node === 2, 'paired.windows_per_node');
+    }
     check((multi || ['row-sharded', 'serial'].includes(schedule)) &&
       schedule === (experiment.schedule ?? 'row-sharded'), 'schedule');
     const n = result.windows_per_node;
