@@ -1,0 +1,224 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, unlinkSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { Arbiter } from '../../apps/manager/debug/arbiter.mjs';
+import { Cluster } from '../../apps/manager/cluster.mjs';
+import { Queue } from '../../apps/manager/jobs/queue.mjs';
+import { Journal } from '../../apps/manager/jobs/journal.mjs';
+import { applyEvent } from '../../apps/webui/state.mjs';
+
+// This test double checks the sequence and injection boundary independently
+// of the fixed FW3 CLI exercised by the Linux API/browser tests.
+class Probe {
+  calls = [];
+  revision = 'demo-report';
+  flash = { origin: 0x08000000, bytes: 524288, sector_bytes: 131072, reserved_sectors: [] };
+
+  catalog() {
+    return {
+      build_id: 'cmd.043', part: 'STM32H723ZET6', firmware_revision: this.revision,
+      capabilities: { board_id: 'h723-lab', revision: 'A' }, resources: { flash: this.flash },
+    };
+  }
+
+  stage(phase, item, previous, fault) {
+    const order = ['preflight', 'identity', 'writing', 'verify', 'reset', 'startup', 'self_test'];
+    assert.equal(previous?.phase, order[order.indexOf(phase) - 1]);
+    this.calls.push([phase, item.target_id]);
+    const code = item.actual_uid && item.actual_uid !== item.expected_uid ? 'UID_MISMATCH' : fault || 'OK';
+    const artifact = {
+      simulated: true, deployable: false, part: item.part, node_id: item.node_id, target_id: item.target_id,
+      profile: 'command', board_id: 'h723-lab', board_revision: 'A', build_id: 'cmd.043',
+      image_sha256: String(item.node_id).repeat(64), flash: this.flash, affected_sectors: [0],
+      image_bytes: 350, input_sha256: 'a'.repeat(64), format: 'siant-mock-text-v1',
+    };
+    return { ok: code === 'OK', code, evidence: { phase }, artifact };
+  }
+}
+
+function rig(t, file) {
+  const cluster = new Cluster();
+  const router = new Arbiter(cluster);
+  const firmware = new Probe();
+  const journal = new Journal(file);
+  const queue = new Queue(cluster, router, { journal, firmware });
+  t.after(() => journal.close());
+  const preview = (data = {}) => queue.preview({
+    target_ids: ['sim-a', 'sim-b', 'sim-c', 'sim-d'], profile: 'command', ...data,
+  });
+  const request = (plan, key = 'request-01') => ({
+    preview_id: plan.preview_id, plan_digest: plan.plan_digest, idempotency_key: key,
+  });
+  function finish() {
+    for (let attempt = 0; attempt < 60; attempt++) queue.tick();
+  }
+  return { cluster, router, queue, firmware, journal, preview, request, finish };
+}
+
+test('frozen board expansion, duplicate prevention, unsupported profiles, stale plans and changed mapping', t => {
+  const { preview, request, queue, cluster, firmware } = rig(t);
+  const plan = preview({ board_ids: ['B04', 'B01', 'B01'] });
+  assert.deepEqual(plan.items.map(i => i.target_id), ['sim-a', 'sim-b', 'sim-c', 'sim-d', 'sim-e']);
+  assert.equal(new Set(plan.items.map(i => i.artifact.image_sha256)).size, 5);
+  plan.items.pop();
+  assert.equal(queue.submit(request(plan)).items.length, 5);
+  assert.equal(queue.submit(request(plan)).job_id, cluster.jobs[0].job_id);
+  assert.throws(() => queue.submit(request(plan, 'another-id')), { code: 'SUBMITTED' });
+  assert.throws(() => queue.submit(request(preview())), { code: 'IDEMPOTENCY_CONFLICT' });
+  assert.throws(() => preview({ target_ids: ['sim-a', 'board-real'] }), { code: 'INVALID_PLAN' });
+  assert.throws(() => preview({ profile: 'inference' }), { code: 'INVALID_PLAN' });
+  assert.throws(() => preview({ target_ids: [] }), { code: 'INVALID_PLAN' });
+  const second = preview();
+  firmware.revision = 'changed';
+  assert.throws(() => queue.submit(request(second, 'changed-firmware')), { code: 'FIRMWARE_CHANGED' });
+  firmware.revision = 'demo-report';
+  cluster.get('sim-b').expected_uid = 'replacement';
+  assert.throws(() => queue.submit(request(second, 'changed-map')), { code: 'MAPPING_CHANGED' });
+  firmware.flash.reserved_sectors = [0];
+  assert.throws(() => preview(), { code: 'INCOMPATIBLE' });
+});
+
+test('confirmed skips require fresh matching image, inputs and self-check at submission', t => {
+  const { preview, request, queue, cluster, finish, firmware } = rig(t);
+  const targets = { target_ids: ['sim-a'] };
+  queue.submit(request(preview(targets)));
+  finish();
+  const target = cluster.get('sim-a');
+  const old = structuredClone(target.fields);
+  for (const [key, value] of [
+    ['running_image_sha256', 'f'.repeat(64)], ['running_input_sha256', 'b'.repeat(64)],
+    ['self_check', '模拟自检失败'], ['running_build', null],
+  ]) {
+    target.fields = structuredClone(old);
+    const before = preview(targets);
+    assert.equal(before.items[0].skip, true);
+    cluster.observe('sim-a', 'diagnostic', { [key]: value });
+    assert.throws(() => queue.submit(request(before, 'fresh-plan')), { code: 'PLAN_CHANGED' });
+    assert.equal(preview(targets).items[0].skip, false);
+  }
+  target.fields = old;
+  const plan = preview(targets);
+  target.fields.self_check.received_at_ms -= target.fields.self_check.ttl_ms;
+  assert.throws(() => queue.submit(request(plan, 'expired-skip')), { code: 'PLAN_CHANGED' });
+  finish();
+  assert.equal(firmware.calls.filter(([phase]) => phase === 'writing').length, 1);
+});
+
+test('A runs while B owns the terminal, C reserves the route, polling and terminals wait until C passes', t => {
+  const { queue, router, cluster, preview, request, finish, firmware } = rig(t);
+  const s = cluster.snapshot();
+  const b = router.acquire('sim-b', 'console');
+  const job = queue.submit(request(preview({ target_ids: ['sim-c'] })));
+  queue.tick();
+  assert.equal(router.status().waiting_job.target_id, 'sim-c');
+  assert.equal(router.status().confirmed_target, 'sim-b');
+  assert.equal(router.refresh('sim-c').queued, true);
+  cluster.hostTick();
+  assert.equal(cluster.get('sim-a').fields.progress.value, 19);
+  router.release(b, b.token);
+  assert.throws(() => router.acquire('sim-a', 'console'), { code: 'BUSY' });
+  queue.tick();
+  const before = router.status().generation;
+  for (const phase of ['identity', 'writing', 'verify', 'reset', 'startup', 'self_test']) {
+    assert.equal(queue.get(job.job_id).items[0].phase, phase);
+    assert.equal(router.status().confirmed_target, 'sim-c');
+    assert.equal(router.status().generation, before);
+    assert.equal(router.status().owner, 'deployment');
+    assert.throws(() => router.acquire('sim-b', 'console'), { code: 'BUSY' });
+    router.tick();
+    queue.tick();
+  }
+  finish();
+  assert.equal(queue.get(job.job_id).counts.passed, 1);
+  assert.equal(router.status().owner, null);
+  assert.equal(cluster.get('sim-c').fields.running_build.value, 'cmd.043');
+  assert.equal(firmware.calls.filter(([phase]) => phase === 'writing').length, 1);
+  for (const event of cluster.history) assert.equal(applyEvent(s, event), 'updated');
+  assert.deepEqual(s.jobs, cluster.jobs);
+  assert.equal(preview({ target_ids: ['sim-c'] }).items[0].skip, true);
+});
+
+test('second identity mismatch stops group before writing, blocks retry and needs explicit read-only review', t => {
+  const { queue, router, preview, request, finish, firmware } = rig(t);
+  const job = queue.submit(request(preview({ scenario: 'wrong_uid' })));
+  finish();
+  const result = queue.get(job.job_id);
+  assert.equal(result.status, 'needs_review');
+  assert.deepEqual(result.items.map(i => i.writes), [1, 0, 0, 0]);
+  assert.deepEqual(result.items.map(i => i.phase), ['passed', 'review', 'not_run', 'not_run']);
+  assert.equal(result.items[1].error, 'UID_MISMATCH');
+  assert.equal(router.status().fault.actual_uid, 'DEMO-UID-MISMATCH');
+  assert.throws(() => router.acquire('sim-a', 'console'));
+  assert.throws(() => preview(), { code: 'QUARANTINED' });
+  assert.throws(() => queue.review(job.job_id, {}), { code: 'REVIEW_REQUIRED' });
+  queue.review(job.job_id, { confirmed: true, plan_digest: job.plan_digest });
+  assert.equal(router.status().fault, null);
+  assert.equal(firmware.calls.filter(([phase]) => phase === 'writing').length, 1);
+  assert.throws(() => preview({ retry_of: job.job_id, target_ids: ['sim-a'] }), { code: 'NOT_RETRYABLE' });
+  const retry = preview({ retry_of: job.job_id, target_ids: ['sim-b', 'sim-c', 'sim-d'] });
+  const next = queue.submit(request(retry, 'retry-second'), job.job_id);
+  finish();
+  assert.equal(queue.get(next.job_id).counts.passed, 3);
+  assert.equal(queue.get(job.job_id).items[1].error, 'UID_MISMATCH');
+});
+
+test('safe cancellation stops queued work; writing through self-test retains its route and actual outcome', t => {
+  const { queue, router, preview, request, finish } = rig(t);
+  const early = queue.submit(request(preview()));
+  queue.tick();
+  queue.cancel(early.job_id);
+  queue.tick();
+  assert.equal(queue.get(early.job_id).counts.not_run, 4);
+  const job = queue.submit(request(preview(), 'cancel-after-write'));
+  for (let i = 0; i < 3; ++i) queue.tick();
+  assert.equal(queue.get(job.job_id).items[0].writes, 1);
+  queue.cancel(job.job_id);
+  assert.equal(router.status().confirmed_target, 'sim-a');
+  assert.equal(queue.get(job.job_id).counts.not_run, 3);
+  finish();
+  assert.equal(queue.get(job.job_id).status, 'cancelled');
+  assert.equal(queue.get(job.job_id).counts.passed, 1);
+  assert.equal(router.status().owner, null);
+});
+
+test('failed self-check is not mistaken for a verified version, only the selected failed target retries', t => {
+  const { queue, preview, request, finish } = rig(t);
+  const job = queue.submit(request(preview({ scenario: 'self_test_failure' })));
+  finish();
+  const failed = queue.get(job.job_id);
+  assert.deepEqual(failed.items.map(i => i.phase), ['passed', 'failed', 'not_run', 'not_run']);
+  assert.equal(failed.items[1].error, 'SELF_TEST_FAILED');
+  const retry = preview({ retry_of: job.job_id, target_ids: ['sim-b'] });
+  assert.equal(retry.items[0].skip, false);
+  const second = queue.submit(request(retry, 'retry-self-test'), job.job_id);
+  finish();
+  assert.equal(queue.get(second.job_id).counts.passed, 1);
+});
+
+test('SQLite restart retains idempotency and prevents replay of unknown work or a switch to another target', t => {
+  const folder = new URL('./test-results/', import.meta.url);
+  mkdirSync(folder, { recursive: true });
+  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+  const first = rig(t, path);
+  const request = first.request(first.preview());
+  const job = first.queue.submit(request);
+  assert.throws(() => new Journal(path), /locked/);
+  for (let i = 0; i < 3; ++i) first.queue.tick();
+  first.journal.close();
+  const next = rig(t, path);
+  const restored = next.queue.get(job.job_id);
+  assert.equal(restored.status, 'needs_review');
+  assert.equal(restored.items[0].writes, 1);
+  assert.equal(restored.items[0].error, 'RESTART_UNKNOWN');
+  assert.equal(next.queue.submit(request).job_id, job.job_id);
+  next.finish();
+  assert.deepEqual(next.firmware.calls, []);
+  assert.equal(next.router.adapter.history.length, 0);
+  next.queue.review(job.job_id, { confirmed: true, plan_digest: job.plan_digest });
+  assert.equal(next.queue.get(job.job_id).items[0].phase, 'failed');
+  assert.equal(next.queue.get(job.job_id).counts.not_run, 3);
+  next.journal.close();
+  unlinkSync(path);
+});

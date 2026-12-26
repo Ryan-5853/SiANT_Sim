@@ -1,0 +1,284 @@
+const $ = selector => document.querySelector(selector);
+const set = (selector, value) => {
+  const node = $(selector);
+  if (node.textContent !== value) node.textContent = value;
+};
+const checked = selector => [...document.querySelectorAll(selector + ' input:checked')].map(input => input.value);
+const status = {
+  queued: '已排队', running: '执行中', cancelled: '已停止', needs_review: '需复查',
+  completed: '已完成', failed: '失败', passed: '已通过', review: '已隔离', not_run: '未执行',
+  skipped: '已跳过', identity: '核验身份', writing: '模拟写入', verify: '内容校验', reset: '模拟复位',
+  startup: '启动检查', self_test: '命令自检', select: '已选路', preflight: '预检',
+};
+const errors = {
+  UID_MISMATCH: '模拟 UID 不符', SELF_TEST_FAILED: '模拟自检失败', RESTART_UNKNOWN: '重启前结果未知',
+  WRITE_TIMEOUT: '模拟写入超时',
+  MAPPING_CHANGED: '映射已变化', FIRMWARE_CHANGED: '固件配置已变化', MOCK_UNAVAILABLE: '离线执行器不可用',
+};
+const active = job => ['queued', 'running'].includes(job.status);
+const phaseName = job => active(job) && job.cancel_requested ? '等待安全停止' : status[job.status];
+const name = item => `MCU ${String(item.node_id).padStart(2, '0')} · ${item.board_id} / ${item.mcu_slot}`;
+const summary = c => `${c.total}\u00a0颗 · 通过\u00a0${c.passed} · 失败\u00a0${c.failed} · 隔离\u00a0${c.review} · 跳过\u00a0${c.skipped} · 未执行\u00a0${c.not_run}`;
+const short = id => id.slice(0, 8);
+
+function el(tag, content, cls) {
+  const node = document.createElement(tag);
+  if (content != null) node.textContent = content;
+  if (cls) node.className = cls;
+  return node;
+}
+
+function chip(target, enabled = true) {
+  const label = el('label', null, 'job-chip');
+  const input = el('input');
+  input.type = 'checkbox';
+  input.checked = enabled;
+  input.value = target.target_id;
+  label.append(input, name(target));
+  return label;
+}
+
+export class Jobs {
+  version = 0;
+  busy = false;
+  page = 'preview';
+
+  constructor(api, selection) {
+    this.api = api;
+    this.selection = selection;
+    $('#open-jobs').onclick = () => this.open(false);
+    $('#last-job').onclick = () => this.open(true);
+    $('#close-jobs').onclick = () => $('#jobs').close();
+    $('#jobs').onclose = () => { this.version++; };
+    $('#new-job').onclick = () => this.newPlan(this.selection());
+    $('#history').onclick = () => this.history();
+    $('#job-selector').onchange = () => this.history($('#job-selector').value);
+    $('#scenario').onchange = $('#pick-targets').onchange = () => this.invalidate();
+    $('#preview').onclick = () => this.run(() => this.preview());
+    $('#submit-plan').onclick = () => this.run(() => this.submit());
+    $('#cancel-job').onclick = () => this.run(() => this.action('cancel'));
+    $('#review-job').onclick = () => this.run(() => this.action('review', {
+      plan_digest: this.job.plan_digest, confirmed: $('#confirm-review').checked,
+    }));
+    $('#confirm-review').onchange = () => this.controls();
+    $('#download-job').onclick = () => this.download();
+    $('#retry-job').onclick = () => {
+      const ids = checked('#job-items');
+      if (!ids.length) return this.warning('请先选择失败或未执行的目标');
+      this.newPlan(ids, this.job.job_id);
+    };
+  }
+
+  get precondition() { return { mode: 'mock', inventory_revision: this.snapshot.inventory_revision }; }
+
+  update(snapshot, online) {
+    this.snapshot = snapshot;
+    this.online = online;
+    const latest = snapshot.jobs.find(j => j.status === 'needs_review') ?? snapshot.jobs.find(active) ?? snapshot.jobs[0];
+    this.latest = latest?.job_id;
+    $('#last-job').hidden = !latest;
+    if (latest) set('#last-job', `模拟任务 ${short(latest.job_id)} · ${phaseName(latest)}　${summary(latest.counts)}　查看记录 ›`);
+    $('#open-jobs').disabled = !online;
+    if (!$('#jobs').open) return;
+    this.controls();
+    if (this.page === 'history' && this.online && !this.busy && !this.loading) {
+      const record = snapshot.jobs.find(j => j.job_id === this.current);
+      if (record && (record.job_id !== this.job?.job_id || record.revision !== this.job.revision)) {
+        this.history(record.job_id, true);
+      }
+    }
+  }
+
+  open(history) {
+    $('#jobs').showModal();
+    if (history) this.history();
+    else this.newPlan(this.selection());
+  }
+
+  switchPage(page) {
+    this.page = page;
+    this.warning('');
+    $('#new-plan').hidden = page !== 'preview';
+    $('#job-history').hidden = page !== 'history';
+    $('#new-job').setAttribute('aria-pressed', page === 'preview');
+    $('#history').setAttribute('aria-pressed', page === 'history');
+    this.version++;
+    this.controls();
+  }
+
+  warning(message) {
+    $('#job-warning').hidden = !message;
+    set('#job-warning', message);
+  }
+
+  controls() {
+    const disabled = !this.online || this.busy;
+    $('#preview').disabled = disabled || !this.catalog || !checked('#pick-targets').length;
+    $('#submit-plan').disabled = disabled || !this.plan;
+    $('#new-job').disabled = this.busy;
+    $('#history').disabled = this.busy || !this.snapshot.jobs.length;
+    $('#close-jobs').disabled = this.busy;
+    $('#scenario').disabled = disabled;
+    $('#job-selector').disabled = this.busy;
+    for (const input of document.querySelectorAll('#pick-targets input')) input.disabled = disabled;
+    $('#cancel-job').disabled = disabled || !!this.job?.cancel_requested;
+    $('#review-job').disabled = disabled || !$('#confirm-review').checked;
+    $('#retry-job').disabled = disabled;
+  }
+
+  async run(operation) {
+    if (this.busy) return;
+    this.warning('');
+    this.busy = true;
+    this.controls();
+    try { await operation(); }
+    catch (error) { this.warning(error.message); }
+    finally { this.busy = false; this.controls(); }
+  }
+
+  invalidate() {
+    this.plan = null;
+    $('#plan').hidden = true;
+    this.warning('');
+    this.controls();
+  }
+
+  async newPlan(ids, retryOf = null) {
+    this.retryOf = retryOf;
+    this.catalog = null;
+    this.switchPage('preview');
+    const version = this.version;
+    this.invalidate();
+    const targets = this.snapshot.targets.filter(t => !retryOf || ids.includes(t.target_id));
+    $('#pick-targets').replaceChildren(...targets.map(t => chip(t, ids.includes(t.target_id))));
+    $('#scenario').value = 'normal';
+    set('#catalog', '正在核对离线板型…');
+    try {
+      const catalog = await this.api('/artifacts');
+      if (version !== this.version) return;
+      this.catalog = catalog;
+      const { capabilities: cap, resources } = catalog;
+      $('#catalog').replaceChildren(
+        el('strong', `${retryOf ? '重试 ' + short(retryOf) + ' · ' : ''}${catalog.build_id} · 命令节点 · ISA ${cap.isa}`),
+        el('p', `FW1 样例 ${cap.target_id} · ${catalog.part} · ${resources.uart.instance} · ${resources.uart.actual_baud / 1e6} Mbaud · 分区 ${resources.memory.partition}`),
+        el('small', '配置检查通过，未编译或验证实板。仅提供模拟命令制品，数据与推理功能不可用。'),
+      );
+    } catch (error) {
+      if (version === this.version) { this.warning(error.message); set('#catalog', '配置检查失败'); }
+    } finally { this.controls(); }
+  }
+
+  async preview() {
+    this.invalidate();
+    const plan = await this.api('/deployments/preview', {
+      ...this.precondition, profile: 'command', target_ids: checked('#pick-targets'),
+      scenario: $('#scenario').value, retry_of: this.retryOf,
+    });
+    this.plan = plan;
+    this.key = crypto.randomUUID();
+    const title = `已冻结 ${plan.items.length} 颗 · 逐颗独占 · 失败暂停`;
+    const list = $('#plan-items');
+    list.replaceChildren(el('strong', title));
+    if (plan.owner) list.append(el('p', '共享通路正在使用，提交后将排队。'));
+    for (const item of plan.items) {
+      const a = item.artifact;
+      const row = el('div', null, 'job-row');
+      row.append(el('strong', name(item)),
+        el('span', `${item.current ?? '未知'} → ${a.build_id}`, 'mono'),
+        el('b', item.skip ? '同版已通过，跳过' : '待选路核验', 'job-phase'),
+        el('small', `UID ${item.expected_uid} · 应用区 0x${a.flash.origin.toString(16).padStart(8, '0')} / ${a.flash.bytes / 1024} KiB · 影响扇区 ${a.affected_sectors.join('、')}`),
+        el('small', `SHA-256 ${a.image_sha256}`, 'mono'));
+      if (item.current === a.build_id && !item.skip) {
+        row.append(el('small', '版本号相同，但摘要或自检未通过，仍将执行模拟更新。', 'job-error'));
+      }
+      list.append(row);
+    }
+    set('#digest', `计划摘要 ${plan.plan_digest}`);
+    $('#plan').hidden = false;
+    $('#submit-plan').scrollIntoView({ block: 'nearest' });
+  }
+
+  async submit() {
+    const plan = this.plan;
+    const path = this.retryOf ? `/jobs/${this.retryOf}/retry` : '/deployments';
+    const job = await this.api(path, {
+      ...this.precondition, preview_id: plan.preview_id,
+      plan_digest: plan.plan_digest, idempotency_key: this.key,
+    });
+    this.plan = null;
+    this.current = job.job_id;
+    this.switchPage('history');
+    this.showJob(job);
+  }
+
+  async history(id = this.latest, silent = false) {
+    if (!id) return;
+    if (!silent) {
+      this.switchPage('history');
+      this.current = id;
+    }
+    const version = this.version;
+    this.loading = true;
+    try {
+      const job = await this.api('/jobs/' + id);
+      if (version !== this.version || this.busy || this.current !== id) return;
+      this.showJob(job);
+    } catch (error) { if (version === this.version) this.warning(error.message); }
+    finally { this.loading = false; }
+  }
+
+  async action(action, data) {
+    const job = await this.api(`/jobs/${this.job.job_id}/${action}`, { ...this.precondition, ...data });
+    this.showJob(job);
+  }
+
+  showJob(job) {
+    this.job = job;
+    const selector = $('#job-selector');
+    const known = [...this.snapshot.jobs];
+    if (!known.some(j => j.job_id === job.job_id)) known.unshift(job);
+    selector.replaceChildren(...known.map(j => new Option(
+      `${new Date(j.created_ms).toLocaleTimeString('zh-CN')} · ${short(j.job_id)} · ${phaseName(j)}`, j.job_id)));
+    selector.value = job.job_id;
+    const info = $('#job-summary');
+    const totals = el('p', null, 'job-totals');
+    for (const group of summary(job.counts).split(' · ')) totals.append(el('span', group));
+    info.replaceChildren(el('strong', phaseName(job)), totals);
+    if (job.status === 'queued') info.append(el('small', '等待共享调试通路。关闭页面后仍由服务管理。'));
+    if (job.status === 'needs_review') info.append(el('small', '共享组已隔离。复核只读身份与镜像，后续目标不会自动重试。'));
+    if (active(job) && job.cancel_requested) info.append(el('small', '停止后续目标，当前目标到达安全点后释放。'));
+    if (job.retry_of) info.append(el('small', `原任务 ${short(job.retry_of)}`));
+    const list = $('#job-items');
+    list.replaceChildren();
+    const retry = ['failed', 'cancelled'].includes(job.status);
+    for (const item of job.items) {
+      const row = el('div', null, 'job-row');
+      const choice = retry && ['not_run', 'failed'].includes(item.phase);
+      const badge = el('b', status[item.phase], 'job-phase');
+      badge.dataset.phase = item.phase;
+      const download = el('button', '单板报告', 'text');
+      download.onclick = () => this.download(item);
+      row.append(choice ? chip(item) : el('strong', name(item)), badge, download);
+      const steps = item.steps.filter(step => step.code === 'OK').map(step => status[step.phase]);
+      const writes = item.write_unknown ? '模拟写入结果未知' : `模拟写入 ${item.writes} 次`;
+      row.append(el('small', `${steps.join(' › ') || '未执行'} · ${writes}`));
+      if (item.error) row.append(el('small', `${errors[item.error] ?? '异常'} · ${item.error}`, 'job-error'));
+      list.append(row);
+    }
+    $('#confirm-review').checked = false;
+    $('#review-note').hidden = $('#review-job').hidden = job.status !== 'needs_review';
+    $('#retry-job').hidden = !retry;
+    $('#cancel-job').hidden = !active(job);
+    this.controls();
+  }
+
+  download(item) {
+    const report = item ? { ...this.job, items: [item], report_target: item.target_id } : this.job;
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `mock-${short(this.job.job_id)}-${item?.target_id ?? 'all'}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+}

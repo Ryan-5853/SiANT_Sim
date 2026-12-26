@@ -19,14 +19,17 @@ async function setup(t) {
   return { ...manager, base, request };
 }
 
-test('loopback snapshot, target detail, guarded refresh, no deployment or filesystem routes', async t => {
+test('loopback snapshot, target detail, guarded refresh, no physical deployment or filesystem routes', async t => {
   const { request, base } = await setup(t);
   const snapshot = await (await request('/snapshot')).json();
   assert.equal(snapshot.targets.length, 5);
   assert.equal(snapshot.targets[0].fields.state.unit, null);
   assert.deepEqual(await (await request('/targets/sim-a')).json(), snapshot.targets[0]);
   assert.equal((await request('/targets/node0')).status, 404);
-  assert.equal((await request('/deployments', {})).status, 404);
+  assert.equal((await request('/deployments', {})).status, 409);
+  assert.equal((await request('/deployments', { mode: 'mock', inventory_revision: snapshot.inventory_revision,
+    path: '/not-allowed' })).status, 400);
+  assert.equal((await request('/deployments/preview', { mode: 'hardware', inventory_revision: snapshot.inventory_revision })).status, 409);
   assert.equal((await fetch(base + '/apps/manager/package.json')).status, 404);
   const input = { mode: 'mock', inventory_revision: snapshot.inventory_revision };
   const path = '/targets/sim-a/refresh';

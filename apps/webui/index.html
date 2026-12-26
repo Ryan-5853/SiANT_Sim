@@ -6,6 +6,7 @@
   <title>集群总览 · SiANT 模拟管理台</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/terminal.css">
+  <link rel="stylesheet" href="/jobs.css">
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
@@ -48,6 +49,7 @@
       <section class="panel devices">
         <div class="toolbar">
           <h2>节点状态 <span id="matches"></span></h2>
+          <button id="open-jobs" class="button"><svg class="icon"><use href="/icons.svg#box"/></svg>模拟更新</button>
           <label class="search"><svg class="icon"><use href="/icons.svg#search"/></svg>
             <input type="search" id="query" aria-label="搜索设备" placeholder="搜索板卡或 MCU">
           </label>
@@ -77,6 +79,7 @@
         <strong>MockRouter</strong><span id="occupancy"></span>
         <span id="poll-status"></span><span id="poll-age"></span>
       </section>
+      <button id="last-job" class="panel" hidden></button>
       <section id="detail" class="panel">
         <div class="toolbar">
           <h2><svg class="icon"><use href="/icons.svg#chip"/></svg><span id="detail-name"></span></h2>
@@ -140,6 +143,56 @@
       <div class="terminal-foot">
         <span id="receipt" role="status"></span>
         <button id="send" class="button primary" disabled>发送</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="jobs" aria-label="模拟固件更新">
+    <div class="toolbar">
+      <h2><svg class="icon"><use href="/icons.svg#box"/></svg>模拟固件更新</h2>
+      <div class="sim">仅模拟 · 不接板</div>
+      <button id="close-jobs" aria-label="关闭更新面板"><svg class="icon"><use href="/icons.svg#close"/></svg></button>
+    </div>
+    <div class="job-tabs">
+      <button id="new-job">更新预检</button>
+      <button id="history">任务记录</button>
+    </div>
+    <div class="job-body">
+      <div id="job-warning" role="alert" hidden></div>
+      <div id="new-plan">
+        <div id="catalog"></div>
+        <div id="pick-targets"></div>
+        <div class="job-controls">
+          <label>演示场景
+            <select id="scenario">
+              <option value="normal">正常逐颗更新</option>
+              <option value="wrong_uid">第 2 颗身份不符</option>
+              <option value="self_test_failure">第 2 颗自检失败</option>
+              <option value="write_timeout">第 2 颗写入超时</option>
+            </select>
+          </label>
+          <button id="preview" class="button primary">生成预检</button>
+        </div>
+        <div id="plan" hidden>
+          <div id="plan-items"></div>
+          <div class="job-controls">
+            <small id="digest"></small>
+            <button id="submit-plan" class="button primary">确认模拟更新</button>
+          </div>
+        </div>
+      </div>
+      <div id="job-history" hidden>
+        <label id="history-owner">选择任务 <select id="job-selector" aria-label="选择任务"></select></label>
+        <div id="job-summary"></div>
+        <div id="job-items"></div>
+        <div id="review-note" hidden>
+          <label><input type="checkbox" id="confirm-review"> 已核对原始计划与异常记录。仅重新验证模拟目标和镜像，原结果保留。</label>
+        </div>
+        <div class="job-controls">
+          <button id="download-job" class="button">导出整批报告</button>
+          <button id="cancel-job" class="button" hidden>安全停止</button>
+          <button id="review-job" class="button" hidden>复核并解除隔离</button>
+          <button id="retry-job" class="button primary" hidden>重新预检已选项</button>
+        </div>
       </div>
     </div>
   </dialog>

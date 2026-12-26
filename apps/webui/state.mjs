@@ -8,6 +8,15 @@ export function applyEvent(snapshot, event) {
   if (incoming <= current) return 'duplicate';
   if (incoming !== current + 1n) return 'gap';
 
+  if (event.event_type === 'job.changed') {
+    const index = snapshot.jobs.findIndex(job => job.job_id === event.job_id);
+    snapshot.cursor = event.cursor;
+    if (index >= 0 && BigInt(event.revision) <= BigInt(snapshot.jobs[index].revision)) return 'duplicate';
+    if (index < 0) snapshot.jobs.unshift(event.payload);
+    else snapshot.jobs[index] = event.payload;
+    snapshot.jobs = snapshot.jobs.slice(0, 25);
+    return 'updated';
+  }
   if (event.event_type === 'router.changed') {
     const index = snapshot.routers.findIndex(r => r.router_id === event.payload.router_id);
     if (index < 0) return 'gap';

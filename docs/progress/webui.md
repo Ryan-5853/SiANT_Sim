@@ -39,10 +39,39 @@ UI1 的一次独立集成复测在浏览器阶段停滞。随后改为先关闭 
 - `POST /api/v1/sessions/{id}/messages` 还须包含唯一 `client_message_id`、`format`、`length`。独立控制台接受 `text` 或 `hex` 格式的 1–512 B 数据，原始字节统一以 `hex` 字段传递。只读探测用 `format=report`、`length=52`，帧由服务构造。相同消息与 ID 只发送一次，复用 ID 改变字节会被拒绝。单会话至多 1,024 个消息 ID。
 - `POST /api/v1/sessions/{id}/renew` 续租，`DELETE /api/v1/sessions/{id}` 释放。标签页不保存凭据。关闭终端时主动释放，整页刷新或浏览器消失后旧会话至多保留约 20 秒。重新打开需主动申请。短暂断线时原页面核对服务实例和租约后可续订，未确认发送永不自动重发。
 - 在已连接的事件 WebSocket 内发送 `action=subscribe`、持有者 `token`、会话 ID、目标 ID、代次和最后确认帧号 `after`，只向授权订阅者发送对应日志。最近 64 帧存在会话内存，缓冲覆盖时报告缺失范围。调试字节不进入公共事件流。用户可在当前页面主动导出本次日志。未发送草稿按目标隔离，离开页面后不保留。
-- 所有串口数据均来自同步模拟回显或模拟 REPORT。没有打开设备文件、执行主机命令、连接探针或加载真实下载器。服务无跨进程硬件锁，不可直接作为真实硬件后端。UI3 尚未开始。
+- 所有串口数据均来自同步模拟回显或模拟 REPORT。终端没有打开设备文件、执行主机命令、连接探针或加载真实下载器。服务无跨进程硬件锁，不可直接作为真实硬件后端。
 
 Linux 第一次终端浏览器测试未能创建第二个标签页，改用显式的 Playwright 上下文后通过。UI2 最终 `npm test` 共 23 项通过、0 失败、0 跳过。覆盖两个客户端同时申请、三页共享一次轮询、断线补发不重发、旧代次与异步尾帧隔离、过期禁写、身份与路由异常、消息去重、日志缺口和导出。另生成 `terminal.png`、`terminal-mobile.png` 两张实际视口截图。
 
+## UI3 · 仅模拟的批量更新
+
+延用本页启动命令。任务使用 Node 内置 SQLite、Linux 本地 Python 3.10+ 和当前仓库的固件 CLI，无需 ARM 工具链。管理服务固定执行 `siant-fw check --target configs/targets/node0.json` 和 `siant-fw mock-stage`。前者提供 FW1 合成 H723 样例能力，后者严格通过 JSON 标准输入返回不可编程的文本制品和每阶段证据。浏览器不能指定工具、路径、任意参数或真实驱动。预检保留 `planned`、`deployable=false` 和 `hardware_verified=false`。
+
+1. 勾选一块板或几颗 MCU，点“模拟更新”。未勾选时预选当前查看的 MCU。面板可以修改集合，默认正常演示，也能模拟第二颗身份不符、写入超时或自检失败。只有版本、镜像摘要、输入摘要和成功自检均新鲜且相符，目标又不在维护中，才允许跳过。提交时重核冻结状态，过期或变化要求重新预检。
+2. 生成预检后核对槽位、UID、当前版本、目标制品、影响扇区、计划和每颗制品的 SHA-256。确认后才创建作业。页面刷新或关闭不取消任务。点总览下方任务记录查看步骤，导出整批和逐颗 JSON。
+3. “安全停止”把未开始的目标标为未执行。尚未写入时可停在写前，已写入时保持独占到本颗安全结束。身份不符、结果未知会隔离共享组。读完原始记录后可明确要求复核，服务再次检查模拟身份和制品，保留原失败证据。复核本身不会写入。只有失败或未执行的指定目标能重新预检、另建关联任务。
+4. 服务默认使用 `apps/manager/runs/mock-jobs.sqlite`。数据库独占，阻止两个服务实例共用同一份作业记录。各阶段写入事务后再发布事件。重启发现选路到自检之间存在未完成操作，会把对应任务标成需复查，阻止继续切路。未知写入不会显示为零写入。失败自检不计为可用。作业和诊断历史保留，原始终端字节与凭据不写库。测试使用内存库或独立临时库。
+
+| 接口 | 用途 |
+|---|---|
+| `GET /api/v1/artifacts` | 读取固定 FW1 配置与资源 |
+| `POST /api/v1/deployments/preview` | 传 `profile=command`、`target_ids` 或 `board_ids`，可选 `scenario=normal/wrong_uid/write_timeout/self_test_failure` 和 `retry_of`。按清单顺序展开去重。预检最多保留 100 份，10 分钟内有效，未提交的预检不跨重启 |
+| `POST /api/v1/deployments` | 传 `preview_id`、`plan_digest` 和 `idempotency_key`。相同键与内容返回已有任务，同键异计划拒绝 |
+| `GET /api/v1/jobs/{id}` | 完整步骤、错误、模拟校验和自检证据。快照显示最近 25 批摘要，事件为 `job.changed` |
+| `POST /api/v1/jobs/{id}/cancel` | 安全停止当前批次后续目标 |
+| `POST /api/v1/jobs/{id}/review` | 传 `confirmed=true`、`plan_digest`，只读复核模拟目标与制品 |
+| `POST /api/v1/jobs/{id}/retry` | 先指定 `retry_of` 重新预检，按提交接口传三项引用，建立关联任务 |
+
+所有 POST 仍要求与页面同源，带 `mode=mock` 和 `inventory_revision`。一个队列串行独占一组模拟调试资源。演示默认每 400 ms 调度下一阶段，用于观察交互行为，不代表目标耗时。队列替身首轮 29 项测试通过。合入 FW3 后 Linux `npm test` 34 项通过、0 失败、0 跳过。新增实际 CLI 与 HTTP 的五目标更新、幂等、非正常自检、取消和 SQLite 重启隔离，浏览器验证刷新恢复、UID 故障、重试选择与单目标报告下载。截图为 `preview.png`、`jobs.png`、`jobs-mobile.png`。
+
+独立运行 Linux 构建和 CTest 的相关两项，均已通过。
+
+```sh
+cmake --preset offline -B tests/webui/build
+cmake --build tests/webui/build --parallel 4
+ctest --test-dir tests/webui/build -R 'webui.offline|integration.report' --output-on-failure
+```
+
 ## 下一步
 
-UI3 按与固件线约定的 `siant-fw check` JSON `schema_version=1` 使用已登记的目标、板型、能力和资源。`capabilities.status=planned` 仅代表规划，`linked` 仅代表链接，不能据此推断部署成功。首先用模拟执行器实现冻结预检、幂等、互斥、取消和恢复。真实 Host、独立遥测、硬件调试与烧录均未验证。
+FW4 原生配置面板待接入。CubeMX、真实 Host、独立遥测、调试板、串口、真实烧录和板级自检均未验证。

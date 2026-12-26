@@ -5,11 +5,14 @@ import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Cluster, Problem } from './cluster.mjs';
 import { Arbiter } from './debug/arbiter.mjs';
+import { Queue } from './jobs/queue.mjs';
+import { defaultJournal } from './jobs/journal.mjs';
 
 const routes = new Map([
   ['/', 'index.html'], ['/style.css', 'style.css'], ['/app.mjs', 'app.mjs'],
   ['/state.mjs', 'state.mjs'], ['/icons.svg', 'icons.svg'],
   ['/terminal.mjs', 'terminal.mjs'], ['/terminal.css', 'terminal.css'],
+  ['/jobs.mjs', 'jobs.mjs'], ['/jobs.css', 'jobs.css'],
 ]);
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', svg: 'image/svg+xml' };
 
@@ -45,8 +48,9 @@ async function body(req) {
   throw new Problem(400, 'BAD_JSON', '请求必须是 JSON 对象');
 }
 
-export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
+export function createManager({ cluster = new Cluster(), tickMs = 2000, stageMs = 400, journal, firmware } = {}) {
   const router = new Arbiter(cluster);
+  const queue = new Queue(cluster, router, { journal, firmware });
   async function handle(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -62,18 +66,36 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
       return res.end(buffer);
     }
     const target = /^\/api\/v1\/targets\/([\w-]+)$/.exec(path);
+    const job = /^\/api\/v1\/jobs\/([\w-]+)(?:\/(cancel|retry|review))?$/.exec(path);
     if (req.method === 'GET') {
       if (path === '/api/v1/snapshot') return json(res, cluster.snapshot());
       if (path === '/api/v1/routers') return json(res, cluster.routers);
+      if (path === '/api/v1/artifacts') return json(res, queue.catalog());
+      if (job && !job[2]) return json(res, queue.get(job[1]));
       if (target) return json(res, cluster.get(target[1]));
     }
     const refresh = /^\/api\/v1\/targets\/([\w-]+)\/refresh$/.exec(path);
     const session = /^\/api\/v1\/sessions\/([\w-]+)(?:\/(messages|renew))?$/.exec(path);
-    if ((req.method === 'POST' && (refresh || session || path === '/api/v1/sessions')) ||
+    const preview = path === '/api/v1/deployments/preview';
+    const deploy = path === '/api/v1/deployments';
+    if ((req.method === 'POST' && (refresh || session || preview || deploy || job?.[2] || path === '/api/v1/sessions')) ||
         (req.method === 'DELETE' && session && !session[2])) {
       const data = await body(req);
       if (data.mode !== 'mock' || data.inventory_revision !== cluster.revision) {
         throw new Problem(409, 'REVISION', '模拟模式或清单版本不符，请更新快照');
+      }
+      if (preview || deploy || job) {
+        const allowed = new Set(['mode', 'inventory_revision', ...(preview
+          ? ['profile', 'target_ids', 'board_ids', 'scenario', 'retry_of']
+          : job?.[2] === 'cancel' ? [] : job?.[2] === 'review' ? ['plan_digest', 'confirmed']
+          : ['preview_id', 'plan_digest', 'idempotency_key'])]);
+        if (Object.keys(data).some(key => !allowed.has(key))) {
+          throw new Problem(400, 'UNKNOWN_FIELD', '未知的任务参数');
+        }
+        if (preview) return json(res, queue.preview(data));
+        if (job?.[2] === 'cancel') return json(res, queue.cancel(job[1]));
+        if (job?.[2] === 'review') return json(res, queue.review(job[1], data));
+        return json(res, queue.submit(data, job?.[1] ?? null), 202);
       }
       if (refresh) return json(res, router.refresh(refresh[1]));
       if (!session) {
@@ -153,9 +175,9 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
     }
   });
 
-  let timer, poll;
+  let timer, poll, stages;
   return {
-    server, cluster, router,
+    server, cluster, router, queue,
     async start(port = 8787) {
       await new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -163,6 +185,7 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
       });
       if (tickMs) {
         timer = setInterval(() => cluster.hostTick(), tickMs);
+        stages = setInterval(() => queue.tick(), stageMs);
         poll = setInterval(() => {
           try { router.tick(); }
           catch (error) { console.error('MockRouter', error.message); }
@@ -173,6 +196,8 @@ export function createManager({ cluster = new Cluster(), tickMs = 2000 } = {}) {
     async stop() {
       clearInterval(timer);
       clearInterval(poll);
+      clearInterval(stages);
+      queue.db.close();
       cluster.off('event', broadcast);
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();
@@ -189,7 +214,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
     throw new Error('端口范围为 0–65535，0 表示自动选择');
   }
-  const manager = createManager();
+  const manager = createManager({ journal: defaultJournal() });
   console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => manager.stop());
 }
