@@ -81,6 +81,21 @@ class Replay(unittest.TestCase):
         write_tape(self.root, self.records, update=update, suffix=suffix)
         return replay.replay(self.root, LIB, 0)
 
+    def test_manual_instruction_and_gemv_captures(self):
+        from port.fixture import vectors, gemv
+        for generate, loaded, written, digest in (
+            (gemv, 36, 8, hashlib.sha256(struct.pack("<2f", 9, 10)).hexdigest()),
+            (vectors, 544, 1056, "50aab897316026b132594b554b57643bd00588f61b32ae1c601eac09115c91d8"),
+        ):
+            folder = self.root / generate.__name__
+            generate(folder)
+            result = replay.replay(folder, LIB, 0)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["load_bytes"], loaded)
+            self.assertEqual(result["store_bytes"], written)
+            self.assertEqual(result["flush_bytes"], written)
+            self.assertEqual(result["checkpoints_sha256"], digest)
+
     def test_two_nodes_sparse_address_and_maximum_chunk(self):
         result = self.run_tape()
         self.assertTrue(result["ok"], result)

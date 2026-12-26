@@ -220,6 +220,8 @@ def run(model):
         result["gemv"] = dict(duplicates=2, commits=3, ddr=[9, 10], read=36, written=8, flushed=8,
                               checkpoints_sha256=matrix["checkpoints_sha256"],
                               transport_sha256=matrix["transport_sha256"])
+        from capability import verify
+        result["instruction_evidence"] = verify(play)
         if "console" in result:
             from native_uart import fault_checks
             result["uart_fault_checks"] = fault_checks(model)

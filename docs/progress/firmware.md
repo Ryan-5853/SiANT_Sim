@@ -622,3 +622,18 @@ Arm GCC 10.3.1 默认 node0 测量如下。两个构建的 BIN 摘要与上文�
 | 两者 D2 DMA | 2112 | 0 | 2112 | 14272 |
 
 另用 TX 起始偏移 0、长度 64 B，RX 起始偏移 2048、长度 1024 B 的工程核对，D2 间隙为 1984 B，跨度 3072 B，末端余量 13312 B。`firmware.build` 包含正常、重定位、交叉污染、篡改、重叠、段间空隙和最大边界回归。
+
+### 逐指令执行记录与失败位置
+
+`test_ospi.py "$st" "$wheel" --self-check` 的最后一条 JSON 含 `instruction_evidence`。同一测试可追加 `--uart` 或 `--uart-rx2`，分别检查原生 RX0 与 RX2。三个 ELF 使用上文相同的编译选项。每份记录给出本次 ELF 和 SDK 的 SHA-256、CPU 模型、资源限制、请求与回复摘要、实际成功执行的操作码、格式、标志和次数。内核在 M7 模型上执行，控制面在宿主执行。单独的 command 镜像仍只允许该镜像已声明的子集。
+
+独立手写输入和预期字节覆盖全部 27 个 MCU 操作码、20 个算术操作码与格式组合。计入控制类 MCU 指令共 32 个操作码与格式组合，区分标志共 37 种。两节点分别完成探测和复位，再运行 4 个 MCU 批次和 8 个控制批次，包含 PREFETCH、RESERVE、FLUSH、DROP。实际取数 544 B，提交并逐字节核对 1056 B。三份 ELF 结果相同。
+
+| 检查项 | SHA-256 |
+| --- | --- |
+| 输入回放 | `787fc7601ace068332161f1897fd51a6c2107a958c42db9f6086d6055a98ef6d` |
+| 回复 | `ee2fb5b2e55048d94e80179fc86ad6f886f1174b6b6a8120e6fb0b7ff35471e7` |
+| 传输 | `81f6293345ef94312d5ccf8d1a22ad3b1a598c1b4a4193a9caa14fb43feb0765` |
+| 已提交内容 | `50aab897316026b132594b554b57643bd00588f61b32ae1c601eac09115c91d8` |
+
+另注入未知操作码 0x40、DOT 的非法格式 4、打包 I4 中禁用的 −8。前两例在批首分别报错 5 和 6，第三例完成前 8 条后在下标 8 报错 13。三例均未 STORE 或 FLUSH。无 ST 包时，`firmware.replay` 也可对宿主 C 实现执行同一组正常向量。此处只证明指定形状和数据在 CPU 模型中的行为。报告保留 `all_shapes_verified=false`、`hardware_verified=false`、`physical_protocol=null` 与 `deployable=false`。

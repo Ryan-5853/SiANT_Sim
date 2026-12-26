@@ -84,7 +84,10 @@ def build(folder, vendor, uart=None):
     if any(k not in symbols for k in functions) or "Reset_Handler" in symbols or ".vectors" in sections:
         raise RuntimeError("unexpected symbols in the isolated fixture")
     digest = sha256(data).hexdigest()
-    info = dict(symbols=symbols, sections=sections, sha256=digest)
+    manifest = json.loads((folder / "sdk/share/siant/compute.json").read_text())
+    if manifest["archive_sha256"] != sdk["archive_sha256"]:
+        raise RuntimeError("unexpected SDK manifest")
+    info = dict(symbols=symbols, sections=sections, sha256=digest, sdk=manifest)
     if uart is not None:
         info["uart"] = cfg
         shutil.copyfile(HERE / "native_uart.py", fixture / "native_uart.py")
@@ -108,9 +111,11 @@ def add_cluster(fixture, capture):
     (fixture / "capture").mkdir()
     if capture is None:
         from test_replay import capture as records, write_tape
-        from fixture import gemv
+        from fixture import gemv, vectors
+        shutil.copyfile(HERE / "capability.py", fixture / "capability.py")
         write_tape(fixture / "capture", records())
         gemv(fixture / "gemv")
+        vectors(fixture / "vectors")
         (fixture / "self-check").touch()
         return
     for name in ("layout.json", "metadata.json", "replay.jsonl"):
