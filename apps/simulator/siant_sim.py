@@ -256,6 +256,9 @@ def execute(args):
                 raw_plan = result.pop("plan")
                 if index == 1:
                     raw_plan.update({"isa_version": hw["isa_version"], "hardware_id": hw["id"]})
+                    if ex["workload"] == "gemv-4096-w8a8":
+                        from siant_profile import describe_plan
+                        describe_plan(raw_plan, result["nodes"])
                     save(directory / "plan.json", raw_plan)
                 totals(result)
                 if ex["workload"] == "gemv-4096-w8a8":

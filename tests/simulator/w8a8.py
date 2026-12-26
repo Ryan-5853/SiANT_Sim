@@ -129,10 +129,42 @@ class Cluster(unittest.TestCase):
         self.assertEqual(len(processes), 5)
         plan = load(self.output / "plan.json")
         self.assertEqual(len(plan["batches"]), 548)
+        self.assertEqual(plan["partitions"], [{"node": i, "first_row": i * 1024, "rows": 1024}
+                                                for i in range(4)])
+        allocations = {obj["key"]: obj for obj in plan["allocations"]}
+        self.assertEqual(len(allocations), len(plan["allocations"]))
+        windows = defaultdict(lambda: ("free", 0))
+        sizes = defaultdict(int)
         for meta, actual in zip(plan["batches"], run["batches"], strict=True):
             ready = max((run["batches"][i - 1]["end_ns"] for i in meta["predecessors"]), default=0)
             self.assertEqual(actual["ready_ns"], ready)
             self.assertGreaterEqual(actual["start_ns"], ready)
+            self.assertEqual(meta["endpoint_order"], actual["seq"])
+            self.assertEqual(meta["node"], actual["node"])
+            if meta["block"] is not None:
+                self.assertEqual(meta["first_row"], 1024 * actual["node"] + 16 * meta["block"])
+                self.assertEqual(meta["rows"], 16)
+            for span in meta["ranges"]:
+                obj = allocations[span["key"]]
+                self.assertIn(span["key"], meta[span["access"]])
+                self.assertIn(obj["node"], (None, meta["node"]))
+                self.assertGreaterEqual(span["offset"], 0)
+                self.assertLessEqual(span["offset"] + span["bytes"], obj["valid_bytes"])
+                sizes[span["key"]] += span["bytes"]
+            for step in meta["windows"]:
+                w = step["window"]
+                state, gen = windows[w]
+                self.assertEqual(step["before"], state)
+                self.assertEqual(w // 2, meta["node"])
+                self.assertEqual(step["generation"], gen + (state == "free"))
+                windows[w] = step["after"], step["generation"]
+                if step["local_release_event"]:
+                    self.assertEqual(meta["records"][-1]["op"], 4)
+                    self.assertEqual(meta["records"][-1]["args"][0], step["local_release_event"])
+        self.assertEqual(sizes["DDR.W"], 16_777_216)
+        self.assertEqual(sizes["DDR.Y"], 16_384)
+        for w in range(8):
+            self.assertEqual(windows[w], ("free", 35 if w % 2 == 0 else 33))
         replay = self.run_model(mode="timing")
         self.assertEqual(replay["batches"], run["batches"])
         self.assertEqual(replay["sim_time_ns"], run["sim_time_ns"])

@@ -8,6 +8,75 @@ OPS = {4: "WAIT", 16: "LOAD", 17: "STORE", 20: "LOAD_ASYNC", 21: "STORE_ASYNC",
        33: "GEMV.I8", 43: "DEQUANTIZE.I32", 128: "PREFETCH", 129: "RESERVE", 130: "FLUSH"}
 
 
+def describe_plan(plan, nodes):
+    """Describe ownership and exact slices straight from the fixed W8A8 records."""
+    spaces = defaultdict(list)
+    for obj in plan["allocations"]:
+        owner = obj["node"]
+        scope = "" if owner is None else f"node.{owner}."
+        obj["key"] = f"{scope}{obj['space']}.{obj['id']}"
+        spaces[owner].append(obj)
+    plan["partitions"] = [{k: n[k] for k in ("node", "first_row", "rows")} for n in nodes]
+    order = defaultdict(int)
+    for batch in plan["batches"]:
+        endpoint = batch["endpoint"]
+        node = endpoint & 31
+        order[endpoint] += 1
+        batch.update(node=node, endpoint_order=order[endpoint], reads=[], writes=[],
+                     ranges=[], windows=[])
+        block = batch["block"]
+        if block is not None:
+            start = block * plan["tile_rows"]
+            batch["first_row"] = nodes[node]["first_row"] + start
+            batch["rows"] = min(plan["tile_rows"], nodes[node]["rows"] - start)
+
+        def access(direction, owner, address, size):
+            for obj in spaces[owner]:
+                offset = address - obj["address"]
+                if 0 <= offset and offset + size <= obj["valid_bytes"]:
+                    if obj["key"] not in batch[direction]:
+                        batch[direction].append(obj["key"])
+                    batch["ranges"].append({"instruction": i, "key": obj["key"],
+                                            "access": direction, "offset": offset, "bytes": size})
+                    return
+            raise RuntimeError(f"batch {batch['batch']} record {i} outside allocation")
+
+        def window(w, generation, size, before, after, write, slot=None):
+            key = f"window.{w}.{generation}"
+            batch["writes" if write else "reads"].append(key)
+            batch["windows"].append({"instruction": i, "window": w, "generation": generation,
+                                     "key": key, "bytes": size, "before": before, "after": after,
+                                     "local_release_event": slot})
+
+        for i, record in enumerate(batch["records"]):
+            op, a = record["op"], record["args"]
+            if op == 128:  # PREFETCH
+                access("reads", None, a[2] + (a[3] << 32), a[4])
+                window(a[0], a[1], a[4], "free", "input_ready", True)
+            elif op == 129:  # RESERVE
+                window(a[0], a[1], a[2], "free", "output_reserved", True)
+            elif op == 130:  # FLUSH
+                window(a[0], a[1], a[4], "output_ready", "free", False)
+                access("writes", None, a[2] + (a[3] << 32), a[4])
+            elif op in (16, 20):
+                window(a[1], a[2], a[3], "input_ready", "free", False, a[4] or None)
+                access("writes", node, a[0], a[3])
+            elif op in (17, 21):
+                access("reads", node, a[0], a[3])
+                window(a[1], a[2], a[3], "output_reserved", "output_ready", True, a[4] or None)
+            elif op == 33:  # GEMV.I8
+                access("reads", node, a[1], a[3] * a[4])
+                access("reads", node, a[2], a[4])
+                access("writes", node, a[0], a[3] * 4)
+            elif op == 43:  # DEQUANTIZE.I32
+                access("reads", node, a[1], a[3] * a[4] * 4)
+                access("reads", node, a[2], a[4] * 4)
+                access("reads", node, a[5], a[3] * 4)
+                access("writes", node, a[0], a[3] * a[4] * 4)
+            elif op != 4:  # WAIT has no memory operands.
+                raise RuntimeError(f"unknown W8A8 plan opcode {op}")
+
+
 def intersection(first, second):
     """Linear intersection of two sorted, internally disjoint sets of intervals."""
     i = j = total = 0
