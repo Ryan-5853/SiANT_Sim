@@ -158,6 +158,14 @@ function bundle(dir) {
     log.scope === 'synthetic_mmio' && commandScope(log) && log.deployed === false &&
     bounded(log.images, 2) && log.images.length === 2 &&
     bounded(log.failures_checked, allowed.size) && log.failures_checked.every(k => allowed.delete(k)), 'runtime_boot');
+  // Legacy synthetic boots exercised the HAL but did not establish the CPU
+  // model. Require both per-image model IDs and the double-precision probe
+  // before attributing a run to the Cortex-M7 model.
+  const verified = ['cpu_model', 'cpu_model_verified', 'double_probe'].some(k => Object.hasOwn(log, k)) ||
+    log.images.some(item => object(item) && Object.hasOwn(item, 'cpu_model'));
+  requireReport(!verified || (log.cpu_model === 'Cortex-M7' && log.cpu_model_verified === true &&
+    log.double_probe === 'vcvt.f64.f32' && log.images.every(item => item?.cpu_model === 10)),
+  'runtime_boot.cpu_model');
   const reports = names.map((name, n) => {
     const item = log.images.find(image => image.name === name);
     const result = inChild(dir, 'hal-command-' + name, readResources);
@@ -168,6 +176,8 @@ function bundle(dir) {
     const specific = log.failures_checked.filter(k => k.startsWith(name + '_')).map(k => k.slice(4));
     result.boot = {
       report_sha256: hashes.get(bootLog), scope: log.scope, frames: item.frames, turns: item.turns,
+      cpu_model_verified: verified, cpu_model: verified ? log.cpu_model : null,
+      double_probe: verified ? log.double_probe : null,
       ticks: item.ticks, self_test: item.self_test, faults: log.failures_checked.filter(k => faults.includes(k)),
       stream_faults: specific,
     };

@@ -91,6 +91,7 @@ const faultName = {
 function bootSection(boot) {
   const labels = entries => entries.map(key => faultName[key]).join('、') || '无记录';
   return section('模拟外设启动 · ' + num(boot.frames) + ' 帧，命令自检通过', facts([
+    ['模拟内核', boot.cpu_model_verified ? boot.cpu_model + ' 已核验 · ' + boot.double_probe : '旧版报告 · 内核未核验'],
     ['模拟计数', `SysTick ${num(boot.ticks)} 次 · RX 环形 DMA 回绕 ${num(boot.turns)} 次`],
     ['共同故障检查', labels(boot.faults)],
     ['本路故障检查', labels(boot.stream_faults)],
@@ -111,7 +112,8 @@ export function cubeEvidence(data, candidate) {
   const status = el('div', null, 'cube-stages');
   status.append(badge('资源生成', '已核对', true),
     badge('ELF 链接', linked ? '已链接' : command ? '未绑定' : '无报告', linked),
-    badge('模拟启动', data.boot ? '自检通过' : '无报告', !!data.boot), badge('实板验证', '未验证'));
+    badge('模拟启动', data.boot ? data.boot.cpu_model_verified ? 'M7 自检通过' : '内核未核验' : '无报告',
+      !!data.boot?.cpu_model_verified), badge('实板验证', '未验证'));
   card.append(identity(data, candidate), status);
   if (command && !linked) card.append(el('p', '编译报告缺少与资源文件的摘要绑定，未采用其链接结果。', 'cube-caution'));
   if (!data.source_complete) {

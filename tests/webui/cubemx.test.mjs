@@ -85,6 +85,34 @@ test('CubeMX aggregate binds RX0 and RX2 boot evidence to individual command rep
   }
 });
 
+test('CubeMX boot attributes M7 only when the probe and both image models agree', t => {
+  for (const path of [cubeBundle(t).directory, process.env.SIANT_WEBUI_LEGACY].filter(Boolean)) {
+    for (const item of loadCubeReport(path).reports) {
+      assert.equal(item.boot.cpu_model_verified, false);
+      assert.equal(item.boot.cpu_model, null);
+    }
+  }
+  for (const path of [cubeBundle(t, true).directory, process.env.SIANT_WEBUI_M7].filter(Boolean)) {
+    for (const item of loadCubeReport(path).reports) {
+      assert.equal(item.boot.cpu_model_verified, true);
+      assert.equal(item.boot.cpu_model, 'Cortex-M7');
+      assert.equal(item.boot.double_probe, 'vcvt.f64.f32');
+      assert.equal(item.hardware_verified, false);
+    }
+  }
+  for (const change of [
+    boot => delete boot.double_probe,
+    boot => boot.cpu_model = 'Cortex-M33',
+    boot => boot.cpu_model_verified = false,
+    boot => boot.images[0].cpu_model = 11,
+    boot => delete boot.images[1].cpu_model,
+  ]) {
+    const fixture = cubeBundle(t, true);
+    change(fixture.boot);
+    assert.throws(() => loadCubeReport(fixture.write()), /runtime_boot.cpu_model/);
+  }
+});
+
 test('CubeMX endpoint is an immutable startup snapshot without path, generator or probe commands', async t => {
   const f = cubeBundle(t);
   const service = createManager({ tickMs: 0, cubeReport: f.directory });

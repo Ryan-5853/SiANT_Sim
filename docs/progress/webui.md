@@ -303,6 +303,8 @@ Linux 已核对 2 组小样和 43 组完整对照的 344 个位置。网页 89 �
 
 实际 RX0 和 RX2 各完成 87 帧、2 次 RX 环形 DMA 回绕与 20 次模拟时基更新。Linux 110 项网页测试和 7 项相关 CTest 通过。可用 `SIANT_WEBUI_CUBES="$BUNDLE" SIANT_WEBUI_CUBE="$BUNDLE/hal-command-rx0" SIANT_WEBUI_CUBE_IOC="$IOC" node --test --test-name-pattern=CubeMX tests/webui/cubemx.test.mjs tests/webui/browser.test.mjs` 重跑。`IOC` 指向与 RX0 归档匹配的输入文件。截图为 `tests/webui/test-results/cubemx-evidence.png` 和 `cubemx-evidence-mobile.png`。
 
+模拟启动的内核证据单列。只有 `runtime_boot.json` 同时给出 `cpu_model=Cortex-M7`、`cpu_model_verified=true`、`double_probe=vcvt.f64.f32` 和两份镜像的内核编号 10 时，网页才标记 M7 模型已核验。旧归档保留帧数、时基和自检记录并标为内核未核验。标记残缺、编号冲突或探测结果不符的报告会被拒绝。可设置 `SIANT_WEBUI_M7` 与 `SIANT_WEBUI_LEGACY` 分别指向新旧总目录，运行 `node --test --test-name-pattern=CubeMX tests/webui/{cubemx,browser}.test.mjs`。
+
 ## UI4 · 目标历史与事件索引
 
 在设备详情点击“目标历史”，可以按模拟 MCU 查找所有持久化部署，或查看近期观测、更新步骤、会话结束和通路状态。打开历史不会轮询或选路。页面显示读取时间，点击“重读记录”刷新，断线时只显示上次记录。总览使用实际占用或预约通路的任务 ID 打开详情，即使它已超出最近 25 项。

@@ -842,6 +842,20 @@ test('target history links archived deployment, observation receipts and termina
   assert.equal(cluster.cursor, cursor);
 });
 
+test('CubeMX M7 model evidence remains separate from hardware verification', async t => {
+  const cubeReport = process.env.SIANT_WEBUI_M7 || cubeBundle(t, true).directory;
+  const { page } = await open(t, 1440, 970, undefined, '', { cubeReport });
+  await page.locator('#open-configuration').click();
+  await page.locator('#cube-tab').click();
+  await page.locator('.cube-stages').filter({ hasText: 'M7 自检通过' }).waitFor();
+  assert.match(await page.locator('.cube-stages').innerText(), /未验证/);
+  const boot = page.locator('.cube-section').filter({ hasText: '模拟外设启动' });
+  await boot.locator('summary').click();
+  assert.match(await boot.innerText(), /Cortex-M7 已核验 · vcvt.f64.f32/);
+  await page.locator('#configuration').evaluate(el => el.scrollTop = 0);
+  await capture(page, 'cubemx-model-m7');
+});
+
 test('CubeMX viewer distinguishes a matching IOC, same settings and another RX image', async t => {
   const source = process.env.SIANT_WEBUI_CUBES;
   const cubeReport = source || cubeBundle(t).directory;
@@ -869,6 +883,10 @@ test('CubeMX viewer distinguishes a matching IOC, same settings and another RX i
   const boot = page.locator('.cube-section').filter({ hasText: '模拟外设启动' });
   await boot.locator('summary').click();
   assert.match(await boot.innerText(), /87 帧.*通过/);
+  if (!source || source === process.env.SIANT_WEBUI_LEGACY) {
+    assert.match(await boot.innerText(), /内核未核验/);
+    assert.doesNotMatch(await boot.innerText(), /Cortex-M7/);
+  }
   assert.match(await boot.innerText(), /发送超时|RX 传输错误/);
   await page.locator('#configuration').evaluate(el => el.scrollTop = 0);
   if (source) await capture(page, 'cubemx-evidence');

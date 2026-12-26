@@ -68,15 +68,17 @@ export function cubeRecord(directory, rx = 0) {
 
 export const cubeFixture = t => cubeRecord(fixture(t).directory);
 
-export function cubeBundle(t) {
+export function cubeBundle(t, verified = false) {
   const root = fixture(t).directory;
   const boot = {
     schema_version: 1, kind: 'cubemx-command-boot', hardware_verified: false, deployed: false,
     deployable: false, scope: 'synthetic_mmio', failures_checked: ['icache','rx0_overflow','rx2_tx_timeout'],
+    ...(verified ? { cpu_model: 'Cortex-M7', cpu_model_verified: true, double_probe: 'vcvt.f64.f32' } : {}),
     images: [0,2].map(i => {
       const folder = cubeRecord(root + '/hal-command-rx' + i, i).directory;
       return {
         name: 'rx' + i, sha256: hash('bin-' + i),
+        ...(verified ? { cpu_model: 10 } : {}),
         command_report_sha256: hash(readFileSync(folder + '/command-report.json')),
         scope: 'synthetic_mmio', frames: 87, turns: 2, ticks: 20, self_test: 1,
         hardware_verified: false, deployable: false,
