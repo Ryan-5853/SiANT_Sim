@@ -134,7 +134,7 @@ class Cli(unittest.TestCase):
         invalid = (
             ("mode", "Full"), ("seed", True), ("seed", -1), ("timeout_ns", 0),
             ("trace", 1), ("max_retries", 0.0), ("schema_version", 0.1),
-            ("workload", "gemv-2x3"), ("unknown", 1), ("repetitions", 0),
+            ("workload", "not-a-model"), ("unknown", 1), ("repetitions", 0),
         )
         for key, value in invalid:
             with self.subTest(field=key, value=value):

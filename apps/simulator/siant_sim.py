@@ -78,7 +78,7 @@ def experiment(path):
     string(ex["schema_version"], f"{path}.schema_version", ("0.1",))
     string(ex["id"], f"{path}.id")
     string(ex["hardware"], f"{path}.hardware")
-    string(ex["workload"], f"{path}.workload", ("fill32",))
+    string(ex["workload"], f"{path}.workload", ("fill32", "gemv-2x3"))
     string(ex["mode"], f"{path}.mode", ("functional", "timing", "full"))
     integer(ex["seed"], f"{path}.seed", 0, U64)
     integer(ex["repetitions"], f"{path}.repetitions")
@@ -88,8 +88,12 @@ def experiment(path):
     return ex
 
 
-def future_resources(hw, path):
-    """Validate the optional later-stage fields without allocating a DDR."""
+def shared_resources(hw, path, gemv):
+    """A P2 plan has one MDMA, one DDR server and one control server."""
+    if gemv:
+        for key in ("fabric", "ddr", "data", "control"):
+            if key not in hw:
+                raise ConfigError(f"{path}: missing {key} for gemv-2x3")
     if "fabric" in hw:
         fields(hw["fabric"], f"{path}.fabric", ("window_count", "window_bytes"))
         for key, value in hw["fabric"].items():
@@ -105,7 +109,8 @@ def future_resources(hw, path):
         fields(group, f"{path}.{lane}", required)
         for key, value in group.items():
             low = 0 if key.endswith("_ns") else 1
-            integer(value, f"{path}.{lane}.{key}", low, U32 if key == counter else U64)
+            high = U32 if key in (counter, "bandwidth_Bps") else U64
+            integer(value, f"{path}.{lane}.{key}", low, 1 if gemv and key == counter else high)
     if "scheduler" in hw:
         fields(hw["scheduler"], f"{path}.scheduler", ("policy",))
         string(hw["scheduler"]["policy"], f"{path}.scheduler.policy", ("ready-fifo",))
@@ -114,7 +119,7 @@ def future_resources(hw, path):
         integer(hw["host"]["dispatch_ns"], f"{path}.host.dispatch_ns", 0, 0)
 
 
-def hardware(path):
+def hardware(path, gemv):
     hw = load(path)
     fields(hw, path, ("schema_version", "isa_version", "id", "node_count", "mcu",
                       "command", "cost"), ("fabric", "data", "control", "ddr", "scheduler", "host"))
@@ -147,7 +152,14 @@ def hardware(path):
     fields(hw["cost"], f"{path}.cost", ("profile", "dispatch_cycles"))
     string(hw["cost"]["profile"], f"{path}.cost.profile", ("synthetic-v0.1",))
     integer(hw["cost"]["dispatch_cycles"], f"{path}.cost.dispatch_cycles")
-    future_resources(hw, path)
+    shared_resources(hw, path, gemv)
+    if gemv:
+        minimum = (("mcu", "axi_pool_bytes", 0x28000 + 32), ("command", "max_records", 4),
+                   ("fabric", "window_count", 2), ("fabric", "window_bytes", 24),
+                   ("ddr", "capacity_bytes", 0x1200 + 8))
+        for section, key, limit in minimum:
+            if hw[section][key] < limit:
+                raise ConfigError(f"{path}.{section}.{key}: gemv-2x3 requires at least {limit}")
     return hw
 
 
@@ -157,6 +169,11 @@ def simulate(ex, hw):
             cmd["baud"], cmd["bits_per_byte"], hw["cost"]["dispatch_cycles"],
             cmd["max_records"], ex["timeout_ns"], ex["max_retries"], int(ex["trace"]),
             ex["workload"])
+    if ex["workload"] == "gemv-2x3":
+        args += (hw["ddr"]["capacity_bytes"], hw["fabric"]["window_count"],
+                 hw["fabric"]["window_bytes"])
+        for lane in ("data", "ddr", "control"):
+            args += tuple(hw[lane][key] for key in ("bandwidth_Bps", "setup_ns", "turnaround_ns"))
     engine = Path(__file__).resolve().with_name("siant-sim-engine")
     process = subprocess.run([engine, *map(str, args)], capture_output=True, text=True)
     if process.returncode == 2:
@@ -164,6 +181,20 @@ def simulate(ex, hw):
     if process.returncode not in (0, 3, 4):
         raise RuntimeError(process.stderr.strip() or f"simulator exit {process.returncode}")
     return process.returncode, json.loads(process.stdout)
+
+
+def totals(result):
+    batches = result["batches"]
+    for key in ("request_frames", "response_frames", "request_bytes", "response_bytes",
+                "instructions", "data_read_bytes", "data_write_bytes", "ddr_read_bytes",
+                "ddr_write_bytes", "macs"):
+        result[key] = sum(tx[key] for tx in batches)
+    for prefix, endpoint in (("mcu", 0), ("control", 0x80)):
+        for key in ("request_bytes", "response_bytes"):
+            result[f"{prefix}_{key}"] = sum(tx[key] for tx in batches if tx["endpoint"] == endpoint)
+    result["command_bytes"] = result["mcu_request_bytes"] + result["mcu_response_bytes"]
+    result["failed_index"] = batches[-1]["failed_index"]
+    result["detail"] = batches[-1]["detail"]
 
 
 def save(path, value):
@@ -188,7 +219,7 @@ def execute(args):
     try:
         ex = experiment(args.experiment)
         ref = Path(ex["hardware"])
-        hw = hardware(args.experiment.parent / ref)
+        hw = hardware(args.experiment.parent / ref, ex["workload"] == "gemv-2x3")
         manifest.update({"experiment": dict(ex, hardware=ref.name if ref.is_absolute() else str(ref)),
                          "hardware": hw, "mode": ex["mode"]})
         save(directory / "manifest.json", manifest)
@@ -197,6 +228,11 @@ def execute(args):
         for index in range(1, ex["repetitions"] + 1):
             result_code, result = simulate(ex, hw)
             events = result.pop("events")
+            if "plan" in result:
+                raw_plan = result.pop("plan")
+                if index == 1:
+                    save(directory / "plan.json", raw_plan)
+                totals(result)
             result.update({"id": ex["id"], "mode": ex["mode"], "repetition": index})
             runs.append(result)
             if ex["trace"]:
@@ -220,7 +256,7 @@ def execute(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="SiANT-Sim P1 offline fill32 simulator",
+    parser = argparse.ArgumentParser(description="SiANT-Sim offline fill32 and gemv-2x3 simulator",
                                      allow_abbrev=False)
     parser.add_argument("--experiment", type=Path, required=True, help="experiment JSON")
     parser.add_argument("--output", type=Path, required=True, help="new or empty output directory")

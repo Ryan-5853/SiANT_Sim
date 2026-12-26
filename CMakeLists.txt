@@ -10,15 +10,18 @@ add_library(siant_core
     src/core/clock.cpp
     src/runtime/runtime.cpp
     src/isa/wire.cpp
+    src/hardware/fabric.cpp
+    src/operators/dot.cpp
     src/hardware/endpoint.cpp
+    src/hardware/validation.cpp
     src/hardware/memory.cpp)
 target_include_directories(siant_core PUBLIC include)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(siant_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    target_compile_options(siant_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
 endif()
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
-add_executable(siant-sim-engine apps/simulator/main.cpp)
+add_executable(siant-sim-engine apps/simulator/main.cpp apps/simulator/gemv.cpp)
 target_link_libraries(siant-sim-engine PRIVATE siant_core)
 
 # The standard-library CLI and the native engine form a relocatable pair.

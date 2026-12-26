@@ -60,6 +60,7 @@ struct Slot {
 class Resource {
 public:
     using Callback = std::function<void(Slot)>;
+    Time available() const { return free_at_; }
     void request(Clock& clock, Key key, Time duration, Callback begin, Callback end);
 private:
     Time free_at_ = 0;
