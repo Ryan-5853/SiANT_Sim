@@ -72,6 +72,19 @@ void Ddr::invalidate(SharedRegion r) {
     std::fill_n(it->second.valid.begin() + (r.address - it->first), r.size, false);
 }
 
+Check Ddr::load_input(SharedRegion r, View bytes) {
+    if (auto c = check(r, true); !c) return c;
+    if (bytes.size() != r.size) return {Status::range, r.size};
+    commit(r, bytes);
+    return {};
+}
+
+Check Ddr::discard(SharedRegion r) {
+    if (auto c = check(r, true); !c) return c;
+    invalidate(r);
+    return {};
+}
+
 void Ddr::reset() {
     for (auto& [_, obj] : objects_)
         if (obj.writable) std::fill(obj.valid.begin(), obj.valid.end(), false);

@@ -20,6 +20,10 @@ public:
     Check allocate(SharedRegion r, bool writable, View initial = {});
     Check check(SharedRegion r, bool write) const;
     View observe(SharedRegion r) const;
+    // Host setup / rollback only. These operate on mutable DDR objects and
+    // are never exposed through the MCU-facing Windows interface.
+    Check load_input(SharedRegion r, View bytes);
+    Check discard(SharedRegion r);
     void reset();
 private:
     friend class Fabric;
