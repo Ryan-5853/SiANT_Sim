@@ -14,9 +14,29 @@ class Cube(Board):
         super().__init__(name)
         if self.m.ctl_get_cpu_model() != UC_CPU_ARM_CORTEX_M7:
             raise RuntimeError("CubeMX fixture expected a Cortex-M7 after CPU initialization")
+        self.io_check = None
+        if self.spec["selftest"]:
+            addr = self.sym["__wrap_board_init"] & ~1
+            self.m.hook_add(UC_HOOK_CODE, self.before_io, begin=addr, end=addr)
         for label in ("siant_option_stop", "siant_supply_stop", "siant_cache_stop"):
             addr = self.sym[label] & ~1
             self.m.hook_add(UC_HOOK_CODE, self.breakpoint, begin=addr, end=addr)
+
+    def require_idle(self):
+        assert not self.get(UART) and not self.get(UART+8)
+        assert not any(self.get(self.stream(ch)) & 1 for ch in (self.rx, self.tx))
+        assert not self.get(0x58020c00+36) & 0xff  # PD8, PD9 alternate functions
+        for name in (".axi_pool", ".dtcm_pool", ".valid"):
+            info = self.spec["sections"][name]
+            assert not any(self.m.mem_read(info["base"], info["bytes"]))
+
+    def before_io(self, _cpu, _addr, _size, _user):
+        assert self.io_check is None and self.words()[2:5] == (1, 0, 3)
+        self.require_idle()
+        data = [self.get(self.diagnostic+96+4*i) for i in range(8)]
+        assert data == [0, 36, 8, 8, 3, 1, 0x41100000, 0x41200000]
+        self.io_check = dict(error=data[0], received=data[1], transmitted=data[2], segments=data[3],
+                             commits=data[4], replayed=data[5], result_bits=data[6:], io_deferred=True)
 
     def map_peripherals(self):
         super().map_peripherals()
@@ -44,6 +64,7 @@ class Cube(Board):
             self.put(addr, current | (1 << 13))
 
     def check_setup(self):
+        assert (self.io_check is not None) == self.spec["selftest"]
         assert self.get(self.sym["SystemCoreClock"]) == 520000000
         assert self.get(0x52002000) & 63 == 0x33 and self.get(PWR+12) & 3 == 2
         assert self.get(0xe000e014) == 519999 and self.get(0xe000e010) & 7 == 7
@@ -146,6 +167,16 @@ def failures():
     checks.append("hse_timeout")
     for name in ("rx0", "rx2"):
         c = Cube(name)
+        if c.spec["selftest"]:
+            # Corrupt the first operand after the local windows were loaded.
+            kernel = c.sym["fw_kernel"] & ~1
+            c.m.hook_add(UC_HOOK_CODE, lambda *_: c.put(0x24000000, 0), begin=kernel, end=kernel)
+            c.expect_fault(c.entry, 0x20008)
+            assert c.words()[2:5] == (1, 0x20008, 1) and c.get(c.diagnostic+96) == 8
+            assert c.io_check is None
+            c.require_idle()
+            checks.append(name+"_ram_operand_corruption")
+            c = Cube(name)
         c.boot()
         c.feed(bytes(c.rx["bytes"]))
         c.expect_fault(c.pc(), 11)
@@ -185,5 +216,9 @@ def failures():
 
 check_double()
 for name in ("rx0", "rx2"):
-    Cube(name).exercise()
+    board = Cube(name)
+    board.exercise()
+    if board.spec["selftest"]:
+        print(json.dumps(dict(name=name, boot_ram=board.io_check, scope="synthetic_mmio",
+                              cpu_model=UC_CPU_ARM_CORTEX_M7, hardware_verified=False)))
 failures()

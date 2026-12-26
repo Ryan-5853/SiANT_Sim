@@ -67,6 +67,32 @@ class Laboratory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HAL_IncTick"):
             lab.inspect_calls(asm.replace("HAL_IncTick", "Default_Handler"), symbols, strong, 0)
 
+        with self.assertRaisesRegex(ValueError, "siant_command_main"):
+            lab.inspect_calls(asm, symbols, strong, 0, ram_selftest=True)
+        edges.update(main=["HAL_Init", "SystemClock_Config", "siant_command_main"],
+                     siant_command_main=["fw_ram_selftest", "fw_init", "__wrap_board_init"],
+                     __wrap_board_init=["HAL_UART_Init", "board_init"])
+        symbols = {v: 0x8000000+i*4 for i, v in enumerate(sorted(set(sum(edges.values(), []))))}
+        asm = "".join(f"08001234 <{k}>:\n"+"".join(
+            f" 8001234: f7ff b9a1    b.w {symbols[x]:x} <{x}>\n" for x in targets)
+            for k, targets in edges.items())
+        self.assertEqual(len(lab.inspect_calls(asm, symbols, strong, 0, ram_selftest=True)), 14)
+        for symbol in ("fw_ram_selftest", "__wrap_board_init", "fw_init", "board_init"):
+            with self.subTest(symbol=symbol), self.assertRaises(ValueError):
+                lab.inspect_calls(asm.replace("<"+symbol+">", "<dummy>"), symbols, strong, 0, ram_selftest=True)
+        with self.assertRaisesRegex(ValueError, "HAL_UART_Init"):
+            lab.inspect_calls(asm, symbols, strong, 0)
+
+    def test_placement_consumes_alignment_before_reserved_stack(self):
+        start, stack, top = 0x20018000, 0x2001c000, 0x20020000
+        check = lambda end, used: command.dtcm_margin(start, end, (end, 0x4200), stack, top, used)
+        self.assertEqual(check(start+0xf60, 0xf54+0x4200), (11936, 12))
+        self.assertEqual(check(start+0x1160, 0x115c+0x4200), (11424, 4))
+        self.assertEqual(check(stack-512, 32768), (0, 0))
+        for end, size in ((start+32, 0x4240), (stack-511, 32768), (start-1, 0x4200)):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                check(end, size)
+
     def test_reject_incomplete_install(self):
         with tempfile.TemporaryDirectory() as root:
             data = Path(root)/"bad.zip"

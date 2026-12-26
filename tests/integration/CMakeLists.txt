@@ -128,7 +128,9 @@ if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_HAL_BOARDS_DIR)
     endif()
     add_test(NAME integration.cubemx_command
         COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_cubemx_runtime.py" ${hal_options})
-    set_tests_properties(integration.cubemx_command PROPERTIES
+    add_test(NAME integration.cubemx_ram
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_cubemx_runtime.py" ${hal_options} --ram-selftest)
+    set_tests_properties(integration.cubemx_command integration.cubemx_ram PROPERTIES
         LABELS "fw-config;fw-build;fw-boot;integration" TIMEOUT 240)
 endif()
 

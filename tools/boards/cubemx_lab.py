@@ -150,7 +150,7 @@ def inspect_vectors(raw, symbols, rx):
     return {f"IRQ_{n}": s for n, s in irq.items()}
 
 
-def inspect_calls(disassembly, symbols, strong, rx):
+def inspect_calls(disassembly, symbols, strong, rx, *, ram_selftest=False):
     """Catch a weak alias, a no-op ISR, or an unhooked HAL timebase after linking."""
     edges = {"main": ("HAL_Init", "SystemClock_Config", "HAL_UART_Init"),
              "HAL_Init": ("HAL_InitTick",), "HAL_InitTick": ("HAL_SYSTICK_Config",),
@@ -158,6 +158,10 @@ def inspect_calls(disassembly, symbols, strong, rx):
              f"DMA1_Stream{rx}_IRQHandler": ("HAL_DMA_IRQHandler",),
              "DMA1_Stream1_IRQHandler": ("HAL_DMA_IRQHandler",),
              "USART3_IRQHandler": ("HAL_UART_IRQHandler",)}
+    if ram_selftest:
+        edges.update(main=("HAL_Init", "SystemClock_Config", "siant_command_main"),
+                     siant_command_main=("fw_ram_selftest", "fw_init", "__wrap_board_init"),
+                     __wrap_board_init=("HAL_UART_Init", "board_init"))
     required = set(CORE_HANDLERS.values()) | {name for name in edges if name.endswith("IRQHandler")}
     require(required <= strong, f"missing strong handlers: {sorted(required-strong)}")
     bodies = {}
@@ -175,7 +179,7 @@ def inspect_calls(disassembly, symbols, strong, rx):
     return checked
 
 
-def audit_binary(build, rx, *, layout_check=None):
+def audit_binary(build, rx, *, layout_check=None, ram_selftest=False):
     elf, binary, ihex = (build/(NAME+"."+ext) for ext in ("elf", "bin", "hex"))
     for fmt, path in (("binary", binary), ("ihex", ihex)):
         subprocess.run(["arm-none-eabi-objcopy", "-O", fmt, elf, path], check=True)
@@ -185,28 +189,30 @@ def audit_binary(build, rx, *, layout_check=None):
     vectors = inspect_vectors(binary.read_bytes(), symbols, rx)
     strong = set(re.findall(r"^[a-fA-F0-9]+ T (\w+)$", tables, re.M))
     disassembly = subprocess.check_output(["arm-none-eabi-objdump", "-d", elf], text=True)
-    calls = inspect_calls(disassembly, symbols, strong, rx)
+    calls = inspect_calls(disassembly, symbols, strong, rx, ram_selftest=ram_selftest)
     row = subprocess.check_output(["arm-none-eabi-size", elf], text=True).splitlines()[-1].split()
     text, data, bss = map(int, row[:3])
-    require(text+data <= 524288, "firmware Flash limit")
+    flash = binary.stat().st_size
+    require(0 < text+data <= flash <= 524288, "firmware Flash limit including gaps")
     extra = {}
     if layout_check is None:
         require(data+bss <= 131072, "initialization RAM limit")
     else:
         extra["runtime"] = layout_check(elf, binary, tables, data+bss)
-    return dict(flash_bytes=text+data, ram_data_bss_bytes=data+bss, bin_bytes=binary.stat().st_size,
+    return dict(flash_bytes=flash, flash_padding_bytes=flash-(text+data),
+                ram_data_bss_bytes=data+bss, bin_bytes=flash,
                 core_vectors={str(k): v for k, v in CORE_HANDLERS.items()}, irq_vectors=vectors,
                 linked_branches=calls, sha256={p.name: digest(p) for p in (elf, binary, ihex)}, **extra)
 
 
-def build(source, build_dir, rx, *, layout_check=None):
+def build(source, build_dir, rx, *, layout_check=None, ram_selftest=False):
     with (build_dir.parent/"compile.log").open("xb") as log:
         for args in (["cmake", "-S", source, "-B", build_dir, "-G", "Ninja",
                       f"-DCMAKE_TOOLCHAIN_FILE={source}/cmake/gcc-arm-none-eabi.cmake",
                       "-DCMAKE_BUILD_TYPE=Release"],
                      ["cmake", "--build", build_dir, "-j4"]):
             subprocess.run(args, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=240)
-    return audit_binary(build_dir, rx, layout_check=layout_check)
+    return audit_binary(build_dir, rx, layout_check=layout_check, ram_selftest=ram_selftest)
 
 
 def run(root, dest, rx):

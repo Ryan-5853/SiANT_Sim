@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make a standalone command-only derivative of a verified, unmodified H723ZE CubeMX lab run."""
+"""Build a command-only H723ZE CubeMX derivative with an optional pre-UART RAM test."""
 import argparse
 import hashlib
 import json
@@ -35,6 +35,9 @@ CORE = {"board.h": "firmware/h723/board.h", "entry.c": "firmware/h723/main.c",
         "board_hal.c": "tools/boards/hal/board_hal.c",
         "preflight.S": "tools/boards/hal/preflight.S",
         **{k: "firmware/runtime/"+k for k in ("command.c", "command.h", "stream.c", "stream.h")}}
+BOOT = {**{k: "firmware/runtime/"+k for k in ("compute.c", "compute.h", "compute_internal.h",
+                                              "layout.c", "kernels.c", "port_hal.c", "port_hal.h")},
+        **{k: "firmware/selftest/"+k for k in ("ram_loop.c", "ram_loop.h")}}
 LINKER = """
   .dtcm_pool 0x20000000 (NOLOAD) : { KEEP(*(.dtcm_pool)) } > SIANT_DTCM
   .axi_pool  0x24000000 (NOLOAD) : { KEEP(*(.axi_pool)) } > RAM_D1
@@ -57,6 +60,26 @@ set_source_files_properties(SiANT/entry.c PROPERTIES
 set_source_files_properties(SiANT/entry.c SiANT/command.c SiANT/stream.c SiANT/board_hal.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror;-ffp-contract=off")
 """.replace("@TARGET@", NAME)
+
+
+BOOT_CMAKE = """
+# This cold-start test uses RAM windows only. No external memory device is configured.
+target_compile_definitions(@TARGET@ PRIVATE SIANT_RAM_SELFTEST=1)
+target_link_options(@TARGET@ PRIVATE "-Wl,--wrap=board_init")
+target_sources(@TARGET@ PRIVATE @BOOT@)
+set_source_files_properties(@BOOT@ PROPERTIES
+    COMPILE_OPTIONS "-Wall;-Wextra;-Werror;-ffp-contract=off;-fno-fast-math")
+""".replace("@TARGET@", NAME).replace("@BOOT@", " ".join("SiANT/"+k for k in BOOT if k.endswith(".c")))
+DEFER_IO = """
+extern void __real_board_init(void);
+void __wrap_board_init(void)
+{
+  MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_USART3_UART_Init();
+  __real_board_init();
+}
+"""
 
 
 def signature(tree, *, vendor):
@@ -89,7 +112,7 @@ def linker(text):
                       LINKER+"\n  /* Remove information from the standard libraries */")
 
 
-def configure(dst, report, rx):
+def configure(dst, report, rx, *, ram_selftest=False):
     src = dst/"Src/main.c"
     text = src.read_text(encoding="utf-8")
     # Fail in the private copy if a startup contract is missing. Never relax the
@@ -110,18 +133,29 @@ def configure(dst, report, rx):
                           ("Error_Handler_Debug", "  board_fatal(0x505u);")):
         start = f"/* USER CODE BEGIN {marker} */"
         text = substitute(text, start, start+"\n"+extra)
+    if ram_selftest:
+        # Keep clock and timebase startup in CubeMX. The linker wrapper enables IO
+        # only once the CPU has completed the RAM transfer and GEMV test.
+        text = substitute(text, "  MX_GPIO_Init();\n  MX_DMA_Init();\n  MX_USART3_UART_Init();",
+                          "  /* IO is deferred until the RAM self-test succeeds. */")
+        marker = "/* USER CODE BEGIN 4 */"
+        text = substitute(text, marker, marker+DEFER_IO)
     src.write_text(text, encoding="utf-8")
     ld = dst/"STM32H723xx_FLASH.ld"
     ld.write_text(linker(ld.read_text(encoding="utf-8")), encoding="utf-8")
     with (dst/"CMakeLists.txt").open("a", encoding="utf-8") as f:
         f.write(CMAKE)
+        if ram_selftest:
+            f.write(BOOT_CMAKE)
     port = dst/"SiANT"
     port.mkdir()
-    for name, rel in CORE.items():
+    sources = CORE | BOOT if ram_selftest else CORE
+    for name, rel in sources.items():
         shutil.copyfile(ROOT/rel, port/name)
-    identity = dict(schema_version=1, profile="h723ze-cubemx-command-v1", rx_stream=rx,
+    profile = "h723ze-cubemx-ram-test-v1" if ram_selftest else "h723ze-cubemx-command-v1"
+    identity = dict(schema_version=1, profile=profile, rx_stream=rx,
                     vendor_sha256=SOURCES[rx], resources=report["resources"],
-                    files={name: digest(port/name) for name in CORE},
+                    files={name: digest(port/name) for name in sources},
                     template_sha256={str(x.relative_to(dst)): digest(x) for x in (src, ld, dst/"CMakeLists.txt")},
                     config_without_id=config_header(report, ""))
     build_id = hashlib.sha256(json.dumps(identity, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
@@ -129,7 +163,19 @@ def configure(dst, report, rx):
     return build_id, identity
 
 
-def verify_layout(elf, binary, table, ram, build_id):
+def dtcm_margin(start, end, heap_stack, stack, top, payload):
+    """Derive free space from linked addresses, including alignment between sections."""
+    heap, stack_bytes = 512, 16384
+    require(start == 0x20018000 and start <= end <= heap_stack[0] and
+            heap_stack[1] == heap+stack_bytes and top-stack == stack_bytes and top == 0x20020000,
+            "DTCM heap/stack contract")
+    free = stack-heap_stack[0]-heap
+    padding = top-start-free-payload
+    require(payload >= heap+stack_bytes and 0 <= free <= top-start and padding >= 0, "DTCM room")
+    return free, padding
+
+
+def verify_layout(elf, binary, table, ram, build_id, *, ram_selftest=False):
     rows = subprocess.check_output(["arm-none-eabi-objdump", "-h", elf], text=True)
     addresses = {key: (int(addr, 16), int(size, 16)) for key, size, addr in
                  re.findall(r"^\s*\d+\s+(\.\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)", rows, re.M)}
@@ -146,21 +192,28 @@ def verify_layout(elf, binary, table, ram, build_id):
             < symbols["_ebss"] <= 0x2001c000-512, "DTCM stack or diagnostic")
     require(not any(k in symbols for k in ("fw_compute", "fw_ram_loop", "milliseconds", "ExitRun0Mode")),
             "unexpected runtime")
+    for name in ("__wrap_board_init", "fw_ram_selftest", "fw_compute_backend", "fw_kernel", "fw_hal_take"):
+        if ram_selftest:
+            require(re.search(r"^[a-f0-9]+ T "+name+"$", table, re.M), "missing RAM function "+name)
+        else:
+            require(name not in symbols, "unexpected RAM function "+name)
     startup = subprocess.check_output(["arm-none-eabi-objdump", "-d", "--disassemble=Reset_Handler", elf],
                                       text=True)
     targets = re.findall(r"\sbl\s+[0-9a-f]+ <(\w+)>", startup)
     require(targets[:2] == ["__wrap_ExitRun0Mode", "SystemInit"], "unexpected supply startup order")
     require(binary.read_bytes().count(build_id.encode()+b"\0") == 1, "firmware identity mismatch")
-    free = 32768-(ram-sum(size for _, size in POOLS.values()))
-    require(free >= 0 and addresses[".isr_vector"][0] == 0x08000000, "DTCM or vector constraint")
+    free, padding = dtcm_margin(symbols["_sdata"], symbols["_ebss"], addresses["._user_heap_stack"],
+                                symbols["_sstack"], symbols["_estack"], ram-sum(n for _, n in POOLS.values()))
+    require(addresses[".isr_vector"][0] == 0x08000000, "vector constraint")
     return dict(fixed_segments={k: dict(base=a, bytes=n) for k, (a, n) in POOLS.items()},
-                dtcm_free_after_stack_heap=free, dtcm_stack_bytes=16384, dtcm_heap_bytes=512,
+                dtcm_free_after_stack_heap=free, dtcm_padding_bytes=padding,
+                dtcm_stack_bytes=16384, dtcm_heap_bytes=512,
                 dtcm_data_bss_end=symbols["_ebss"], diagnostic_address=symbols["siant_diagnostic"],
                 systick_counter_address=symbols["uwTick"], command_entry=symbols["siant_command_main"],
                 build_id=build_id)
 
 
-def build(root, run, out, rx):
+def build(root, run, out, rx, *, ram_selftest=False):
     require(rx in SOURCES and type(rx) is int, "use RX stream 0 or 2")
     vendor = run/NAME
     require(not os.path.lexists(out) and out != run and not out.is_relative_to(run),
@@ -187,17 +240,17 @@ def build(root, run, out, rx):
     require(signature(dst, vendor=True) == SOURCES[rx], "copy does not match pinned production inputs")
     # The driver and CMSIS notices already accompany their source subtrees.
     shutil.copyfile(root/lab.PACKAGE/"LICENSE.md", dst/"LICENSE.STM32CubeH7.md")
-    build_id, identity = configure(dst, report, rx)
+    build_id, identity = configure(dst, report, rx, ram_selftest=ram_selftest)
     tree_sha = signature(dst, vendor=False)
 
     def layout(*args):
-        return verify_layout(*args, build_id)
+        return verify_layout(*args, build_id, ram_selftest=ram_selftest)
 
-    primary = lab.build(dst, out/"arm-build", rx, layout_check=layout)
+    primary = lab.build(dst, out/"arm-build", rx, layout_check=layout, ram_selftest=ram_selftest)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         tmp = Path(tmp)
         copy = shutil.copytree(dst, tmp/NAME)
-        again = lab.build(copy, tmp/"build", rx, layout_check=layout)
+        again = lab.build(copy, tmp/"build", rx, layout_check=layout, ram_selftest=ram_selftest)
         for ext in (".bin", ".hex"):
             require(again["sha256"][NAME+ext] == primary["sha256"][NAME+ext], "relocated build mismatch")
     require(signature(vendor, vendor=True) == SOURCES[rx] and signature(dst, vendor=False) == tree_sha,
@@ -210,6 +263,8 @@ def build(root, run, out, rx):
                   source_tree_sha256=tree_sha, vendor_tree_sha256=SOURCES[rx], build_id=build_id,
                   source_timebase=evidence["hal_timebase"], clean_rebuild_match=["bin", "hex"],
                   build=primary)
+    if ram_selftest:
+        result.update(driver="h723ze-cubemx-hal-ram-v1", ram_boot_check=True)
     for name, obj in (("cubemx-evidence", evidence), ("identity", identity), ("vectors", vectors(0)),
                       ("command-report", result)):
         if name == "command-report":
@@ -227,11 +282,13 @@ def main():
     parser.add_argument("--input", type=Path, required=True, help="unmodified CubeMX lab run with a HAL timebase")
     parser.add_argument("--output", type=Path, required=True, help="new standalone project and build directory")
     parser.add_argument("--rx-stream", type=int, choices=(0, 2), default=0)
+    parser.add_argument("--ram-selftest", action="store_true", help="run a RAM-only GEMV before enabling UART")
     args = parser.parse_args()
     try:
         require(sys.platform == "linux", "Linux only")
         require(not os.path.lexists(args.output), "output exists")
-        result = build(args.st_root.resolve(), args.input.resolve(), args.output.resolve(), args.rx_stream)
+        result = build(args.st_root.resolve(), args.input.resolve(), args.output.resolve(), args.rx_stream,
+                       ram_selftest=args.ram_selftest)
         print(json.dumps(result))
         return 0
     except (OSError, ValueError, KeyError, config.Invalid, subprocess.SubprocessError) as exc:
