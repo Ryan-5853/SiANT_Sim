@@ -481,6 +481,16 @@ ctest --test-dir build/fw-boot -L fw-boot -V
 
 故障场景覆盖供电未就绪时禁止写入 RAM、分区或 Boost 位与配置不符、缓存或 MPU 初态不符、DMA 通道繁忙、自检输入损坏、接收环溢出、UART 过载、收发 DMA 错误及毫秒回绕后的发送超时。自检输入损坏在计算入口注入，要求错误号 8、fault 为 0x20008，已用缓存行清零且 UART 仍关闭。该模型不提供真实板卡启动、时序或部署证据。
 
+### 发送失败与命令副作用
+
+`firmware.boot_guards` 用同一固定 Unicorn 包为命令版和 RAM 自检版各执行四个独立故障场景。命令行运行 `python3 -B tests/firmware/test_boot_guards.py "$wheel"`。产生的 JSON 保留两个 BIN 摘要、CPU 型号、启动阶段、执行和链路错误计数、已发回复数及诊断码。
+
+- 在初始化复制完成后损坏 `.data` 中的检查字，或把首次 CRC 调用的源指针指向另一组已清零字节。两种情况下阶段均停在 1，记录故障 14，UART、RX 与 TX 均未启用。
+- 在正常 RESET 和 FILL 后，模拟 TX Stream 仍持有前一笔发送。COPY 实际已将 32 B 的 0xA5 写入 DTCM，执行数为 2。固件发现 TX 忙时记录故障 12，保留原缓冲区、启用位与剩余长度，没有发出第三个回复。
+- 调用向量 16 的默认处理函数，显式注入相同的 IPSR 值，检查记录 0x10010。该测试只覆盖处理函数逻辑，未模拟 NVIC 入栈或抢占。
+
+**接收不到回复时，已执行命令仍可能产生副作用。** [ISA §2.3](../ISA.md) 将重试限定为同代、同序号、请求字节完全一致的重传。已知设备故障或在途状态不明时，应停止交付结果并隔离链路，确认停稳后再按要求换代。RESET 应答不能证明另一笔在途 DMA 已取消。
+
 ### 从启动寄存器独立复核名义时钟
 
 [时钟解码器](../../tests/firmware/m7/h723_clock.py) 只读模型提供的寄存器。`snapshot(board.get)` 生成含 24 个无符号 32 位值的字典，`decode(registers)` 在 25 MHz HSE 假设下按整数 PLL1P、D1 分频、AHB、APB1 到 APB4 以及 USART3 的实际选择器逐级求值。`verify(registers, uart_source="PLL2_Q", brr=40)` 还检查 LDO、VOS0、Boost、Flash 时序、振荡器和 PLL 就绪、时钟切换、串口和 SysTick。PCLK1 时显式传入 `uart_source="PCLK1", brr=43`。未使用的 PLL 输出和使能但分子为零的小数分频可与 HAL 初始化不同。超出本板型的活动时钟路径、非零小数分频和非整数分频结果会报错。

@@ -111,6 +111,9 @@ if(SIANT_FW_UNICORN_WHEEL)
   add_test(NAME firmware.review COMMAND "${Python3_EXECUTABLE}" -B
            "${CMAKE_CURRENT_SOURCE_DIR}/test_review.py" --wheel "${SIANT_FW_UNICORN_WHEEL}" ReviewTests -v)
   set_tests_properties(firmware.review PROPERTIES LABELS "firmware;offline;fw-build;fw-boot" TIMEOUT 300)
+  add_test(NAME firmware.boot_guards COMMAND "${Python3_EXECUTABLE}" -B
+           "${CMAKE_CURRENT_SOURCE_DIR}/test_boot_guards.py" "${SIANT_FW_UNICORN_WHEEL}")
+  set_tests_properties(firmware.boot_guards PROPERTIES LABELS "firmware;offline;fw-build;fw-boot" TIMEOUT 180)
   add_test(NAME firmware.boot_model COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_boot.py"
            "${SIANT_FW_UNICORN_WHEEL}")
   set_tests_properties(firmware.boot_model PROPERTIES LABELS "firmware;offline;fw-build;fw-boot" TIMEOUT 180)
