@@ -171,7 +171,8 @@ int main(int argc, char** argv) {
         const std::string_view workload = argv[12];
         if (workload == "fill32" && argc == 13) return simulate(hardware, policy, mode != "timing");
         const bool cluster = workload == "gemv-4096-w8a8" && argc == 29;
-        const bool transformer = (workload == "tiny-zero" || workload == "tiny-dense") && argc == 35;
+        const bool transformer = (workload == "tiny-zero" || workload == "tiny-dense" ||
+                                  workload == "decoder" || workload == "smollm2-135m") && argc == 35;
         if (!cluster && !transformer && (workload != "gemv-2x3" || argc != 25))
             throw std::invalid_argument("unsupported workload or incomplete hardware profile");
         hardware.storage = {number<std::uint64_t>(argv[13]), number<std::uint32_t>(argv[14]),
@@ -193,7 +194,8 @@ int main(int argc, char** argv) {
             Prompt prompt{tokens(argv[29]), tokens(argv[30]), tokens(argv[32]),
                           number<Size>(argv[31]), {}};
             if (std::string_view(argv[33]) != "-") prompt.eos = number<Size>(argv[33]);
-            auto model = tiny(std::string(workload), precision);
+            auto model = workload == "decoder" || workload == "smollm2-135m"
+                ? smollm2(precision) : tiny(std::string(workload), precision);
             return run_llama(hardware, policy, mode != "timing", model, options, prompt,
                              std::string_view(argv[34]) == "-" ? "" : argv[34]);
         }

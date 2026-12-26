@@ -108,7 +108,22 @@ void checkpoints(const Step& step) {
     values(step.logits);
 }
 
-void segment(const Step& s, Size offset) {
+// A real model produces thousands of transactions per position. Keep the
+// byte-exact ledger and service intervals but stream rows as they retire.
+void services(const Transaction& tx, Time offset) {
+    bool comma = false;
+    for (const auto& e : tx.events) {
+        if (e.type != "transfer_start" && e.type != "instruction_start" &&
+            e.type != "request_start" && e.type != "response_start") continue;
+        if (comma) std::cout << ',';
+        comma = true;
+        std::cout << "[\"" << e.resource << "\"," << plus_ns(offset, e.slot.ready)
+                  << ',' << plus_ns(offset, e.slot.start) << ',' << plus_ns(offset, e.slot.end)
+                  << ',' << e.instruction << ']';
+    }
+}
+
+void segment(const Step& s, Size offset, bool stream, bool detailed) {
     const auto& program = s.program;
     std::cout << "{\"position\":" << program.position << ",\"input_id\":" << program.input_id
               << ",\"phase\":\"" << s.phase << "\",\"past_after\":" << s.past_after
@@ -121,9 +136,10 @@ void segment(const Step& s, Size offset) {
     else std::cout << "null";
     std::cout << ',';
     checkpoints(s);
-    std::cout << ",\"batches\":[";
+    if (stream) std::cout << "}\n";
+    else std::cout << ",\"batches\":[";
     for (Size i = 0; i < program.batches.size(); ++i) {
-        if (i) std::cout << ',';
+        if (i && !stream) std::cout << ',';
         const auto& b = program.batches[i];
         const auto& mark = program.marks[i];
         const Size id = offset + i + 1;
@@ -144,22 +160,34 @@ void segment(const Step& s, Size offset) {
         }
         std::cout << "],\"records\":[";
         write_records(b.records);
-        std::cout << "],\"tx\":";
+        std::cout << ']';
+        if (stream) std::cout << ",\"position\":" << program.position;
+        std::cout << ",\"tx\":";
         const auto& trace = s.schedule.transactions;
         const bool submitted = i < trace.size() && trace[i].request_frames;
         if (submitted) write_batch(trace[i], s.start_ns, id);
         else std::cout << "null";
-        std::cout << ",\"events\":[";
-        if (submitted) write_events(trace[i], s.start_ns, id);
-        std::cout << "]}";
+        if (stream) {
+            std::cout << ",\"services\":[";
+            if (submitted) services(trace[i], s.start_ns);
+            std::cout << ']';
+        }
+        if (detailed || !stream) {
+            std::cout << ",\"events\":[";
+            if (submitted) write_events(trace[i], s.start_ns, id);
+            std::cout << ']';
+        }
+        std::cout << (stream ? "}\n" : "}");
     }
-    std::cout << "]}";
+    if (!stream) std::cout << "]}";
 }
 } // namespace
 
 int run_llama(const Hardware& hw, Policy policy, bool numeric, Model model, Options options,
               const Prompt& prompt, const std::filesystem::path& image) {
     const auto layout = make_layout(std::move(model), options, hw);
+    const bool stream = layout.model.external, detailed = policy.trace;
+    if (stream) std::ios::sync_with_stdio(false);
     std::cout << std::boolalpha << std::setprecision(std::numeric_limits<float>::max_digits10);
     std::cout << "{\"model\":";
     model_info(layout);
@@ -181,15 +209,16 @@ int run_llama(const Hardware& hw, Policy policy, bool numeric, Model model, Opti
     }
     std::cout << "],\"allocations\":";
     allocations(layout);
-    std::cout << ",\"segments\":[";
+    if (stream) std::cout << "}\n";
+    else std::cout << ",\"segments\":[";
     Size offset = 0;
     policy.trace = true; // resource summaries observe every service
     const auto result = infer(layout, hw, policy, numeric, prompt, [&](Step&& step) {
-        if (offset) std::cout << ',';
-        segment(step, offset);
+        if (offset && !stream) std::cout << ',';
+        segment(step, offset, stream, detailed);
         offset += static_cast<Size>(step.program.batches.size());
     }, image);
-    std::cout << "],\"startup\":";
+    std::cout << (stream ? "{\"startup\":" : "],\"startup\":");
     if (result.startup.failed) write_batch(*result.startup.failed, 0, 0);
     else std::cout << "null";
     std::cout << ",\"stage\":\"" << result.startup.stage << "\",\"status\":\""

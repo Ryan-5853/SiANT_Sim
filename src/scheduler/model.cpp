@@ -202,7 +202,7 @@ Model tiny(std::string id, Precision precision) {
 }
 Model smollm2(Precision precision) {
     return {"HuggingFaceTB/SmolLM2-135M", precision, 30, 576, 1536, 9, 3,
-            64, 49152, 512, 10000.0f, .00001f, true};
+            64, 49152, 512, 100000.0f, .00001f, true};
 }
 std::string layer_name(Size layer, std::string_view suffix) {
     return "model.layers." + std::to_string(layer) + "." + std::string(suffix);

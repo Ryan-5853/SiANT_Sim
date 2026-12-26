@@ -47,6 +47,8 @@ void llama_layout() {
         // Check the much larger profile's exact layout without reading an
         // image, allocating its 512-position KV or claiming model inference.
         auto large = make_layout(smollm2(precision), {4, 128, 128}, {});
+        EQ(large.model.theta, 100000.0f);
+        EQ(layout.model.theta, 10000.0f);
         EQ(large.image_bytes, full ? 538060032u :
                                precision == Precision::w8a8 ? 135439104u : 82354944u);
         EQ(large.tensor("Kcache").region.size, 11796480u);
