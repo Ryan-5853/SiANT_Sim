@@ -1,0 +1,29 @@
+{
+  "schema_version": "0.1",
+  "id": "p5-smollm2-greedy",
+  "hardware": "../hardware/lab-4.json",
+  "workload": "decoder",
+  "mode": "full",
+  "seed": 0,
+  "repetitions": 1,
+  "timeout_ns": 1000000000,
+  "max_retries": 2,
+  "trace": false,
+  "model": "../../out/models/93efa2f097d5/w8a8/manifest.json",
+  "precision": "w8a8",
+  "context": 512,
+  "sampling": "greedy",
+  "kv_block": 128,
+  "tile_rows": 128,
+  "prompt_ids": [
+    504,
+    3575,
+    282,
+    4649,
+    314
+  ],
+  "forced_ids": [],
+  "max_new_tokens": 4,
+  "eos_id": 0,
+  "replay_ids": []
+}

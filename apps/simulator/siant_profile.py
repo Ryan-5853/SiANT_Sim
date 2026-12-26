@@ -101,6 +101,42 @@ def ratio(a, b):
     return a / b if b else None
 
 
+def trace_writer(repetition, count, emit):
+    """Build a Chrome interval sink shared by in-memory and streamed ledgers."""
+    process_ids = set()
+    thread_ids = {}
+
+    def interval(group, resource, label, begin, end, event, category):
+        if emit and end > begin:
+            # Chrome and Perfetto expect integer identities. Repetitions
+            # share a zero origin, but never share processes or threads.
+            pid = (repetition - 1) * (count + 1) + group + 1
+            if pid not in process_ids:
+                process_ids.add(pid)
+                name = "shared" if group == 0 else f"node {group - 1}"
+                emit({"ph": "M", "cat": "__metadata", "pid": pid, "tid": 0,
+                               "ts": 0, "name": "process_name",
+                               "args": {"name": f"run {repetition} / {name}"}})
+            key = (pid, resource)
+            if key not in thread_ids:
+                # The fixed plans use at most 16 windows plus 2 shared lanes
+                # or 5 lanes on a single MCU.
+                tid = 64 * pid + 1 + sum(other == pid for other, _ in thread_ids)
+                thread_ids[key] = tid
+                emit({"ph": "M", "cat": "__metadata", "pid": pid, "tid": tid,
+                               "ts": 0, "name": "thread_name", "args": {"name": resource}})
+            args = {key: event[key] for key in ("node", "batch", "block", "instruction",
+                    "window", "generation", "bytes", "reason", "attempt", "incomplete",
+                    "position", "layer", "kv_head", "stage", "origin") if key in event}
+            args.update({"repetition": repetition, "start_ns": begin, "end_ns": end,
+                         "resource": resource})
+            emit({"ph": "X", "pid": pid, "tid": thread_ids[key], "name": label,
+                           "cat": category, "ts": begin / 1000, "dur": (end - begin) / 1000,
+                           "args": args})
+
+    return interval
+
+
 def summarize(result, events, plan, repetition, trace):
     # The C++ queue's step number preserves same-time order across batches.
     events.sort(key=lambda e: e["step"])
@@ -108,8 +144,7 @@ def summarize(result, events, plan, repetition, trace):
     elapsed = result["sim_time_ns"]
     nodes = result["nodes"]
     chrome = []
-    process_ids = set()
-    thread_ids = {}
+    interval = trace_writer(repetition, len(nodes), chrome.append if trace else None)
     lanes = defaultdict(list)
     waiting = defaultdict(int)
     windows = {}
@@ -126,34 +161,6 @@ def summarize(result, events, plan, repetition, trace):
             node[k] = sum(b[k] for b in local)
         node["end_ns"] = max((b["end_ns"] for b in local), default=0)
         node["wait_ns"] = node["gemv_calls"] = node["longest_dma_ns"] = 0
-
-    def interval(group, resource, label, begin, end, event, category):
-        if trace and end > begin:
-            # Chrome and Perfetto expect integer identities. Repetitions
-            # share a zero origin, but never share processes or threads.
-            pid = (repetition - 1) * (len(nodes) + 1) + group + 1
-            if pid not in process_ids:
-                process_ids.add(pid)
-                name = "shared" if group == 0 else f"node {group - 1}"
-                chrome.append({"ph": "M", "cat": "__metadata", "pid": pid, "tid": 0,
-                               "ts": 0, "name": "process_name",
-                               "args": {"name": f"run {repetition} / {name}"}})
-            key = (pid, resource)
-            if key not in thread_ids:
-                # The fixed plans use at most 16 windows plus 2 shared lanes
-                # or 5 lanes on a single MCU.
-                tid = 64 * pid + 1 + sum(other == pid for other, _ in thread_ids)
-                thread_ids[key] = tid
-                chrome.append({"ph": "M", "cat": "__metadata", "pid": pid, "tid": tid,
-                               "ts": 0, "name": "thread_name", "args": {"name": resource}})
-            args = {key: event[key] for key in ("node", "batch", "block", "instruction",
-                    "window", "generation", "bytes", "reason", "attempt", "incomplete",
-                    "position", "layer", "kv_head", "stage", "origin") if key in event}
-            args.update({"repetition": repetition, "start_ns": begin, "end_ns": end,
-                         "resource": resource})
-            chrome.append({"ph": "X", "pid": pid, "tid": thread_ids[key], "name": label,
-                           "cat": category, "ts": begin / 1000, "dur": (end - begin) / 1000,
-                           "args": args})
 
     for event in events:
         kind = event["type"]

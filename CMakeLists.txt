@@ -48,7 +48,9 @@ configure_file(apps/simulator/siant_sim.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/si
                      WORLD_READ WORLD_EXECUTE @ONLY NEWLINE_STYLE UNIX)
 configure_file(apps/simulator/siant_profile.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_profile.py"
     COPYONLY)
-foreach(module IN ITEMS siant_language siant_reference)
+configure_file(tools/models/siant_image.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant_image.py"
+    COPYONLY)
+foreach(module IN ITEMS siant_language siant_reference siant_decoder)
     configure_file(apps/simulator/${module}.py "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${module}.py"
         COPYONLY)
 endforeach()

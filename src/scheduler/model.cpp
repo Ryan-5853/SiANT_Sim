@@ -54,6 +54,10 @@ public:
             for (auto id : {"k_raw", "v"})
                 add(layer_name(layer, id), Role::scratch, 1, kv);
         }
+        if (layout_.ddr_bytes > hw_.storage.ddr_bytes)
+            throw std::invalid_argument("insufficient DDR: decoder requires " +
+                std::to_string(layout_.ddr_bytes) + " bytes, short by " +
+                std::to_string(layout_.ddr_bytes - hw_.storage.ddr_bytes) + " bytes");
         local_memory();
     }
 
@@ -64,8 +68,6 @@ private:
                             type == Type::i8 ? columns : columns / 2 + columns % 2;
         auto bytes = narrow(stride * rows);
         const Wide start = layout_.ddr_bytes;
-        if (start > hw_.storage.ddr_bytes || align(bytes) > hw_.storage.ddr_bytes - start)
-            throw std::invalid_argument("insufficient DDR for " + label);
         if (!layout_.indices.emplace(label, layout_.tensors.size()).second)
             throw std::logic_error("repeated tensor " + label);
         layout_.tensors.push_back({std::move(label), role, type, rows, columns,

@@ -11,6 +11,7 @@ from pathlib import Path
 U32 = (1 << 32) - 1
 U64 = (1 << 64) - 1
 TINY = ("tiny-zero", "tiny-dense")
+REAL = ("decoder", "smollm2-135m")
 BUILD = {"version": "@PROJECT_VERSION@", "revision": "@SIANT_REVISION@",
          "compiler": "@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@",
          "type": "@CMAKE_BUILD_TYPE@", "platform": platform.system(),
@@ -76,15 +77,19 @@ def experiment(path):
     ex = load(path)
     cluster = type(ex) is dict and ex.get("workload") == "gemv-4096-w8a8"
     tiny = type(ex) is dict and ex.get("workload") in TINY
+    real = type(ex) is dict and ex.get("workload") in REAL
     extra = ("precision", "kv_block", "tile_rows", "prompt_ids", "forced_ids",
              "replay_ids", "max_new_tokens", "eos_id")
+    if real:
+        extra += ("context", "sampling")
     fields(ex, path, ("schema_version", "id", "hardware", "workload", "mode", "seed",
-                      "repetitions", "timeout_ns", "max_retries", "trace"),
-           ("rows", "schedule", "replan") if cluster else extra if tiny else ())
+                      "repetitions", "timeout_ns", "max_retries", "trace",
+                      *(("model",) if real else ())),
+           ("rows", "schedule", "replan") if cluster else extra if tiny or real else ())
     string(ex["schema_version"], f"{path}.schema_version", ("0.1",))
     string(ex["id"], f"{path}.id")
     string(ex["hardware"], f"{path}.hardware")
-    string(ex["workload"], f"{path}.workload", ("fill32", "gemv-2x3", "gemv-4096-w8a8", *TINY))
+    string(ex["workload"], f"{path}.workload", ("fill32", "gemv-2x3", "gemv-4096-w8a8", *TINY, *REAL))
     if cluster:
         integer(ex.setdefault("rows", 4096), f"{path}.rows")
         if ex["rows"] not in (4096, 4099):
@@ -99,6 +104,14 @@ def experiment(path):
     boolean(ex["trace"], f"{path}.trace")
     if tiny:
         language_options(ex, path, 16, 64)
+    if real:
+        string(ex["model"], f"{path}.model")
+        integer(ex.setdefault("context", 512), f"{path}.context", 512, 512)
+        string(ex.setdefault("sampling", "greedy"), f"{path}.sampling", ("greedy",))
+        ex.setdefault("kv_block", 128)
+        ex.setdefault("tile_rows", 128)
+        ex.setdefault("eos_id", 0)
+        language_options(ex, path, 512, 49152)
     return ex
 
 
@@ -160,7 +173,7 @@ def shared_resources(hw, path, workload):
 def hardware(path, workload):
     hw = load(path)
     gemv = workload == "gemv-2x3"
-    cluster = workload in ("gemv-4096-w8a8", *TINY)
+    cluster = workload in ("gemv-4096-w8a8", *TINY, *REAL)
     fields(hw, path, ("schema_version", "isa_version", "id", "node_count", "mcu",
                       "command", "cost"), ("fabric", "data", "control", "ddr", "scheduler", "host"))
     for key in ("schema_version", "isa_version"):
@@ -209,27 +222,31 @@ def hardware(path, workload):
     return hw
 
 
-def simulate(ex, hw):
+def native_arguments(ex, hw, image="-"):
     mcu, cmd = hw["mcu"], hw["command"]
     args = (ex["mode"], mcu["axi_pool_bytes"], mcu["dtcm_pool_bytes"], mcu["clock_hz"],
             cmd["baud"], cmd["bits_per_byte"], hw["cost"]["dispatch_cycles"],
             cmd["max_records"], ex["timeout_ns"], ex["max_retries"], int(ex["trace"]),
             ex["workload"])
-    if ex["workload"] in ("gemv-2x3", "gemv-4096-w8a8", *TINY):
+    if ex["workload"] in ("gemv-2x3", "gemv-4096-w8a8", *TINY, *REAL):
         args += (hw["ddr"]["capacity_bytes"], hw["fabric"]["window_count"],
                  hw["fabric"]["window_bytes"])
         for lane in ("data", "ddr", "control"):
             args += tuple(hw[lane][key] for key in ("bandwidth_Bps", "setup_ns", "turnaround_ns"))
     if ex["workload"] == "gemv-4096-w8a8":
         args += (hw["node_count"], ex["rows"], int(ex["schedule"] == "pipeline"), int(ex["replan"]))
-    if ex["workload"] in TINY:
+    if ex["workload"] in (*TINY, *REAL):
         def ids(key):
             return ",".join(map(str, ex[key])) or "-"
         args += (hw["node_count"], ex["kv_block"], ex["tile_rows"], ex["precision"],
                  ids("prompt_ids"), ids("forced_ids"), ex["max_new_tokens"],
-                 ids("replay_ids"), ex.get("eos_id", "-"), "-")
+                 ids("replay_ids"), ex.get("eos_id", "-"), image)
     engine = Path(__file__).resolve().with_name("siant-sim-engine")
-    process = subprocess.run([engine, *map(str, args)], capture_output=True, text=True)
+    return [engine, *map(str, args)]
+
+
+def simulate(ex, hw):
+    process = subprocess.run(native_arguments(ex, hw), capture_output=True, text=True)
     if process.returncode == 2:
         raise ConfigError(process.stderr.strip())
     if process.returncode not in (0, 3, 4):
@@ -281,6 +298,16 @@ def execute(args):
         hw = hardware(args.experiment.parent / ref, ex["workload"])
         manifest.update({"experiment": dict(ex, hardware=ref.name if ref.is_absolute() else str(ref)),
                          "hardware": hw, "mode": ex["mode"]})
+        if ex["workload"] in REAL:
+            from siant_decoder import run_decoder
+            model = Path(ex["model"])
+            if model.is_absolute():
+                manifest["experiment"]["model"] = model.name
+            try:
+                return run_decoder(directory, args.experiment.parent / model, manifest,
+                                   native_arguments, save)
+            except ValueError as error:
+                raise ConfigError(str(error)) from error
         language = ex["workload"] in TINY
         if not language:
             save(directory / "manifest.json", manifest)
@@ -349,7 +376,7 @@ def execute(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="SiANT-Sim offline fill32, gemv-2x3, W8A8 and Tiny simulator",
+    parser = argparse.ArgumentParser(description="SiANT-Sim offline fill32, GEMV, Tiny and SmolLM2 decoder",
                                      allow_abbrev=False)
     parser.add_argument("--experiment", type=Path, required=True, help="experiment JSON")
     parser.add_argument("--output", type=Path, required=True, help="new or empty output directory")
