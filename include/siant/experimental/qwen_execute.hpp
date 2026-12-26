@@ -15,10 +15,15 @@ struct Accounting {
     Index aborts = 0;
 };
 
+enum class ProjectionPolicy { tile, group };
+
 class Execution {
 public:
-    Execution(Device& device, const Model& model, const Local& local, bool diagnostics = true);
+    Execution(Device& device, const Model& model, const Local& local, bool diagnostics = true,
+              ProjectionPolicy policy = ProjectionPolicy::tile);
     Capture step(Index token, Index interrupt_layer = layers, Fault fault = {});
+    std::uint64_t projection_groups() const { return groups_; }
+    Index max_group_rows() const { return max_rows_; }
     Index past() const { return past_; }
     Ticket attempts() const { return attempts_; }
     siant::Bytes snapshot() const;
@@ -46,6 +51,9 @@ private:
     const Workspace& w_;
     const Local& s_;
     const bool diagnostics_;
+    const ProjectionPolicy policy_;
+    std::uint64_t groups_ = 0;
+    Index max_rows_ = 0;
     Index past_ = 0;
     Ticket attempts_ = 0;
     std::uint64_t embedding_bytes_ = 0;

@@ -32,6 +32,8 @@ def parse():
     stops = parser.add_mutually_exclusive_group()
     stops.add_argument("--eos-id", type=number, default=EOS, help=f"stop on generated ID, default {EOS}")
     stops.add_argument("--no-eos", action="store_true", help="generate the entire requested length")
+    parser.add_argument("--projection", choices=("tile", "group"), default="tile",
+                        help="row scales and outputs per tile (default) or AXI group")
     parser.add_argument("--tile-cols", type=number, default=32, help="8/16/32/64/128, default 32")
     for key, limit in LIMITS.items():
         parser.add_argument("--" + key.replace("_", "-"), type=number, default=limit,

@@ -196,6 +196,7 @@ def resources(manifest, args, tile, positions):
     require(tile in (8, 16, 32, 64, 128) and limits["window_bytes"] % 32 == 0 and
             tile * 128 * 4 <= limits["window_bytes"], "invalid state stripe or window capacity")
     manifest.update(limits=limits, wire_log=args.wire_log, v01_loadable=False,
+                    projection=args.projection or "tile",
                     measured_hardware=False, node_count=1, window_count=2)
 
 
@@ -218,6 +219,8 @@ def run_prefix(out, manifest, layers, argv, generation=()):
         if "limits" in manifest:
             argv.extend([*map(str, manifest["limits"].values()), str(int(manifest["wire_log"]))])
         argv.extend(map(str, generation))
+        if manifest.get("projection") == "group":
+            argv.append("group")
         proc = subprocess.run(argv, cwd=out, capture_output=True, pass_fds=descriptors)
     if proc.returncode and (generation or proc.returncode != 4):
         message = proc.stderr.decode(errors="replace").strip() or "prefix engine failed"
@@ -325,6 +328,8 @@ def main():
     for key, limit in LIMITS.items():
         parser.add_argument("--" + key.replace("_", "-"), type=int,
                             help=f"bounded execution only, default and maximum {limit}")
+    parser.add_argument("--projection", choices=("tile", "group"),
+                        help="bounded only, row scales and outputs per tile (default) or AXI group")
     parser.add_argument("--wire-log", action="store_true",
                         help="bounded only, log v0.1 frames and separate extensions (large output)")
     parser.add_argument("--interrupt", help="position or bounded execution, abort and retry POSITION:LAYER:SITE")
@@ -339,8 +344,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     try:
         if args.execution != "bounded":
-            require(not args.wire_log and all(getattr(args, k) is None for k in LIMITS),
-                    "resource limits and wire logs need --execution bounded")
+            require(not args.wire_log and args.projection is None and
+                    all(getattr(args, k) is None for k in LIMITS),
+                    "resource limits, projection policy and wire logs need --execution bounded")
         if args.stack:
             result = stack(args, out)
         else:

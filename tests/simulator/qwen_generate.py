@@ -89,6 +89,28 @@ class Generation(unittest.TestCase):
             self.assertEqual(report["generated_ids"], report["top1"][len(report["prompt_ids"]) - 1:])
         return folder, report
 
+    def grouped(self, baseline, original, *args):
+        directory, group = self.run_cli(*args, "--projection=group")
+        self.assertEqual(original["projection"], "tile")
+        self.assertEqual(group["projection"], "group")
+        self.assertEqual(original["projection_groups"], original["projection_tiles"])
+        self.assertLess(group["projection_groups"], original["projection_groups"])
+        self.assertEqual(group["max_projection_group_rows"], 6144)
+        for key in ("status", "precision", "input_ids", "generated_ids", "top1", "positions",
+                    "attempts", "aborted", "aborted_tensor_bytes", "rollback_verified",
+                    "projection_tiles", "projection_macs", "ddr_read_bytes", "ddr_write_bytes",
+                    "axi_reserved_bytes", "dtcm_reserved_bytes", "layout_sha256", "logits_sha256"):
+            self.assertEqual(group[key], original[key], key)
+        self.assertEqual((directory / "layout.json").read_bytes(), (baseline / "layout.json").read_bytes())
+        self.assertTrue((directory / "logits.bin").read_bytes() == (baseline / "logits.bin").read_bytes())
+        # One saved scale fetch and one saved result store per avoided
+        # group. These tests use 64 KiB windows, so no transfer splits.
+        saved = original["projection_groups"] - group["projection_groups"]
+        for key, factor in (("requests", 5), ("replies", 5), ("dma_locks_checked", 2),
+                            ("flush_visibility_checked", 1), ("request_bytes", 260),
+                            ("response_bytes", 260)):
+            self.assertEqual(original["device"][key] - group["device"][key], factor * saved, key)
+
     def synthetic(self):
         self.root = self.temp / "synthetic weights"
         synthetic_weights(self.root)
@@ -100,6 +122,7 @@ class Generation(unittest.TestCase):
                       "--context=513", "--tile-cols=17", "--wire-log=True", "--prompt-ids=8",
                       "--interrupt=1:head:commit", "--interrupt=0:3:history"):
             self.run_cli("--prompt-ids=0", value, code=2)
+        self.run_cli("--prompt-ids=0", "--projection=invalid", code=2)
         self.run_cli("--prompt-ids=0", "--no-eos", "--eos-id=0", code=2)
         self.run_cli("--prompt-ids=0", "--context=2", "--max-new-tokens=4", code=2)
         self.run_cli("--prompt-ids=0,1", "--context=1", code=2)
@@ -118,9 +141,11 @@ class Generation(unittest.TestCase):
         link.symlink_to(empty, target_is_directory=True)
         self.run_cli("--prompt-ids=0", output=link, code=2)
         self.assertEqual(list(empty.iterdir()), [])
-        out, report = self.run_cli("--prompt-ids=248319", "--context=2", "--max-new-tokens=2",
-                                   "--no-eos", "--save-logits", "--interrupt=0:head:commit",
-                                   output=empty)
+        inputs = ("--prompt-ids=248319", "--context=2", "--max-new-tokens=2", "--no-eos",
+                  "--save-logits", "--interrupt=0:head:commit", "--axi-bytes=250368",
+                  "--dtcm-bytes=11456", "--ddr-bytes=549261440")
+        out, report = self.run_cli(*inputs, output=empty)
+        self.grouped(out, report, *inputs, "--wire-log")
         self.assertEqual(report["generated_ids"], [7, 7])
         self.assertEqual(report["top1"], [7, 7])
         self.assertEqual(report["stop_reason"], "max_new_tokens")
@@ -148,8 +173,9 @@ class Generation(unittest.TestCase):
 
     def assets(self):
         self.root = ROOT
-        out, result = self.run_cli("--prompt-ids=32,2526,14034", "--context=6",
-                                   "--max-new-tokens=4", "--save-logits")
+        inputs = ("--prompt-ids=32,2526,14034", "--context=6", "--max-new-tokens=4", "--save-logits")
+        out, result = self.run_cli(*inputs)
+        self.grouped(out, result, *inputs)
         self.assertEqual(result["positions"], 6)
         self.assertEqual(len(result["generated_ids"]), 4)
         from qwen_greedy_reference import verify

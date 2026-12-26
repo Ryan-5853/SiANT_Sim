@@ -212,7 +212,7 @@ struct Greedy {
 };
 
 int run_bounded(const std::vector<Index>& ids, Index columns, Index bits, Interruption fault,
-                char** files, char** options, char** generation) {
+                char** files, char** options, char** generation, bool grouped) {
     bounded::Limits limits{number(options[0]), number(options[1]),
                            {number(options[2]), number(options[3])}, number(options[4])};
     const bool trace = number(options[5]) == 1;
@@ -241,7 +241,8 @@ int run_bounded(const std::vector<Index>& ids, Index columns, Index bits, Interr
         return image.packed(image.next(), bytes);
     });
     device.start();
-    bounded::Execution execution(device, model, local, !greedy);
+    const auto policy = grouped ? bounded::ProjectionPolicy::group : bounded::ProjectionPolicy::tile;
+    bounded::Execution execution(device, model, local, !greedy, policy);
     std::uint64_t aborted_bytes = 0;
     std::vector<bounded::Capture> output;
     if (!greedy) output.reserve(input.size());
@@ -267,7 +268,10 @@ int run_bounded(const std::vector<Index>& ids, Index columns, Index bits, Interr
               << ",\"aborted\":" << execution.attempts() - execution.past()
               << ",\"rollback_verified\":" << (fault.fired ? "true" : "null")
               << ",\"aborted_tensor_bytes\":" << aborted_bytes
-              << ",\"embedding_read_bytes\":" << execution.embedding_bytes();
+              << ",\"embedding_read_bytes\":" << execution.embedding_bytes()
+              << ",\"projection\":\"" << (grouped ? "group" : "tile") << "\""
+              << ",\"projection_groups\":" << execution.projection_groups()
+              << ",\"max_projection_group_rows\":" << execution.max_group_rows();
     device_report(model, device, trace);
     if (greedy) {
         greedy->finish(input, execution);

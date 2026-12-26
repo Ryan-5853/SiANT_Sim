@@ -258,6 +258,8 @@ class Decoder(unittest.TestCase):
                      ("--axi-bytes", str(axi - 1)), ("--dtcm-bytes", "13471")):
             self.run_cli(*cmd, *args, code=2)
         self.run_cli("--stack", ROOT, "--wire-log", code=2)
+        self.run_cli("--stack", ROOT, "--projection", "group", code=2)
+        self.run_cli(*cmd, "--projection", "group", "--axi-bytes", str(axi - 1), code=2)
         out = self.run_cli(*cmd, "--interrupt", "3:head:commit", "--ddr-bytes", str(capacity),
                            "--axi-bytes", str(axi), "--dtcm-bytes", "13472",
                            *(["--wire-log"] if w4 else []))

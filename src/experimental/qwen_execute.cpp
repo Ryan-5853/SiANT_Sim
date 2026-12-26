@@ -28,8 +28,9 @@ void Execution::capture(SharedRegion src, Output values) const {
     for (Index j = 0; j < values.size(); ++j) values[j] = read_f32(raw, j);
 }
 
-Execution::Execution(Device& d, const Model& m, const Local& local, bool diagnostics)
-    : d_(d), m_(m), w_(m.work), s_(local), diagnostics_(diagnostics) {}
+Execution::Execution(Device& d, const Model& m, const Local& local, bool diagnostics,
+                     ProjectionPolicy policy)
+    : d_(d), m_(m), w_(m.work), s_(local), diagnostics_(diagnostics), policy_(policy) {}
 
 Region Execution::fetch(Region slot, SharedRegion src) {
     const auto target = first(slot, src.size);
@@ -56,20 +57,39 @@ float Execution::project(const Projection& weight, SharedRegion src, SharedRegio
     const auto step = width * weight.bits / 8;
     const auto height_limit = std::min(d_.limits().window_bytes / step, s_.scale.size / 4);
     verify(height_limit > 0, "projection row does not fit the transfer window");
-    for (Index row = 0; row < height; row += height_limit) {
-        const auto n = std::min(height - row, height_limit);
-        const auto codes = fetch(s_.weight, part(weight.rows, row * step, n * step));
-        const auto gains = fetch(s_.scale, part(weight.factors, 4 * row, 4 * n));
-        auto matrix = codes;
-        if (weight.bits == 4) {
-            matrix = first(s_.expansion, n * width);
-            d_.compute({Op::unpack4, {matrix.address, codes.address, n, width}, 4});
+    // The complete F32 activation is dead after QUANTIZE. In group mode
+    // its AXI slot can hold row gains while DTCM keeps the codes and scale.
+    // Use an integer number of the original weight tiles per group so
+    // GEMV order, per-tile shapes, and arithmetic are unchanged.
+    const bool grouped = policy_ == ProjectionPolicy::group;
+    const auto gains_slot = grouped ? s_.x : s_.scale;
+    const auto row_capacity = std::min(gains_slot.size, s_.y.size) / 4;
+    const auto group_limit = grouped ? (row_capacity / height_limit) * height_limit : height_limit;
+    verify(group_limit > 0, "output group exceeds AXI slots");
+    for (Index start = 0; start < height; start += group_limit) {
+        const auto rows = std::min(height - start, group_limit);
+        const auto source_gains = part(weight.factors, 4 * start, 4 * rows);
+        const auto gains = first(gains_slot, source_gains.size);
+        if (grouped) d_.load(gains, source_gains);
+        const auto output = first(s_.y, 4 * rows);
+        for (Index offset = 0; offset < rows; offset += height_limit) {
+            const auto n = std::min(rows - offset, height_limit);
+            const auto codes = fetch(s_.weight, part(weight.rows, (start + offset) * step, n * step));
+            if (!grouped) d_.load(gains, source_gains);
+            auto matrix = codes;
+            if (weight.bits == 4) {
+                matrix = first(s_.expansion, n * width);
+                d_.compute({Op::unpack4, {matrix.address, codes.address, n, width}, 4});
+            }
+            const auto y = part(output, 4 * offset, 4 * n);
+            const auto scales = part(gains, 4 * offset, 4 * n);
+            d_.compute({Op::gemv, {y.address, matrix.address, s_.codes.address, n, width}, 2});
+            d_.compute({Op::dequantize, {y.address, y.address, scales.address, 1, n, s_.factor.address}, 3});
+            traffic.record(n, width, weight.bits);
         }
-        const auto y = first(s_.y, n * 4);
-        d_.compute({Op::gemv, {y.address, matrix.address, s_.codes.address, n, width}, 2});
-        d_.compute({Op::dequantize, {y.address, y.address, gains.address, 1, n, s_.factor.address}, 3});
-        d_.store(part(dst, row * 4, n * 4), y);
-        traffic.record(n, width, weight.bits);
+        d_.store(part(dst, start * 4, rows * 4), output);
+        ++groups_;
+        max_rows_ = std::max(max_rows_, rows);
     }
     // Only the diagnostic record consumes this readback. Both scale
     // operands above live in device memory throughout the projection.

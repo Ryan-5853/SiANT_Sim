@@ -296,3 +296,26 @@ python3 -B tests/simulator/qwen_bounded.py runs/qwen-check
 - 上例 W4A8 经历 9 次尝试、8 次提交。独立脚本逐帧核对 1,463,174 对请求和应答的 CRC、端点序号、窗口代次、局部操作数、可见字节、各对象流量和计数。共传输 5,004,612,132 B，其中中断耗费 556,024,324 B。W8A8 另测 `--context 8 --window-bytes 4096 --tile-cols 8 --interrupt 7:22:tile-256`，预留 DDR 798,217,856 B、AXI 86,528 B、DTCM 11,456 B，消耗 14,859,312 对报文。该小窗口只用于边界测试。
 - `layout.json` 记录实际分配、权限及对象计数。`--wire-log` 另外生成较大的 `operations.jsonl`，包含真实 v0.1 请求与应答、位置事务和单独标出的本地扩展。无日志时独立脚本只核对布局、总量与哈希。仓库中不包含模型文件和运行日志。
 - 现有端点执行搬运、COPY、GEMV、量化、解包、反量化、归一化、RoPE 和逐元素操作。六种实验性本地操作为 `unit_offset`、`causal_conv4_silu`、`delta_coefficients`、`delta_unit`、`delta_tile`、`sigmoid_gate`，只读写声明的池内操作数。单独计数，不赋予 v0.1 指令号。故 `v01_loadable` 和 `frame_replayable` 均为 false，`sim_time_ns` 为 null。运行时单批单指令同步完成，未建立 Qwen 并发和成本模型。DDR 计数不含初始装载、宿主诊断快照和参考比较。以上数据不能推断实板速率或固件已支持 Qwen。
+
+## Qwen3.5 独立 token 生成与投影分组
+
+`266bd16` 新增 `siant-qwen-generate`。输入为十进制 token ID，范围 0–248319，无自动 BOS、分词和解码。生成模式只读取 25 个快照中的权重和尺度，逐层诊断采集关闭。运行只需原生引擎和 Python 标准库。可选独立参考使用 `tools/reference/requirements.txt` 的 Python 与锁定 F32 快照，重新量化权重并在 CPU 重算全部位置。
+
+```sh
+cmake --build build/release --parallel 4 --target siant-qwen-generate
+build/release/bin/siant-qwen-generate \
+  --stack out/models/qwen-decoder-w8a8-v1 --prompt-ids 760,6511,314,9338,369 \
+  --max-new-tokens 4 --context 8 --projection group --save-logits \
+  --wire-log --output runs/qwen-france
+python3 -B tests/simulator/qwen_bounded.py runs/qwen-france
+"$PY" -B tests/simulator/qwen_greedy_reference.py --decoder out/models/qwen-decoder-v1 \
+  --run runs/qwen-france > runs/qwen-france/reference-check.json
+```
+
+- 最后一个提示 token 的 logits 产生第一个输出。最大有限值并列时选最小 ID。默认在采样出 248044 后停止，支持 `--eos-id` 和 `--no-eos`。输入中的同值 ID 不导致停止。`--max-new-tokens 0` 只做 prefill。提示长度加上最多回灌的输出数不得超过上下文，最后一个采样 ID 不再回灌。
+- Host 仅在位置提交后读取一次完整 logits，每位置 993,280 B，在 `host_logits_read_bytes` 单列。设备 `external_tensor_bytes` 仅统计 PREFETCH 和 FLUSH，含重试。按需流式导出 `logits.bin`，按位置和词表索引递增，小端 binary32。原始 `result.json` 为 `numeric_checked=false`，参考检查独立输出，保留首差和完整向量摘要。
+- 纯合成 `p6.qwen_generate` 用完整 24 层及词表维度的稀疏零矩阵和人工指定的共享嵌入行，检查并列值、两个 EOS、边界 ID、上下文、输出目录、状态撤销和物理帧。可选 `p6.qwen_generate_{w8a8,w4a8}_assets` 需要 `SIANT_REFERENCE_PYTHON`、`SIANT_QWEN_DECODER_DIR` 及相应量化快照目录。
+- 锁定 tokenizer 对 `The capital of France is` 给出上述 5 个 ID。W8A8 生成 `[11751,13,198,760]`，即 ` Paris.\nThe`。W4A8 生成 `[279,6511,314,9338]`，即 ` the capital of France`。各自的 1,986,560 个 binary32 与同精度独立参考逐字节相等。另一段 `A small gear` 在两种精度下都生成 ` with a radius of`，各 1,489,920 个值完全相同。W8A8 对 8 个提示 ID 在位置 7 输出头完成后中断重试，实际计算到 11 个位置，2,731,520 个值与重算结果完全相同。以上是定点样例，不能推断总体质量。
+- `--projection tile` 为原始默认，每个权重片都读取行尺度并写回结果。显式 `group` 在 QUANTIZE 完成后复用 24 KiB AXI 输入区放置连续行尺度，在 24 KiB 输出区合并最多 6,144 行。DTCM 仍保留本次完整激活码和尺度。每个组采用整数个原始权重片，最后一组按实际长度传输。组大于窗口时按窗口容量分次搬运。两种入口都支持分组，逐层和普通位置模式拒绝此选项。
+- 8 个位置、每扇窗口 64 KiB、32 列状态片时，W8A8 的真实请求由 987,757 降至 535,877，W4A8 由 745,549 降至 445,349，分别减少 45.75% 与 40.27%。两者各有 1,816 个输出组，执行投影 MAC 数均为 6,015,156,224。逐对象 DDR 读写量、池预留、权重块数、所有 logits 均与原方案逐字节相等。跨精度的算术工作量相同，指令和传输量分别计。该对照只验证报文缩减，不预测实板速度。
+- 带中断的 W4A8 小窗口样例中，原始 1,463,174 个请求应答对在显式 `tile` 下逐字节重现，切换至 `group` 后为 780,209。W8A8 4 KiB 极限窗口下，14,859,312 对降至 6,840,702 对。两轮的全部检查点、DDR 流量和重试过程的字节数各自与原始模式完全一致。

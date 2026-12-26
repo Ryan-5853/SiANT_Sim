@@ -259,7 +259,10 @@ struct Run {
 int main(int argc, char** argv) {
     try {
         constexpr int common = 7 + 2 * (layer_count + 1);
-        require(argc == common || argc == common + 6 || argc == common + 9, "use siant-qwen-layer --help");
+        const bool grouped = (argc == common + 7 || argc == common + 10) &&
+                             std::string_view(argv[argc - 1]) == "group";
+        const int count = argc - static_cast<int>(grouped);
+        require(count == common || count == common + 6 || count == common + 9, "use siant-qwen-layer --help");
         const auto ids = numbers(argv[1]);
         Interruption target;
         if (std::string_view(argv[3]) != "-") {
@@ -276,7 +279,7 @@ int main(int argc, char** argv) {
         }
         if (argc > common)
             return run_bounded(ids, number(argv[2]), precision(argv[6]), target, argv + 7, argv + common,
-                               argc == common + 9 ? argv + common + 6 : nullptr);
+                               count == common + 9 ? argv + common + 6 : nullptr, grouped);
         Run run(static_cast<Index>(ids.size()), number(argv[2]), precision(argv[6]), argv + 7);
         run.interruption = target;
         run.evaluate(ids);

@@ -294,6 +294,15 @@ def audit(directory):
     require(report["status"] == "OK" and report["execution"] == "bounded"
             and not d["frame_replayable"] and not d["v01_loadable"] and d["wire_version"] == "0.1"
             and report["isa_version"] is None and report["sim_time_ns"] is None, "scope")
+    manifest = read(directory / "manifest.json")
+    mode = manifest.get("projection", "tile")
+    require(report.get("projection", "tile") == mode and mode in ("tile", "group"),
+            "projection policy")
+    if "projection_groups" in report:
+        groups, peak = report["projection_groups"], report["max_projection_group_rows"]
+        require(0 < groups <= report["projection_tiles"] and 0 < peak <= 6144, "projection groups")
+        if mode == "tile":
+            require(groups == report["projection_tiles"] and peak <= 128, "tile grouping")
     layout = (directory / "layout.json").read_bytes()
     require(hashlib.sha256(layout).hexdigest() == report["layout_sha256"], "layout digest")
     for kind in ("ddr", "axi", "dtcm"):
