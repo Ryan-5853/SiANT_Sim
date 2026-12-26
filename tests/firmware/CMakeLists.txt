@@ -56,3 +56,13 @@ target_link_libraries(siant-fw-compute PRIVATE siant_fw_compute)
 add_test(NAME firmware.compute COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_compute.py"
          "$<TARGET_FILE:siant-fw-compute>" -v)
 set_tests_properties(firmware.compute PROPERTIES LABELS "firmware;offline;fw-runtime;fw-compute" TIMEOUT 90)
+set(SIANT_FW_QEMU_ROOT "" CACHE PATH "Extracted Jammy QEMU 6.2.0 mps2-an500 package tree")
+if(SIANT_FW_BUILD_TESTS)
+  add_test(NAME firmware.compute_arm COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_m7.py")
+  set_tests_properties(firmware.compute_arm PROPERTIES LABELS "firmware;offline;fw-build;fw-compute" TIMEOUT 90)
+endif()
+if(SIANT_FW_QEMU_ROOT)
+  add_test(NAME firmware.compute_qemu COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_m7.py"
+           "$<TARGET_FILE:siant-fw-compute>" "${SIANT_FW_QEMU_ROOT}")
+  set_tests_properties(firmware.compute_qemu PROPERTIES LABELS "firmware;offline;fw-build;fw-compute;fw-qemu" TIMEOUT 120)
+endif()

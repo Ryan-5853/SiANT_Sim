@@ -6,7 +6,7 @@ import sys
 import unittest
 import zlib
 
-DRIVER = sys.argv.pop(1)
+DRIVER = sys.argv.pop(1) if __name__ == '__main__' else None
 X, Y, D, S = 0x01000000, 0x01020000, 0x01028000, 0x02000000
 
 
