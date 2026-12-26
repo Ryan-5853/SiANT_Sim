@@ -51,6 +51,18 @@ class Check(unittest.TestCase):
         finally:
             self.files[key.split(".")[0]].write_bytes(original)
 
+    def test_doctor_rejects_incompatible_arguments(self):
+        path = self.work / "forbidden"
+        for option in ("--output", "--fault", "--target", "--cube-db", "--input"):
+            with self.subTest(option=option):
+                result = subprocess.run([CLI, "doctor", option, path], cwd=self.work,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                error = json.loads(result.stderr)["error"]
+                self.assertEqual((error["code"], error["field"]), ("ARGUMENT", "doctor"))
+                self.assertFalse(path.exists())
+
     def test_documented_shell_syntax(self):
         for name in ("docs/progress/firmware.md", "firmware/h723/README.md"):
             text = (ROOT / name).read_text(encoding="utf-8")

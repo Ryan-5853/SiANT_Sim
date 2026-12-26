@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Linux offline firmware CLI."""
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from project import build, enable_ram_selftest, generate, identity, protect_proj
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False, description="SiANT H723 合成命令板离线工具，不连接设备")
-    parser.add_argument("action", choices=["check", "generate", "build", "build-selftest", "mock-stage", "preview",
+    parser.add_argument("action", choices=["doctor", "check", "generate", "build", "build-selftest", "mock-stage", "preview",
                                            "preview-project", "import-ioc", "verify-st",
                                            "audit-build", "rehearse", "verify-cubemx"])
     parser.add_argument("--target", type=Path, help="目标 JSON")
@@ -22,6 +23,18 @@ def main():
     parser.add_argument("--cube-db", type=Path, help="本机 STM32CubeMX 6.18.1 的 db 子目录")
     args = parser.parse_args()
     try:
+        if args.action == "doctor":
+            if any(x is not None for x in (args.output, args.fault, args.target, args.cube_db)):
+                raise Invalid("ARGUMENT", "doctor", "环境检测只接受 --vendor-root 和 --input")
+            if args.input is not None and args.vendor_root is None:
+                raise Invalid("ARGUMENT", "doctor", "核验已有 HAL 工程须同时指定 --vendor-root")
+            doctor = Path(__file__).resolve().parents[1] / "boards/doctor.py"
+            command = [sys.executable, "-B", doctor]
+            if args.vendor_root is not None:
+                command.append(f"--vendor-root={args.vendor_root}")
+            if args.input is not None:
+                command.append(f"--input={args.input}")
+            return subprocess.run(command, stdin=subprocess.DEVNULL, check=False).returncode
         if args.action == "verify-cubemx":
             from cubemx import verify_cube
             if args.target or args.fault is not None:
