@@ -121,8 +121,61 @@ function ramEvidence(boot) {
   return card;
 }
 
+function ospiEvidence(data) {
+  const card = el('div', null, 'cube-report cube-ospi');
+  const status = el('div', null, 'cube-stages');
+  const binding = data.binding;
+  const origin = el('div', null, 'cube-origin');
+  origin.append(el('strong', data.part + ' · ' + data.package + ' · Linux CubeMX ' + data.cube),
+    el('p', '八线 OSPI 资源实验 · RX' + data.settings.rx_stream + ' · 独立只读归档。当前原生预览和导入文件不参与本次验证。'));
+  status.append(badge('资源工程', '已链接', true),
+    badge('M7 模型', binding ? binding.double_probe ? '绑定检查通过' : '旧版 · 证据不全' : '无报告',
+      !!binding?.double_probe),
+    badge('物理协议', '未确定'), badge('实板验证', '未验证'));
+  card.append(origin, status, el('p', '未访问外部器件，未测带宽。此配置只说明外设资源分配，无法证明走线、存储器型号或板级通信。', 'cube-caution'));
+  if (binding && !binding.resource_digest_bound) card.append(el('p',
+    '旧版证据仅通过厂商源码树与 .ioc 摘要关联，未直接绑定资源报告。未记录双精度指令与两次复跑一致性。', 'cube-caution'));
+  card.append(facts([
+    ['控制器', data.controller + ' · OCTOSPIM P' + data.manager_port + ' · IO0–7 / CLK / NCS · 无 DQS'],
+    ['标称总线时钟', `D1HCLK ${data.kernel_hz / 1e6} MHz ÷ ${data.prescaler} = ${data.bus_hz / 1e6} MHz`],
+    ['地址位数', data.device_address_bits + ' 位 · 配置值'],
+    ['MDMA', '通道 ' + data.mdma_channel + ' · 请求 ' + data.mdma_request + ' · OCTOSPI1_FIFO_TH'],
+    ['中断', 'OSPI 与 MDMA 中断均关闭'],
+    ['命令串口', 'USART3 · PD9 / PD8 · DMA1 RX' + data.settings.rx_stream + ' / TX1'],
+    ['源码与编译', `HAL ${data.hal_checks} 项 · Arm ${data.arm_checks} 项 · SysTick 已核对`],
+    ['生成日志', `警告 ${data.warnings} · 导入提示 ${data.import_notices} · 离线目录错误 ${data.offline_catalog_errors}`],
+  ]));
+  const build = data.resource_build;
+  card.append(section('资源工程 · 不含命令运行时', facts([
+    ['固件包', data.firmware], ['Flash', num(build.flash_bytes) + ' B'],
+    ['数据与 BSS', num(build.ram_data_bss_bytes) + ' B'], ['清洁重建', 'BIN 和 HEX 一致'],
+    ['缓存适配器', '仅编译检查'], ['供应商树 SHA-256', data.vendor_tree_sha256],
+    ['输入 .ioc', data.seed_sha256], ['生成 .ioc', data.ioc.sha256], ['引脚表', data.pinout_sha256],
+    ['资源报告', data.evidence_sha256], ['资源 ELF', build.elf_sha256],
+    ['资源 BIN', build.bin_sha256], ['资源 HEX', build.hex_sha256],
+  ])), pins(data));
+  if (binding) {
+    const errors = binding.rejected;
+    card.append(section('M7 模拟绑定 · 临时测试镜像 · 6 项拒绝检查', facts([
+      ['运行范围', 'Cortex-M7 · 合成 MMIO · 无外部访问'],
+      ['资源报告', binding.resource_digest_bound ? '原始字节摘要已绑定' : '旧版 · 仅关联厂商树和 .ioc'],
+      ['内核指令', binding.double_probe ?? '旧版 · 未记录'],
+      ['重复启动', binding.repeat_matched ? '两次独立输出一致' : '未核对'],
+      ['命令与 RAM', `${binding.frames} 帧 · DMA 回绕 ${binding.turns} 次 · 自检掩码 ${binding.self_test}`],
+      ['复用寄存器', 'OSPIM PCR1 ' + address(binding.checked.ospim_pcr1)],
+      ['预期拒绝码', `时钟源 ${errors.kernel_source} · OSPI 中断 ${errors.ospi_irq} · MDMA 中断 ${errors.mdma_irq} · 分频 ${errors.prescaler} · 请求 ${errors.request} · FIFO ${errors.fifo}`],
+      ['临时 Flash', num(binding.flash_bytes) + ' B'],
+      ['栈堆后 DTCM', num(binding.dtcm_free_after_stack_heap) + ' B · 已扣对齐占位'],
+      ['测试构建标识', binding.build_id], ['临时 BIN', binding.bin_sha256],
+      ['绑定报告', binding.report_sha256],
+    ]), el('p', '此镜像仅用于模型测试。网页核对归档摘要，未读取或下发任何固件。')));
+  }
+  return card;
+}
+
 export function cubeEvidence(data, candidate, rebuild) {
   if (data.reports) return reportChoices(data.reports, candidate, rebuild);
+  if (data.kind === 'cubemx-ospi-resources') return ospiEvidence(data);
   const card = el('div', null, 'cube-report');
   if (!data.available) {
     card.append(el('strong', '未载入 Linux CubeMX 证据'),

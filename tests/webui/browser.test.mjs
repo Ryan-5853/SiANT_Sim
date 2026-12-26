@@ -14,6 +14,7 @@ import { designFixture } from './design-fixture.mjs';
 import { costFixture } from './cost-fixture.mjs';
 import { calibrationFixture } from './calibration-fixture.mjs';
 import { cubeBundle } from './cubemx-fixture.mjs';
+import { ospiFixture } from './ospi-fixture.mjs';
 
 import { fixtureRunner } from './rebuild-fixture.mjs';
 import { checkRebuildPage } from './rebuild-flow.mjs';
@@ -1029,6 +1030,48 @@ test('target history links archived deployment, observation receipts and termina
   await page.locator('#job-summary').filter({ hasText: '已完成' }).waitFor();
   assert.equal(await page.locator('#job-selector').inputValue(), job.job_id);
   assert.equal(cluster.cursor, cursor);
+});
+
+test('OSPI CubeMX resources and M7 read-only evidence stay separate on desktop and mobile', async t => {
+  const cubeReport = process.env.SIANT_WEBUI_OSPI || ospiFixture(t).directory;
+  const { page } = await open(t, 1440, 970, undefined, '', { cubeReport });
+  await page.locator('#open-configuration').click();
+  await page.locator('#cube-tab').click();
+  const view = page.locator('.cube-ospi');
+  await view.filter({ hasText: '绑定检查通过' }).waitFor();
+  assert.equal(await page.locator('.rebuild').count(), 0);
+  const text = await view.innerText();
+  for (const pattern of [/未确定/, /未验证/, /未测带宽/, /65 MHz/, /通道 0 · 请求 22/]) assert.match(text, pattern);
+  const model = page.locator('.cube-section').filter({ hasText: 'M7 模拟绑定' });
+  await model.locator('summary').click();
+  const proof = await model.innerText();
+  for (const pattern of [/两次独立输出一致/, /vcvt\.f64\.f32/, /7,168 B/]) assert.match(proof, pattern);
+  await page.locator('#configuration').evaluate(el => el.scrollTop = 0);
+  await capture(page, 'cubemx-ospi');
+  await model.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture(page, 'cubemx-ospi-proof');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.cube-choices button').last().click();
+  await view.filter({ hasText: 'RX2' }).waitFor();
+  await page.locator('#configuration').evaluate(el => el.scrollTop = 0);
+  await capture(page, 'cubemx-ospi-mobile');
+  const pins = page.locator('.cube-section').filter({ hasText: '封装引脚' });
+  await pins.locator('summary').click();
+  await pins.evaluate(el => el.scrollIntoView({ block: 'start' }));
+  assert.match(await pins.innerText(), /PG6/);
+  assert.equal(await page.locator('#configuration').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  await capture(page, 'cubemx-ospi-pins-mobile');
+});
+
+test('OSPI legacy evidence warns about the weaker link without a binding claim', async t => {
+  const cubeReport = process.env.SIANT_WEBUI_OSPI_LEGACY || ospiFixture(t, false).directory;
+  const { page } = await open(t, 1440, 970, undefined, '', { cubeReport });
+  await page.locator('#open-configuration').click();
+  await page.locator('#cube-tab').click();
+  const view = page.locator('.cube-ospi');
+  await view.filter({ hasText: '未直接绑定资源报告' }).waitFor();
+  assert.doesNotMatch(await view.innerText(), /绑定检查通过|两次独立输出一致/);
+  await capture(page, 'cubemx-ospi-legacy');
 });
 
 test('CubeMX RAM evidence remains read-only with F32 results and DTCM alignment', async t => {

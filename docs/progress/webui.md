@@ -429,6 +429,14 @@ Linux 已用两份离线仿真的贪心解码结果与独立参考完成核对�
 
 `--simulation` 支持单独的 `siant-row-fit-v1`，仅限 W4A8 与 `row-symmetric-rne-fitted-w4-v1`。`row_fit` 必须记录版本 1、语料、步长和 F32 源映像三种摘要，不能同时声明通道均衡。已附独立参考时需匹配清单字段和三个紧凑文件摘要。网页不会读取权重或原始文本。可设置 `SIANT_WEBUI_ROW_W4A8` 指向对应独立校验目录并运行 `node --test --test-name-pattern='W4 row|row-fitted decoder' tests/webui/{reference,browser}.test.mjs`。截图为 `tests/webui/test-results/simulation-row-fit.png` 和 `simulation-row-fit-mobile.png`。
 
+## Linux CubeMX · OSPI 资源与模型归档
+
+`node apps/manager/server.mjs --cubemx-report <ospi-v2目录>` 在启动时只读 `resource-boot.json` 和固定的 `ospi-rx0`、`ospi-rx2` 两份 `ospi-resources.json`，也可只载入其一的资源目录。配置页的 CubeMX 页签列出八线、时钟、片选共 10 个封装引脚，以及无 DQS、D1HCLK 四分频、MDMA 通道 0 请求 22、两个中断关闭和原有命令串口分配。65 MHz 是配置时钟，接口协议、板级走线、器件及带宽均未验证。
+
+- 资源工程核对生成和链接记录、SysTick 源码检查与清洁重建的 BIN/HEX 一致性。该工程不含命令运行时，不参与网页重建。
+- 独立 M7 模拟绑定使用临时测试镜像，核对资源报告原始字节摘要、厂商树与生成 .ioc、模型编号、双精度指令、复跑一致性、六项拒绝检查、RAM 自检、对齐后的 DTCM 余量和临时 BIN。模型只访问合成 MMIO。旧 `ospi-v1` 缺少资源报告直接绑定、独立指令与复跑记录，界面保留明确提示。
+- 可设置 `SIANT_WEBUI_OSPI`、`SIANT_WEBUI_OSPI_LEGACY` 指向对应正式归档，再运行 `node --test --test-name-pattern='OSPI' tests/webui/{ospi,browser}.test.mjs`。不设置时使用离线夹具。截图在 `tests/webui/test-results/cubemx-ospi*.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

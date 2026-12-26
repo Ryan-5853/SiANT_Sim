@@ -1,5 +1,6 @@
 import { basename, dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { ospiBoot, ospiResource, readOSPIBundle, readOSPIResources } from './ospi-report.mjs';
 import { hasEntry, inChild, inDirectory, nonnegative, object, readJSON } from './report-files.mjs';
 
 const sha = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
@@ -246,7 +247,15 @@ export function loadCubeReport(path) {
     const file = basename(path);
     if (file === generated) return inDirectory(dirname(path), readResources);
     if (file === bootLog) return inDirectory(dirname(path), bundle);
-    return inDirectory(path, dir => hasEntry(dir, bootLog) ? bundle(dir) : readResources(dir));
+    if (file === ospiResource) return inDirectory(dirname(path), readOSPIResources);
+    if (file === ospiBoot) return inDirectory(dirname(path), dir => readOSPIBundle(dir, memoryLayout));
+    return inDirectory(path, dir => {
+      const present = [generated, bootLog, ospiResource, ospiBoot].filter(name => hasEntry(dir, name));
+      requireReport(present.length === 1, 'report_type');
+      if (present[0] === ospiBoot) return readOSPIBundle(dir, memoryLayout);
+      if (present[0] === ospiResource) return readOSPIResources(dir);
+      return present[0] === bootLog ? bundle(dir) : readResources(dir);
+    });
   } catch (error) {
     if (error.message?.startsWith('Linux CubeMX')) throw error;
     throw new Error('Linux CubeMX 离线报告无法读取，请检查文件、目录与摘要格式');
