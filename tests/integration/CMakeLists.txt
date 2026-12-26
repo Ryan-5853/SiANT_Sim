@@ -32,6 +32,10 @@ endif()
 
 set(SIANT_REFERENCE_PYTHON "" CACHE FILEPATH "Linux Python with tools/reference/requirements.txt")
 if(SIANT_REFERENCE_PYTHON)
+    add_test(NAME p6.qwen_quant_rules
+        COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_qwen_quant.py")
+    set_tests_properties(p6.qwen_quant_rules PROPERTIES
+        LABELS "p6;reference" TIMEOUT 45 ENVIRONMENT "OPENBLAS_NUM_THREADS=1")
     add_test(NAME p5.reference_contract
         COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_oracle.py")
     set_tests_properties(p5.reference_contract PROPERTIES LABELS "p5;reference" TIMEOUT 30)
@@ -55,6 +59,15 @@ add_test(NAME p6.qwen_storage
 set_tests_properties(p6.qwen_storage PROPERTIES LABELS "p6;model-format" TIMEOUT 30)
 set(SIANT_QWEN_SOURCE "" CACHE PATH "Optional pinned source for the Qwen text census")
 set(SIANT_QWEN_FIXTURES "" CACHE PATH "Optional full 24-layer reference with head/manifest.json")
+set(SIANT_QWEN_CHECK_PYTHON "" CACHE FILEPATH "Python with CPU torch for the independent weight check")
+set(SIANT_QWEN_QUANT_IMAGES "" CACHE PATH "Parent of qwen-decoder-{w8a8,w4a8}-v1")
+if(SIANT_QWEN_QUANT_IMAGES AND SIANT_QWEN_CHECK_PYTHON AND SIANT_QWEN_SOURCE)
+    add_test(NAME p6.qwen_quant_weights
+        COMMAND "${SIANT_QWEN_CHECK_PYTHON}" -B "${suite}/check_qwen_quant.py"
+                --source "${SIANT_QWEN_SOURCE}" --images "${SIANT_QWEN_QUANT_IMAGES}")
+    set_tests_properties(p6.qwen_quant_weights PROPERTIES LABELS "p6;reference;model-assets"
+        TIMEOUT 360 RUN_SERIAL TRUE ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=2;HF_HUB_OFFLINE=1")
+endif()
 if(SIANT_QWEN_SOURCE OR SIANT_QWEN_FIXTURES)
     set(check_qwen_args "")
     if(SIANT_QWEN_SOURCE)
