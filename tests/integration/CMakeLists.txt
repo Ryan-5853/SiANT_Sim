@@ -28,9 +28,15 @@ if(SIANT_TEST_WEBUI)
     add_test(NAME integration.report
         COMMAND "${SIANT_NODE}" "${suite}/check_report.mjs" ${endpoint_drivers})
     set_tests_properties(integration.report PROPERTIES LABELS "ui-state;integration" TIMEOUT 45)
+    if(SIANT_TEST_FIRMWARE)
+        add_test(NAME integration.recovery
+            COMMAND "${SIANT_NODE}" "${suite}/check_recovery.mjs")
+        set_tests_properties(integration.recovery PROPERTIES
+            LABELS "integration;ui-jobs;fw-mock" TIMEOUT 60)
+    endif()
     add_test(NAME webui.offline
         COMMAND "${SIANT_NPM}" test --prefix "${PROJECT_SOURCE_DIR}/apps/manager")
     set_tests_properties(webui.offline PROPERTIES
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-        LABELS "ui-state;ui-session;offline" TIMEOUT 180)
+        LABELS "ui-state;ui-session;ui-jobs;offline" TIMEOUT 180)
 endif()
