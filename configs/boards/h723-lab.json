@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "board_id": "h723-lab",
+  "revision": "A",
+  "synthetic": true,
+  "device": {
+    "part": "STM32H723ZET6",
+    "package": "LQFP144",
+    "supply": "LDO",
+    "vdd_mv": 3300,
+    "silicon_revision": "unverified"
+  },
+  "clock": {
+    "source": "HSE",
+    "hse_hz": 25000000,
+    "bypass": false,
+    "pll1": {
+      "m": 5,
+      "n": 104,
+      "p": 1
+    },
+    "pll2": {
+      "m": 5,
+      "n": 96,
+      "q": 4
+    },
+    "ahb_div": 2,
+    "apb_div": 2,
+    "vos": "VOS0",
+    "boost": false,
+    "flash_latency": 4,
+    "uart_source": "PLL2_Q"
+  },
+  "debug": {
+    "swdio": "PA13",
+    "swclk": "PA14",
+    "reset": "NRST"
+  },
+  "reserved_pins": {},
+  "wiring": {},
+  "command": {
+    "instance": "USART3",
+    "tx": {
+      "pin": "PD8",
+      "af": 7
+    },
+    "rx": {
+      "pin": "PD9",
+      "af": 7
+    },
+    "baud": 3000000,
+    "format": "8N1",
+    "oversampling": 16,
+    "prescaler": 1,
+    "max_error_ppm": 10000,
+    "timeout_ms": 20,
+    "irq_priority": 5
+  },
+  "dma": {
+    "rx": {
+      "controller": "DMA1",
+      "stream": 0,
+      "request": "DMA_REQUEST_USART3_RX",
+      "memory": "SRAM2",
+      "offset": 0,
+      "bytes": 2048,
+      "irq_priority": 5
+    },
+    "tx": {
+      "controller": "DMA1",
+      "stream": 1,
+      "request": "DMA_REQUEST_USART3_TX",
+      "memory": "SRAM2",
+      "offset": 2048,
+      "bytes": 64,
+      "irq_priority": 5
+    }
+  },
+  "memory": {
+    "partition": "00",
+    "flash_origin": 134217728,
+    "flash_bytes": 524288,
+    "reserved_sectors": []
+  }
+}

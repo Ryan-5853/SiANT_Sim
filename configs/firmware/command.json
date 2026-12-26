@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "profile": "command",
+  "backend": "native",
+  "isa": "0.1",
+  "optimization": "-Os",
+  "axi_pool_bytes": 262144,
+  "dtcm_pool_bytes": 98304,
+  "stack_bytes": 16384,
+  "cache": "off"
+}
