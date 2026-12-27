@@ -32,6 +32,21 @@ add_test(NAME p5.greedy_teacher
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_greedy_teacher.py")
 set_tests_properties(p5.greedy_teacher PROPERTIES LABELS "p5;reference;integration" TIMEOUT 30)
 
+set(SIANT_CONTEXT_FORCED_DIR "" CACHE PATH "Six SmolLM2 forced context archives")
+set(SIANT_CONTEXT_GREEDY_DIR "" CACHE PATH "Six SmolLM2 greedy context archives")
+set(SIANT_CONTEXT_TEACHER "" CACHE FILEPATH "HF greedy and conditional predictions on these archives")
+if(SIANT_CONTEXT_FORCED_DIR OR SIANT_CONTEXT_GREEDY_DIR OR SIANT_CONTEXT_TEACHER)
+    if(NOT (SIANT_CONTEXT_FORCED_DIR AND SIANT_CONTEXT_GREEDY_DIR AND SIANT_CONTEXT_TEACHER))
+        message(FATAL_ERROR "Context evidence needs both archive roots and the teacher report")
+    endif()
+    add_test(NAME p5.context_archive
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_context_archive.py"
+            --forced "${SIANT_CONTEXT_FORCED_DIR}" --greedy "${SIANT_CONTEXT_GREEDY_DIR}"
+            --teacher "${SIANT_CONTEXT_TEACHER}")
+    set_tests_properties(p5.context_archive PROPERTIES
+        LABELS "p5;reference;model-assets;integration" TIMEOUT 600 RUN_SERIAL TRUE)
+endif()
+
 set(SIANT_MODEL_DIR "" CACHE PATH "Optional directory of verified f32, w8a8 and w4a8 images")
 if(SIANT_MODEL_DIR)
     foreach(precision IN ITEMS f32 w8a8 w4a8)

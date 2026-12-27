@@ -86,5 +86,41 @@ class Binding(unittest.TestCase):
                     self.fixture(Path(tmp), ref_change={k: v})
 
 
+class Archives(unittest.TestCase):
+    def test_timing_contract(self):
+        import check_context_archive as archive
+        full = dict(mode="full", executed_numeric=True, numeric_checked=False, numeric_valid=None,
+                    generated_ids=[4, 5], replayed_ids=[], positions=[1, 2], wall_time_ns=10, sim_time_ns=100)
+        timing = dict(full, mode="timing", executed_numeric=False, generated_ids=[], replayed_ids=[4, 5],
+                      wall_time_ns=2)
+        archive.trajectory(full, timing)
+        for name, value in (("mode", "full"), ("executed_numeric", True), ("positions", [1, 1]),
+                            ("numeric_valid", True), ("sim_time_ns", 101)):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                archive.trajectory(full, dict(timing, **{name: value}))
+
+    def test_prediction_rows(self):
+        import check_context_archive as archive
+        score = dict(logits_sha256="7"*64, min_gap_index=1, min_gap=0.0, exact_ties=1, top1=[5, 1])
+        self.assertEqual(archive.prediction(score, 2), [5, 1])
+        for name, value in (("top1", [5]), ("top1", [5, -1]), ("top1", [5, 49152]), ("min_gap", -1),
+                            ("min_gap", float("inf")), ("exact_ties", 0), ("min_gap_index", 2)):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                archive.prediction(dict(score, **{name: value}), 2)
+
+    def test_feedback_offset(self):
+        import check_context_archive as archive
+        inputs = greedy.PROMPT+[22]
+        points = [dict(position=i, input_id=value, numeric_valid=True, first_mismatch=None,
+                       differing_binary32=0, elements=147072, reference_greedy=dict(id=token),
+                       greedy=dict(id=token)) for i, (value, token) in
+                  enumerate(zip(inputs, [10, 11, 12, 13, 22, 0], strict=True))]
+        archive.samples(points, inputs, [22, 0])
+        for bad in (points[:-1], points[:4]+[dict(points[4], greedy=dict(id=21))]+points[5:],
+                    points[:-1]+[dict(points[-1], position=4)], points[:-1]+[dict(points[-1], differing_binary32=1)]):
+            with self.assertRaises(ValueError):
+                archive.samples(bad, inputs, [22, 0])
+
+
 if __name__ == "__main__":
     unittest.main()
