@@ -231,6 +231,28 @@ add_test(NAME integration.link_map
 set_tests_properties(integration.link_map PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
 set(SIANT_H723_SUITE "" CACHE PATH "Optional complete eight-project Linux HAL archive")
 set(SIANT_FEEDBACK_RUNS "" CACHE PATH "Optional live five-route reference archive (runs directory)")
+set(SIANT_NATIVE_ORACLE_PYTHON "" CACHE FILEPATH "Optional CPU-only Transformers 4.52.4 environment")
+set(SIANT_NATIVE_MODEL_SOURCE "" CACHE PATH "Local, locked SmolLM2 BF16 source")
+if(SIANT_NATIVE_ORACLE_PYTHON AND SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_RUNS AND SIANT_CONTEXT_GREEDY_DIR)
+    # Passing these checks reproduces the historical deviations. It does
+    # not make the native Transformers tolerance check pass.
+    set(d5_digest "3ea52ccb0fc43b5c40b4d56837d64df7e9cede892c8136ed5e14da63debdcf85")
+    set(d5_report "${SIANT_FEEDBACK_RUNS}/d5-native-512/comparison.json")
+    add_test(NAME integration.native_report
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${PROJECT_SOURCE_DIR}/tests/simulator/native_long.py"
+            --report "${d5_report}" --sha256 "${d5_digest}" --negative)
+    set_tests_properties(integration.native_report PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 90)
+    add_test(NAME integration.native_witness
+        COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${PROJECT_SOURCE_DIR}/tests/simulator/native_long_numbers.py"
+            --source "${SIANT_NATIVE_MODEL_SOURCE}" --runs "${SIANT_FEEDBACK_RUNS}")
+    add_test(NAME integration.native_capture
+        COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/test_native_capture.py"
+            --source "${SIANT_NATIVE_MODEL_SOURCE}" --runs "${SIANT_FEEDBACK_RUNS}"
+            --greedy "${SIANT_CONTEXT_GREEDY_DIR}" --sha256 "${d5_digest}")
+    set_tests_properties(integration.native_capture integration.native_witness PROPERTIES
+        LABELS "p5;integration;model-assets;reference" RUN_SERIAL TRUE TIMEOUT 900
+        ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1;HF_HUB_OFFLINE=1;TRANSFORMERS_OFFLINE=1")
+endif()
 if(SIANT_FEEDBACK_RUNS)
     if(NOT SIANT_H723_SUITE)
         message(FATAL_ERROR "Archived feedback checks require the matching SIANT_H723_SUITE")
