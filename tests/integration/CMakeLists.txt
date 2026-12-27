@@ -267,6 +267,7 @@ set_tests_properties(integration.link_map PROPERTIES LABELS "fw-config;integrati
 set(SIANT_H723_SUITE "" CACHE PATH "Optional complete eight-project Linux HAL archive")
 set(SIANT_FEEDBACK_RUNS "" CACHE PATH "Optional live five-route reference archive (runs directory)")
 set(SIANT_NATIVE_ORACLE_PYTHON "" CACHE FILEPATH "Optional CPU-only Transformers 4.52.4 environment")
+set(SIANT_DOUBLE_REPORT "" CACHE FILEPATH "Optional double-precision controls for the native F32 path")
 set(SIANT_NATIVE_MODEL_SOURCE "" CACHE PATH "Local, locked SmolLM2 BF16 source")
 if(SIANT_NATIVE_ORACLE_PYTHON AND SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_RUNS AND SIANT_CONTEXT_GREEDY_DIR)
     # Passing these checks reproduces the historical deviations. It does
@@ -284,6 +285,21 @@ if(SIANT_NATIVE_ORACLE_PYTHON AND SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_R
         COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/test_native_capture.py"
             --source "${SIANT_NATIVE_MODEL_SOURCE}" --runs "${SIANT_FEEDBACK_RUNS}"
             --greedy "${SIANT_CONTEXT_GREEDY_DIR}" --sha256 "${d5_digest}")
+    if(SIANT_MODEL_DIR AND SIANT_DOUBLE_REPORT)
+        set(double_sha "95d8d02c0994d8a6a0d2bceac1c853415a787a17ea44643a07e53783a8649447")
+        add_test(NAME integration.double_archive
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_native_double.py"
+                --check "${SIANT_DOUBLE_REPORT}" --sha256 "${double_sha}" --native "${d5_report}")
+        set_tests_properties(integration.double_archive PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 90)
+        add_test(NAME integration.double_replay
+            COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/test_native_double.py"
+                --source "${SIANT_NATIVE_MODEL_SOURCE}" --runs "${SIANT_FEEDBACK_RUNS}"
+                --greedy "${SIANT_CONTEXT_GREEDY_DIR}" --manifest "${SIANT_MODEL_DIR}/f32/manifest.json"
+                --expected "${SIANT_DOUBLE_REPORT}" --sha256 "${double_sha}")
+        set_tests_properties(integration.double_replay PROPERTIES
+            LABELS "p5;integration;model-assets;reference" RUN_SERIAL TRUE TIMEOUT 900
+            ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;HF_HUB_OFFLINE=1;TRANSFORMERS_OFFLINE=1")
+    endif()
     set_tests_properties(integration.native_capture integration.native_witness PROPERTIES
         LABELS "p5;integration;model-assets;reference" RUN_SERIAL TRUE TIMEOUT 900
         ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1;HF_HUB_OFFLINE=1;TRANSFORMERS_OFFLINE=1")
