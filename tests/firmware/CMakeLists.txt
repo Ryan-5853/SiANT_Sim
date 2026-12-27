@@ -269,10 +269,12 @@ if(TARGET siant_core)
                    "$<TARGET_FILE:siant-fw-steady-plan>")
   set_tests_properties(firmware.steady PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay" TIMEOUT 90)
   if(SIANT_FW_ST_ROOT AND SIANT_FW_UNICORN_WHEEL AND SIANT_H723_SUITE)
-    add_test(NAME firmware.steady_mmio
-             COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_steady_mmio.py"
-                     "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" "${SIANT_H723_SUITE}")
-    set_tests_properties(firmware.steady_mmio PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay;fw-build"
-                         TIMEOUT 300)
+    foreach(test IN ITEMS steady_mmio steady_ingress)
+      add_test(NAME firmware.${test}
+               COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_${test}.py"
+                       "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" "${SIANT_H723_SUITE}")
+      set_tests_properties(firmware.${test} PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay;fw-build"
+                           TIMEOUT 300)
+    endforeach()
   endif()
 endif()
