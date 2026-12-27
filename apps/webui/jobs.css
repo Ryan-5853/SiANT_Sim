@@ -1,7 +1,7 @@
 #open-jobs { color: var(--primary); }
 #last-job { display: flex; justify-content: flex-start; padding: 12px 20px; color: #1753b4; background: #edf4ff; border-color: #d2e3fb; text-align: left; font-size: 13px; }
-#jobs { width: min(790px, 96vw); max-height: 94dvh; overflow-y: auto; }
-#jobs > .toolbar { border-bottom: 1px solid var(--line); }
+#jobs { width: min(790px, 96vw); max-height: 94dvh; overflow-y: auto; scroll-padding-block: 76px 20px; }
+#jobs > .toolbar { position: sticky; top: 0; z-index: 1; background: white; border-bottom: 1px solid var(--line); }
 #jobs h2 svg { color: var(--primary); }
 #close-jobs { width: 32px; height: 32px; border-radius: 7px; }
 #close-jobs:hover { background: var(--body); }
@@ -48,7 +48,9 @@
   #digest { max-width: 100%; }
 }
 @media (max-width: 560px) {
-  #jobs .toolbar { padding: 10px 14px; }
+  #jobs .toolbar { padding: 10px 12px; gap: 6px; }
+  #jobs .toolbar h2 { gap: 6px; }
+  #jobs .sim { padding-inline: 6px; }
   .job-row { grid-template-columns: 1fr auto; }
   #plan-items .job-row b, #job-items .job-row button { grid-column: 1/-1; justify-self: start; }
   #job-items .job-row button { grid-row: 4; padding-left: 0; }
