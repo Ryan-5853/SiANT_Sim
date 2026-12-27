@@ -208,6 +208,39 @@ class BoundedLab(unittest.TestCase):
                     scan("rx2", **mode)
             self.assertEqual(list(path.iterdir()), [])
 
+    def test_separate_peripherals(self):
+        data = selection()
+        segment = data["segments"][0]
+        for mode in ("pages", "audit", "hooks"):
+            segment.update(mmio=mode)
+            rows = review.plan(data)["canonical-w4a8", "paired"]
+            self.assertEqual(rows[0][2]["mmio"], mode)
+            self.assertNotIn("mmio", rows[1][2])
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                args = root, "canonical-w4a8", "paired"
+                with self.assertRaises(ValueError):
+                    review.path_for(*args, "rx2", "fast")
+                if mode != "hooks":
+                    with self.assertRaises(ValueError):
+                        lab.inventory(*args, ["c"], [(0, 1)], False, False, mode)
+                paths = lab.inventory(*args, ["c", "rx2"], [(0, 1)], False, False, mode)
+                self.assertEqual(paths["c"][0, 1][0].parent.name, "canonical-w4a8-paired-c")
+                suffix = "" if mode == "hooks" else "-"+mode
+                self.assertEqual(paths["rx2"][0, 1][0].parent.name, "canonical-w4a8-paired-rx2"+suffix)
+        for bad in (None, True, "fast", 0):
+            segment.update(mmio=bad)
+            with self.assertRaises(ValueError):
+                review.plan(data)
+        segment.update(mmio="pages")
+        data["segments"].append(dict(segment, mmio="audit", spans=[[32, 16]]))
+        with self.assertRaisesRegex(ValueError, "repeated"):
+            review.plan(data)
+        data["segments"].pop()
+        data["sessions"][0].update(mmio="pages")
+        with self.assertRaisesRegex(ValueError, "unexpected run"):
+            review.plan(data)
+
     def test_lab_assets(self):
         for key in review.ref.NAMES:
             paths = lab.assets(Path("/local"), key)

@@ -175,7 +175,7 @@ def run(args):
                     "firmware.routes", "integration.pin_review_suite", "integration.feedback_arm",
                     "integration.feedback_hal_rx0", "integration.feedback_hal_rx2",
                     "integration.feedback_512_guards", "integration.feedback_512_prefix",
-                    "firmware.resume", "firmware.steady", "firmware.ospi_reset19", "firmware.ospi_handoff19",
+                    "firmware.resume", "firmware.resume_mmio", "firmware.steady", "firmware.ospi_reset19", "firmware.ospi_handoff19",
                     "p6.stream_timing", "integration.stream_comparison",
                     "firmware.steady_mmio", "p5.f32_rows", "p5.f32_rows_m7", "integration.feedback_routes_archive",
                     "integration.resume_reference", "integration.resume_accounting", "integration.resume_c",

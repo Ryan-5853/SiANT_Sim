@@ -51,7 +51,11 @@ def plan(doc):
         require(type(doc[field]) is list, "expected a list of scheduled runs")
         for row in doc[field]:
             extra = {"spans"} if kind == "segment" else {"session", "origin_sha256", "peer", "peer_origin_sha256"}
-            require(type(row) is dict and set(row) == {"key", "schedule", "rx"} | extra, "unexpected run")
+            require(type(row) is dict, "expected a run object")
+            if kind == "segment" and "mmio" in row:
+                extra.add("mmio")
+                require(row["mmio"] in ("hooks", "pages", "audit"), "unknown peripheral model")
+            require(set(row) == {"key", "schedule", "rx"} | extra, "unexpected run")
             name, schedule, rx = row["key"], row["schedule"], row["rx"]
             require(name in ref.NAMES and schedule in ("paired", "pipeline")
                     and type(rx) is int and rx in (0, 2), "bad key, schedule or UART")
@@ -110,7 +114,14 @@ def merged_history(intervals):
         acc.equal(inputs[at], outputs[at], f"packet seam at position {at}")
 
 
-def segments(raw, name, schedule, rx, ctx, seeds, cases, suite, pairs, replay):
+def path_for(cases, name, schedule, backend, mode):
+    require(backend in ("c", "rx0", "rx2") and mode in ("hooks", "audit", "pages"), "transport or MMIO")
+    require(mode == "hooks" or backend != "c", "C does not use emulated MMIO")
+    suffix = "" if mode == "hooks" else "-"+mode
+    return cases/f"{name}-{schedule}-{backend}{suffix}"
+
+
+def segments(raw, name, schedule, rx, ctx, seeds, cases, suite, pairs, replay, mmio="hooks"):
     full, old, _, images = ctx
     records = []
     runtime = None
@@ -118,8 +129,8 @@ def segments(raw, name, schedule, rx, ctx, seeds, cases, suite, pairs, replay):
         leaf = f"{past:03d}-{length:02d}"
         prefix = seeds/name/f"seed-{past}"
         peer = cases/f"{name}-{schedule}-c"/leaf
-        target = cases/f"{name}-{schedule}-rx{rx}"/leaf
-        doc = resume.check(raw, name, schedule, f"rx{rx}", past, length, prefix, target, ctx, suite, peer)
+        target = path_for(cases, name, schedule, f"rx{rx}", mmio)/leaf
+        doc = resume.check(raw, name, schedule, f"rx{rx}", past, length, prefix, target, ctx, suite, peer, mmio)
         expected, = replay.pages(old, name, past, length)
         wire.compare(expected, doc)
         identity = doc["runtime_sha256"], doc["planner_sha256"]
@@ -129,9 +140,10 @@ def segments(raw, name, schedule, rx, ctx, seeds, cases, suite, pairs, replay):
         traffic = doc["traffic"]
         report_digest = ref.digest(ref.encode(doc))
         records.append(doc)
-        yield source_record(full, old, images, rx, name, past, length, "segment", report_digest,
+        row = source_record(full, old, images, rx, name, past, length, "segment", report_digest,
                             doc["metadata_sha256"], traffic["restore"]["frames"],
                             traffic["decode"]["frames"], traffic["decode"]["mcu_frames"])
+        yield dict(row, mmio=mmio)
     merged_history(records)
 
 
@@ -145,8 +157,9 @@ def continuous(raw, name, rx, ctx, folder, suite, row, replay):
         path = folder/row["session"]/snap["folder"]/"report.json"
         wire.compare(page, acc.read_document(path, snap["report_sha256"]))
     running = info["cumulative"]
-    return source_record(full, old, images, rx, name, 0, info["positions"], "continuous",
+    item = source_record(full, old, images, rx, name, 0, info["positions"], "continuous",
                          info["report_sha256"], None, 0, running["batches"], running["observations"]["arm_frames"]-8)
+    return dict(item, mmio=info["mmio"])
 
 
 def review(document, runs, seeds, cases, sessions, suite, replay):
@@ -159,7 +172,8 @@ def review(document, runs, seeds, cases, sessions, suite, replay):
                 if kind == "continuous":
                     verified.append(continuous(raw, name, rx, ctx, sessions, suite, row, replay))
                 else:
-                    verified.extend(segments(raw, name, schedule, rx, ctx, seeds, cases, suite, row["spans"], replay))
+                    verified.extend(segments(raw, name, schedule, rx, ctx, seeds, cases, suite, row["spans"], replay,
+                                             row.get("mmio", "hooks")))
     return dict(SCOPE, schema=SCHEMA, revision=REVISION, full_sha256=ref.INDEX, complete=True, runs=verified)
 
 

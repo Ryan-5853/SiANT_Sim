@@ -13,6 +13,8 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_resume as review
+import runtime_inventory as runtime
+from runtime_inventory import mmio_counts
 import resume_accounting as acc
 import resume_reference as ref
 
@@ -57,26 +59,9 @@ def origin(folder, stamp, ctx, backend, name):
         equal(doc["header"], image, "archived HAL role")
         require(inventory["fixtures/port.elf"] == image["elf_sha256"] and
                 peer == image["hal19"]["peer_sha256"], "HAL or peer changed")
+    equal(inventory, runtime.expected(doc["header"], full["image_sha256"], doc["planner_sha256"],
+                                      rx, cfg["mmio"], cfg), "continuous fixture set")
     return cfg, doc, dict(common, **ROLE, runtime_sha256=doc["runtime_sha256"])
-
-
-def mmio_counts(rows, prior):
-    """Unsigned peripheral transactions. These do not reconstruct unaligned ARM instructions."""
-    require(type(rows) is list and len(rows) == 4, "missing MMIO rows")
-    for i, row in enumerate(rows):
-        ctr = row["counts"]
-        require(set(row) == {"counts", "accesses", "page_state_sha256", "guest_trace_sha256"} and
-                set(ctr) <= {"r1", "r2", "r4", "w1", "w2", "w4"} and
-                all(type(count) is int and count > 0 for count in ctr.values()) and
-                type(row["accesses"]) is int and row["accesses"] == sum(ctr.values()) and
-                ctr.get("r4", 0) > 0 and ctr.get("w4", 0) > 0, "invalid MMIO widths or counts")
-        for k in ("page_state_sha256", "guest_trace_sha256"):
-            acc.check_sha(row[k])
-        if prior is not None:
-            require(all(ctr.get(k, 0) >= v for k, v in prior[i]["counts"].items())
-                    and row["accesses"] > prior[i]["accesses"]
-                    and row["guest_trace_sha256"] != prior[i]["guest_trace_sha256"], "MMIO regressed")
-    return rows
 
 
 def cumulative(info, end, ctx, base, origin_doc, suite, checks, previous):

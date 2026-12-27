@@ -14,6 +14,7 @@ import check_steady as steady
 import generation_wire as wire
 import resume_accounting as acc
 import resume_reference as ref
+import runtime_inventory as runtime
 
 
 def reject_mutations(doc, verify, variants):
@@ -53,6 +54,61 @@ class Budgets(unittest.TestCase):
             path.write_bytes(b'{"n":5,"n":6}')
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 acc.read_document(path)
+
+    def test_frozen_inputs(self):
+        stamp = lambda n: ref.digest(bytes([n]))
+        host = dict(peer_sha256=stamp(4))
+        header = dict(hal19=host, elf_sha256=stamp(5))
+        for rx in (None, 0, 2):
+            for mode in ("hooks", "pages", "audit"):
+                with self.subTest(rx=rx, mode=mode):
+                    if rx is None and mode != "hooks":
+                        with self.assertRaises(ValueError):
+                            runtime.expected(host, stamp(1), stamp(2), rx, mode)
+                        continue
+                    role = header if rx is not None else host
+                    files = runtime.expected(role, stamp(1), stamp(2), rx, mode)
+                    self.assertEqual(len(files), 9 if rx is None else (42 if mode == "hooks" else 45))
+                    self.assertEqual(files["fixtures/weights.bin"], stamp(1))
+                    self.assertEqual(files["fixtures/peer.so"], stamp(4))
+                    doc = dict(runtime_sha256=ref.digest(ref.encode(files)), header=role, planner_sha256=stamp(2))
+                    def verify(data):
+                        runtime.verify_span(data, stamp(1), rx, mode)
+
+                    changes = [(("runtime_sha256",), lambda v: stamp(3)),
+                               (("planner_sha256",), lambda v: stamp(3))]
+                    if mode != "hooks":
+                        with self.assertRaisesRegex(ValueError, "missing peripheral"):
+                            verify(doc)
+                        nodes = [dict(counts=dict(r4=10, w4=3), accesses=13, page_state_sha256=stamp(i),
+                                      guest_trace_sha256=stamp(4+i)) for i in range(4)]
+                        doc["mmio"] = dict(mode=mode, runtime_files=files, nodes=nodes)
+                        changes.extend([
+                            (("mmio", "nodes", 0, "counts"), lambda v: []),
+                            (("mmio", "nodes", 1, "accesses"), float),
+                            (("mmio", "nodes", 2, "page_state_sha256"), lambda v: "x"*64),
+                            (("mmio", "mode"), lambda v: "hooks"),
+                            (("mmio", "runtime_files"), lambda v: dict(v, debug=stamp(9))),
+                        ])
+                        # A self-consistent replacement list still has to match
+                        # the independently known controller, wheel and UART.
+                        for target in ("fixtures/port.json", "fixtures/mmio.txt", "fixtures/firmware_feedback.py",
+                                       "package/unicorn/lib/libunicorn.so.2"):
+                            new = deepcopy(doc)
+                            new["mmio"]["runtime_files"][target] = stamp(8)
+                            new["runtime_sha256"] = ref.digest(ref.encode(new["mmio"]["runtime_files"]))
+                            with self.assertRaisesRegex(ValueError, "fixture"):
+                                verify(new)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "unexpected peripheral"):
+                            verify(dict(doc, mmio=None))
+                    reject_mutations(doc, verify, changes)
+                    live = runtime.expected(role, stamp(1), stamp(2), rx, mode, dict(mmio=mode))
+                    self.assertNotIn("fixtures/mmio.txt", live)
+                    self.assertNotEqual(live["fixtures/firmware_feedback.py"], files["fixtures/firmware_feedback.py"])
+                    self.assertEqual(live["fixtures/siant-fw-steady-plan"], stamp(2))
+                    for matrix in ref.MATRICES:
+                        self.assertEqual(live["fixtures/"+matrix], ref.digest(b""))
 
     def test_history_blocks(self):
         start = acc.totals(acc.startup())

@@ -8,14 +8,15 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_hal_feedback as hal
 import resume_accounting as acc
+import runtime_inventory as runtime
 import resume_reference as ref
 
 same, check_sha, require = acc.equal, acc.check_sha, ref.need
 ROPE = "d02d54e4868fde7af32368f98d7d70a0d7f67d080331eb9a618c55dea7bf809c"
 MOVES = dict(commits="dma_commits", segments="dma_segments", read_bytes="load_bytes", write_bytes="store_bytes")
-TRANSIENT = {"header", "observations", "traffic", "runtime_sha256", "planner_sha256",
+TRANSIENT = {"mmio", "header", "observations", "traffic", "runtime_sha256", "planner_sha256",
              "requests_sha256", "replies_sha256"}
-PEER = {"header", "mode", "rx", "observations", "runtime_sha256"}
+PEER = {"mmio", "header", "mode", "rx", "observations", "runtime_sha256"}
 
 
 def check_hal(report, rx, suite, images, phases, expected):
@@ -77,7 +78,7 @@ def report_file(folder, end):
     return doc
 
 
-def verify(doc, name, schedule, backend, past, count, suite, baselines, details, initial, final):
+def verify(doc, name, schedule, backend, past, count, suite, baselines, details, initial, final, mmio="hooks"):
     full, old, short, images = baselines
     end = past+count
     require(backend in ("c", "rx0", "rx2"), "unsupported transport")
@@ -94,6 +95,7 @@ def verify(doc, name, schedule, backend, past, count, suite, baselines, details,
                           physical_protocol=None, peer_sha256=header["peer_sha256"]), "host role")
     else:
         check_hal(doc, rx, suite, images, stages, expected)
+    runtime.verify_span(doc, full["image_sha256"], rx, mmio)
     offset = old["ddr_bytes"]
     high = offset+past*2*ref.LAYERS*ref.HV*ref.LANE
     require(high <= 1 << 30, "DDR geometry")
@@ -121,20 +123,20 @@ def compare(a, b):
     same(a["observations"], {k: b["observations"][k] for k in a["observations"]}, "C vs M7 traffic")
 
 
-def check(raw, name, schedule, backend, past, count, seed, output, baselines, suite=None, peer=None):
+def check(raw, name, schedule, backend, past, count, seed, output, baselines, suite=None, peer=None, mmio="hooks"):
     ref.interval(past, count)
     details = ref.check_files(raw, name, baselines[0], past, count, seed, output)
     initial, final = kv_digest(raw, past), kv_digest(raw, past+count)
 
-    def inspect(transport, path):
+    def inspect(transport, path, mode):
         doc = report_file(path, past+count)
-        verify(doc, name, schedule, transport, past, count, suite, baselines, details, initial, final)
+        verify(doc, name, schedule, transport, past, count, suite, baselines, details, initial, final, mode)
         return doc
 
-    chosen = inspect(backend, output)
+    chosen = inspect(backend, output, mmio)
     if backend != "c":
         require(peer is not None and suite is not None, "missing independent C peer or board evidence")
-        other = inspect("c", peer)
+        other = inspect("c", peer, "hooks")
         # Same committed bytes, next packet, and token before comparing frame digests.
         require(ref.exact_file(peer/"checkpoints.bin", count*ref.ROW) ==
                 ref.exact_file(output/"checkpoints.bin", count*ref.ROW), "C vs HAL binary data")
@@ -153,15 +155,17 @@ def main():
     parser.add_argument("--case", choices=ref.NAMES, required=True)
     parser.add_argument("--schedule", choices=("paired", "pipeline"), required=True)
     parser.add_argument("--backend", choices=("c", "rx0", "rx2"), required=True)
+    parser.add_argument("--mmio", choices=("hooks", "audit", "pages"), default="hooks")
     parser.add_argument("--past", type=int, required=True)
     parser.add_argument("--steps", type=int, required=True)
     args = parser.parse_args()
     ctx = acc.limits(args.runs, args.case, args.schedule)
     with ref.reference(args.reference, ctx[0]) as raw:
         doc = check(raw, args.case, args.schedule, args.backend, args.past, args.steps, args.input, args.output,
-                    ctx, args.suite, args.peer)
+                    ctx, args.suite, args.peer, args.mmio)
     audit = {k: doc[k] for k in ("name", "schedule", "past", "count", "checkpoints_sha256", "generated_ids")}
-    sys.stdout.buffer.write(ref.encode(dict(audit, backend=args.backend, report_sha256=ref.digest(ref.encode(doc)),
+    sys.stdout.buffer.write(ref.encode(dict(audit, backend=args.backend, mmio=args.mmio,
+                                            report_sha256=ref.digest(ref.encode(doc)),
                                             hardware_verified=False, deployable=False, timed=False, ok=True)))
 
 

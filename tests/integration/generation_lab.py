@@ -84,17 +84,20 @@ def options(files, driver, backend):
                 suite=files["suite"], wheel=files["wheel"])
 
 
-def inventory(root, name, schedule, requested, pairs, resume, verify):
+def inventory(root, name, schedule, requested, pairs, resume, verify, mmio="hooks"):
     """Validate output paths and the whole selection before starting any cluster."""
     need(requested and len(requested) == len(set(requested)) and set(requested) <= set(BACKENDS),
          "unique backends required")
     need(not (resume and verify), "choose reuse or verification")
+    need(mmio in ("hooks", "audit", "pages") and (mmio == "hooks" or any(v != "c" for v in requested)),
+         "peripheral modes require an M7 backend")
     result = {}
     for backend in BACKENDS:
         if backend != "c" and backend not in requested:
             continue
         allow = backend in requested and not verify
-        folder = directory(root/f"{name}-{schedule}-{backend}", allow)
+        mode = "hooks" if backend == "c" else mmio
+        folder = directory(review.path_for(root, name, schedule, backend, mode), allow)
         entries = {}
         for start, count in pairs:
             path = folder/f"{start:03d}-{count:02d}"
@@ -119,7 +122,7 @@ def trial(args):
     cases = directory(args.cases, writable)
     seeds = directory(args.seeds, writable)
     need(not cases.samefile(seeds), "keep outputs separate from the reference store")
-    paths = inventory(cases, name, schedule, args.backend, pairs, args.reuse, args.verify_only)
+    paths = inventory(cases, name, schedule, args.backend, pairs, args.reuse, args.verify_only, args.mmio)
     folder = directory(seeds/name, writable)
     stream, pins = prepare(folder, files["validation"], full, name, pairs, writable)
     planner = args.build/"bin/siant-fw-resume-plan"
@@ -135,7 +138,8 @@ def trial(args):
         prefix = folder/f"seed-{start}"
         hal = backend != "c"
         doc = check.check(raw, name, schedule, backend, start, count, prefix, location, ctx,
-                          files["suite"] if hal else None, paths["c"][pair][0] if hal else None)
+                          files["suite"] if hal else None, paths["c"][pair][0] if hal else None,
+                          args.mmio if hal else "hooks")
         identity = (doc["planner_sha256"], doc["runtime_sha256"])
         acc.equal(sources.setdefault(backend, identity), identity, "mixed archived runtimes")
         if writable:
@@ -163,10 +167,14 @@ def trial(args):
                     if not saved:
                         if launch is None:
                             sys.path.insert(0, str(HERE.parent/"firmware/port"))
-                            import resume_hal19
-                            launch = stack.enter_context(resume_hal19.prepared(
-                                planner=planner, manifest=files["manifest"], schedule=schedule,
-                                **options(files, driver, backend)))
+                            opts = options(files, driver, backend)
+                            if backend == "c" or args.mmio == "hooks":
+                                from resume_hal19 import prepared
+                            else:
+                                from resume_mmio import prepared
+                                opts["mmio"] = args.mmio
+                            launch = stack.enter_context(prepared(
+                                planner=planner, manifest=files["manifest"], schedule=schedule, **opts))
                         prefix = folder/f"seed-{start}"
                         pin = ref.check_packet(prefix, ref.packet(raw, name, full, start))
                         acc.equal(pins[start], pin, "prefix changed")
@@ -174,7 +182,8 @@ def trial(args):
                         validate(backend, pair, location, False, raw)
                     doc = accepted[backend, pair]
                     reports.append(doc)
-                    runs.append(dict(backend=backend, past=start, count=count, reused=saved,
+                    runs.append(dict(backend=backend, mmio=args.mmio if backend != "c" else None,
+                                     past=start, count=count, reused=saved,
                                      report_sha256=ref.digest(ref.encode(doc)),
                                      checkpoints_sha256=doc["checkpoints_sha256"]))
                 review.merged_history(reports)
@@ -192,6 +201,8 @@ def main():
     cli.add_argument("--schedule", choices=("paired", "pipeline"), required=True)
     cli.add_argument("--backend", choices=BACKENDS, nargs="+", default=["c"],
                      help="choose c first or provide the matching C outputs in --cases")
+    cli.add_argument("--mmio", choices=("hooks", "audit", "pages"), default="hooks",
+                     help="peripheral interface for each selected M7 run, stored in distinct directories")
     group = cli.add_mutually_exclusive_group(required=True)
     group.add_argument("--span", action="append", help="zero-based PAST+COUNT, repeatable")
     group.add_argument("--grid", choices=("edges", "blocks"), help="5 edge spans or 32 independent 16-step spans")
