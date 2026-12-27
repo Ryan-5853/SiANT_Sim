@@ -30,13 +30,13 @@ async function listen(t, feedback) {
 test('feedback is optional and has no query, upload or filesystem interface', async t => {
   const url = await listen(t);
   assert.deepEqual(await (await fetch(url)).json(), { available: false });
-  for (const part of ['/canonical-f32', '/canonical-f32/segments', '/canonical-f32/timing',
+  for (const part of ['/canonical-f32', '/canonical-f32/segments', '/canonical-f32/timing', '/canonical-f32/native',
     '/constructor', '/runs%2fexample', '/__proto__']) {
     assert.equal((await fetch(url + part)).status, 404);
   }
   assert.equal((await fetch(url + '?path=example')).status, 400);
   assert.equal((await fetch(url, { headers: { Origin: 'http://other.local' } })).status, 403);
-  for (const path of ['', '/canonical-f32/timing']) {
+  for (const path of ['', '/canonical-f32/timing', '/canonical-f32/native']) {
     assert.equal((await fetch(url + path, { method: 'POST', headers: { Origin: new URL(url).origin } })).status, 404);
   }
 });
@@ -94,6 +94,21 @@ if (archive) {
       const item = JSON.parse(raw);
       assert.equal(item.key, key);
       assert.equal(item.archive, index.archive);
+      const nativeLong = await fetch(url + '/' + key + '/native');
+      if (!index.native_long || key !== 'canonical-f32') assert.equal(nativeLong.status, 404);
+      else {
+        assert.equal(nativeLong.status, 200);
+        const native = await nativeLong.json();
+        assert.equal(native.key, key);
+        assert.equal(native.cpu_threads, 1);
+        assert.equal(native.full_sha256, index.sha256.full);
+        assert.equal(native.report_sha256, index.native_long.report_sha256);
+        assert.equal(native.firmware_sha256, item.long.checkpoints_sha256);
+        for (const field of ['hardware_verified','deployable','numeric_valid','measured_hardware','timed']) {
+          assert.equal(native[field], false);
+        }
+        assert.equal(index.native_long.sha256, createHash('sha256').update(JSON.stringify(native)).digest('hex'));
+      }
       const timing = await fetch(url + '/' + key + '/timing');
       if (!index.stream_timing || !['canonical-f32','canonical-w8a8','canonical-w4a8'].includes(key)) {
         assert.equal(timing.status, 404);
@@ -214,7 +229,7 @@ if (archive) {
         }
       }
     }
-    const { hal_review, stream_timing, ...prior } = reference.index;
+    const { hal_review, stream_timing, native_long, ...prior } = reference.index;
     assert.deepEqual(openFeedback(root).index, { ...prior, native_f32: null });
     if (prior.native_f32) copy('89faa13/trace.json');
     const supplemental = 'd9387a0/review.json', reviewFile = join(root, supplemental);
@@ -235,6 +250,16 @@ if (archive) {
     symlinkSync(join(root, long, 'summary.json'), timingFile);
     assert.throws(() => openFeedback(root), /文件类型与大小/);
     unlinkSync(timingFile);
+    const nativeLong = 'd5-native-512/comparison.json', nativeFile = join(root, nativeLong);
+    mkdirSync(dirname(nativeFile));
+    assert.deepEqual(openFeedback(root).index, prior);
+    writeFileSync(nativeFile, '{}');
+    assert.throws(() => openFeedback(root), /comparison\.json SHA-256/);
+    unlinkSync(nativeFile);
+    symlinkSync(join(root, long, 'summary.json'), nativeFile);
+    assert.throws(() => openFeedback(root), /文件类型与大小/);
+    unlinkSync(nativeFile);
+    if (native_long) copy(nativeLong);
     if (stream_timing) copy(comparison);
     if (hal_review) copy(supplemental);
     assert.deepEqual(openFeedback(root).index, reference.index);

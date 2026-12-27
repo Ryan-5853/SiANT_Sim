@@ -153,3 +153,23 @@
   .fb-timing .fb-source { padding-inline: 5px; font-size: 11px; }
   .fb-timing th, .fb-timing td { padding: 4px 1px; }
 }
+
+.fb-native { margin: 0 0 16px; padding: 12px 14px; border: 1px solid #eed8ae; background: #fffaf1;
+  border-radius: 8px; scroll-margin-top: 72px; }
+.fb-native h3 { font-size: 14px; margin: 0; }
+.fb-native .fb-line b { font-size: 12px; padding: 3px 7px; border-radius: 5px; background: #ffebc8; color: #8d4411; }
+.fb-native table { margin-top: 9px; }
+.fb-native thead { background: #f9f2e6; }
+.fb-native th, .fb-native td { padding: 4px 3px; border-bottom-color: #f0e7d7; }
+.fb-native tbody tr:nth-child(5) td { color: #994116; font-weight: 650; }
+.fb-native .fb-links { margin-top: 5px; }
+.fb-native details { margin-top: 6px; padding-top: 8px; }
+.fb-native-jump { display: none; }
+@container (max-width: 915px) {
+  .fb-native-jump { display: block; text-align: left; width: 100%; padding: 10px; margin-top: 8px; border-radius: 7px;
+    color: #8d4411; background: #fff3de; font-size: 13px; font-weight: 550; }
+}
+@container (max-width: 390px) {
+  .fb-native { padding: 10px 8px; }
+  .fb-native th, .fb-native td { padding: 4px 1px; }
+}

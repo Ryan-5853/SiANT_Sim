@@ -3,6 +3,7 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { hasEntry, inChild, inDirectory, readBytes } from './report-files.mjs';
 import { loadHalReview } from './hal-review.mjs';
 import { loadStreamTiming } from './stream-timing.mjs';
+import { loadNativeLong } from './native-f32.mjs';
 
 // Reviewed 0aaad35 release, also distributed as evidence/runs. These three
 // manifests pin every report used here. A different release needs a new review.
@@ -141,7 +142,8 @@ function collectLong(root, cases) {
         stop_reason: 'max_new_tokens', vocab: item.short.vocab, schedules: runs,
         resident: { batches: resident.batch_count, reused_bytes: resident.norm_reused_bytes } };
     }
-    return { reference_sha256: index.reference_sha256, totals: index.totals };
+    return { reference_sha256: index.reference_sha256, totals: index.totals,
+      canonicalF32: reference.cases['canonical-f32'].full };
   });
 }
 
@@ -270,6 +272,11 @@ export function openFeedback(path) {
     const result = { cases, index };
     const hal = loadHalReview(root, cases, long.reference_sha256);
     const timing = loadStreamTiming(root, cases, long.reference_sha256);
+    const native = loadNativeLong(root, cases.get('canonical-f32'), long.canonicalF32, long.reference_sha256);
+    if (native) {
+      index.native_long = native.index;
+      result.native = new Map([[native.group.key, native.group]]);
+    }
     if (hal) {
       index.hal_review = hal.index;
       result.segments = hal.groups;

@@ -411,6 +411,112 @@ function streamTiming(index, item) {
   return { panel, update, load, fail, endpoint: 'timing' };
 }
 
+// This is the independent native framework check, not a verdict on the
+// firmware's ordered reference, nor a numeric result from Timing.
+function nativeLong(index, item, go) {
+  const panel = el('section', 'fb-native');
+  panel.id = 'feedback-native';
+  panel.tabIndex = -1;
+  panel.setAttribute('aria-label', '原生 Transformers 长程核查');
+  function reveal() {
+    panel.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: 'start' });
+  }
+  const jump = button('正在核对原生 F32…', reveal, 'fb-native-jump');
+  panel.append(el('p', '', '正在核对原生 F32 对照…'));
+  const title = el('h3'), body = el('div'), points = el('div');
+  let data, position = 511;
+  function update(n) {
+    position = n;
+    if (!data) return;
+    title.textContent = '原生 F32 · 位置 ' + n;
+    const runs = [data.uncached, data.cached], scores = runs.map(g => g.by_position);
+    const top = item.long.steps[n].top1;
+    const row = (label, value) => [label, ...scores.map(value)];
+    jump.textContent = '原生逐值未通过 · 本步超差 ' + scores[0].outside[n] + ' 项（整段）、' +
+      scores[1].outside[n] + ' 项（缓存）↓';
+    const grid = table(['指标', '整段输入', '缓存生成'], [
+      row('本步首选', s => s.top1[n] == null ? '无 logits' : s.top1[n] + (s.top1[n] === top ? ' 一致' : ' 不同')),
+      row('本步超差', s => fmt(s.outside[n]) + ' / ' + fmt(s.top1[n] == null ? 97920 : 147072)),
+      row('其中 logits', s => s.logits_outside[n] == null ? '未输出' : fmt(s.logits_outside[n])),
+      row('位模式不同', s => fmt(s.differing_binary32[n])),
+      ['全程超差', ...runs.map(r => fmt(r.outside))],
+      ['全程检查', ...runs.map(r => fmt(r.elements))],
+    ]);
+    grid.setAttribute('aria-label', '两种原生调用与有序 F32 对照');
+    body.replaceChildren(grid, el('p', 'fb-footnote', '有序首选 ID ' + top + '。' +
+      (n < 4 ? '提示尚未读完，缓存调用只核对层内数值。' : '') +
+      '本步共同超差 ' + fmt(data.common_outside_by_position[n]) + ' 项。'));
+    points.replaceChildren();
+    runs.forEach((run, i) => {
+      const bits = scores[i].top1_f32le[n], p = run.worst[n];
+      const name = i ? '缓存生成' : '整段输入';
+      points.append(el('p', '', name + ' · ' + (bits ? '首选分数 ' + score(bits).toPrecision(9) : '未返回 logits') +
+        (p ? '。本步超差倍数最大项为' + (p.layer == null ? ' ' : '第 ' + p.layer + ' 层 ') +
+          p.field + '[' + p.index + ']，原生 ' + p.native.toPrecision(8) + '，有序 ' +
+          p.ordered.toPrecision(8) + '，绝对误差为门槛的 ' + p.ratio.toFixed(5) + ' 倍。' : '。本步无超差。')));
+    });
+  }
+  function load(record, responseHash) {
+    const scope = index.native_long;
+    if (scope.archive !== 'd5-native-512' || scope.schema !== 'siant-d5-native-long-1' ||
+        scope.base_archive !== index.archive || scope.key !== item.key || scope.full_sha256 !== index.sha256.full ||
+        scope.image_sha256 !== item.image_sha256 || scope.firmware_sha256 !== item.long.checkpoints_sha256 ||
+        scope.cpu_threads !== 1 || scope.positions !== 512 || scope.diagnostic_only !== true ||
+        !['timed','hardware_verified','measured_hardware','deployable','numeric_valid'].every(k => scope[k] === false) ||
+        !/^[0-9a-f]{64}$/.test(scope.report_sha256) || responseHash !== scope.sha256 ||
+        !Object.keys(scope).every(k => k === 'sha256' || record[k] === scope[k]) ||
+        record.reference !== 'ordered-binary32' || record.atol !== 0.0001 || record.rtol !== 0.001) throw new Error();
+    const runs = [record.uncached, record.cached];
+    for (const [i, run] of runs.entries()) {
+      const p = run.by_position;
+      if (run.selections !== 508 || run.selection_matches !== 508 || run.outside <= 0 ||
+          run.elements !== (i ? 75104256 : 75300864) ||
+          !['top1','top1_f32le','outside','differing_binary32','logits_outside'].every(k => p[k].length === 512) ||
+          !p.top1.every((id, j) => i && j < 4 ?
+            id === null && p.logits_outside[j] === null && p.top1_f32le[j] === null :
+            Number.isSafeInteger(id) && (j < 4 || id === item.long.steps[j].top1) &&
+            Number.isSafeInteger(p.logits_outside[j]) && /^[0-9a-f]{8}$/.test(p.top1_f32le[j])) ||
+          p.outside.reduce((a,b) => a + b, 0) !== run.outside) throw new Error();
+    }
+    data = record;
+    const header = el('div', 'fb-line');
+    header.append(title, el('b', '', '全程逐值未通过'));
+    const about = el('p', '', 'Transformers ' + data.transformers +
+      ' · CPU 单线程。与有序 F32 参考相比，两种调用各有 508 / 508 次选词一致，仍有数值超差。');
+    const details = el('details', 'fb-hash'), actions = el('div', 'fb-links');
+    const sum = values => values.reduce((a,b) => a + b, 0);
+    const comparable = runs[0].outside - sum(runs[0].by_position.logits_outside.slice(0, 4));
+    details.append(el('summary', '', '本步误差、比较范围与来源'),
+      el('p', '', '逐值门槛为 0.0001 + 0.001 × |有序值|。位模式不同按项计，差异可能在门槛以内。位置、层和下标从 0 开始。'), points,
+      el('p', '', '整段一次输入 512 个已记录 ID。缓存生成先读 5 个提示，再逐个回送 507 次。去掉前四步独有的 logits，两路共同检查 ' +
+        fmt(runs[1].elements) + ' 项，整段超差 ' + fmt(comparable) + ' 项，缓存超差 ' +
+        fmt(runs[1].outside) + ' 项，共同超差 ' + fmt(sum(data.common_outside_by_position)) + ' 项。'),
+      el('p', '', '另测 7 个固定输入 [504, 3575, 282, 4649, 314, 7042, 30]，单线程超差 ' +
+        data.fixed_prefix[0].outside + ' 项，双线程超差 ' + data.fixed_prefix[1].outside +
+        ' 项，各检查 ' + fmt(data.fixed_prefix[1].elements) + ' 项。与长程生成分开判定。'),
+      el('p', '', 'PyTorch ' + data.torch + ' · 仅核对已归档的 CPU 诊断。未在网页重跑模型或测量硬件。'));
+    digest(details, '原生逐位置报告 · SHA-256', data.report_sha256);
+    digest(details, 'Full 参考 · SHA-256', data.full_sha256);
+    for (const n of new Set(runs.map(r => r.worst_position))) {
+      actions.append(button('查看最大超差倍数 · 位置 ' + n, () => {
+        go(n);
+        details.open = true;
+        reveal();
+      }, 'text'));
+    }
+    actions.append(button('返回位置控件 ↑', () => go(position), 'text'));
+    panel.replaceChildren(header, about, body, actions, details);
+    update(position);
+  }
+  function fail() {
+    data = null;
+    jump.textContent = '原生 F32 记录未核验 ↓';
+    panel.replaceChildren(el('p', 'fb-caution', '原生 F32 对照未核验，请重读归档。'));
+  }
+  return { panel, jump, update, load, fail, endpoint: 'native' };
+}
+
 function reader(state, activate, stats) {
   const { mode, item } = state, data = item[mode];
   const sparse = mode === 'attention', long = mode === 'long';
@@ -458,7 +564,10 @@ function reader(state, activate, stats) {
     if (!long) add('long', '对照宿主 C');
     if (mode !== 'short' && position < item.short.positions) add('short', '对照 M7 短程');
     if (!sparse && samples.includes(position)) add('attention', '查看 M7 注意力');
-    if (long) state.timing?.update(position);
+    if (long) {
+      state.timing?.update(position);
+      state.native?.update(position);
+    }
     if (long && state.hal) {
       state.hal.update(position);
       links.append(state.hal.link);
@@ -492,6 +601,7 @@ function reader(state, activate, stats) {
   fast.setAttribute('aria-label', long ? '跳到关键位置' : '选择位置');
   for (const index of indices) fast.append(button(index, () => select(index)));
   panel.append(fast, jump);
+  if (long && state.native) panel.append(state.native.jump);
   if (long && state.timing) panel.append(state.timing.panel);
   panel.append(point, links);
   select(state.position);
@@ -574,7 +684,7 @@ function provenance(index, item, mode) {
   if (item.key === 'canonical-f32' && index.native_f32) {
     const trace = index.native_f32;
     sources.append(el('p', 'fb-caution', '另项记录 · 原生 Transformers ' + trace.transformers +
-      ' 固定前缀 F32 对照（' + trace.revision + '）有 ' + fmt(trace.outside) + ' / ' + fmt(trace.elements) +
+      ' · CPU 双线程 · 固定前缀 F32 对照（' + trace.revision + '）有 ' + fmt(trace.outside) + ' / ' + fmt(trace.elements) +
       ' 项超差。该对照使用固定输入 [' + trace.input_ids.join(', ') + ']，与本页贪心生成分开判定。'));
     digest(sources, '固定前缀报告', trace.sha256);
   }
@@ -593,6 +703,7 @@ function showCase(body, index, item, restore) {
     for (const entry of groups.children) entry.setAttribute('aria-pressed', String(entry.dataset.mode === mode));
     const workspace = el('div', 'fb-workbench');
     const stats = comparison(mode, item[mode]);
+    if (mode === 'long' && state.native) stats.querySelector('.fb-metrics').before(state.native.panel);
     workspace.append(reader(state, activate, stats), stats);
     const extra = state.hal && mode === 'long' ? [state.hal.panel] : [];
     body.replaceChildren(workspace, ...extra, provenance(index, item, mode));
@@ -612,12 +723,14 @@ function showCase(body, index, item, restore) {
     entry.append(subtitle);
     groups.append(entry);
   }
-  if (item.long && index.hal_review) state.hal = halCoverage(index, item, i => {
+  const go = i => {
     activate('long', i);
     const destination = $('feedback-reader');
     destination.querySelector('input[type=range]').focus({ preventScroll: true });
     destination.scrollIntoView({ block: 'start' });
-  });
+  };
+  if (item.long && index.hal_review) state.hal = halCoverage(index, item, go);
+  if (item.key === 'canonical-f32' && index.native_long) state.native = nativeLong(index, item, go);
   if (item.long && index.stream_timing && /^canonical-(f32|w8a8|w4a8)$/.test(item.key)) {
     state.timing = streamTiming(index, item);
   }
@@ -627,7 +740,7 @@ function showCase(body, index, item, restore) {
   if (valid && mode === 'attention' && Number.isInteger(layer) && layer >= 0 && layer < 30) state.layer = layer;
   if (valid) activate(mode, position);
   else activate(item.long ? 'long' : 'short');
-  return [state.hal, state.timing].filter(Boolean);
+  return [state.hal, state.timing, state.native].filter(Boolean);
 }
 
 // Fail closed when a service has been replaced by an older or incompatible
