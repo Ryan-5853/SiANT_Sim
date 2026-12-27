@@ -1080,6 +1080,7 @@ test('mobile shows UID failure, stops other targets, permits review and limits r
   await page.locator('#submit-plan').click();
   await page.locator('#confirm-review').waitFor({ timeout: 15000 });
   assert.match(await page.locator('#job-items').innerText(), /UID_MISMATCH/);
+  assert.match(await page.locator('#job-items').innerText(), /预期 DEMO-UID-B · 观测 DEMO-UID-MISMATCH/);
   assert.equal(service.router.status().fault.actual_uid, 'DEMO-UID-MISMATCH');
   assert.equal(await page.locator('#jobs').evaluate(el => el.scrollWidth === el.clientWidth), true);
   await capture(page, 'jobs-mobile');

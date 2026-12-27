@@ -199,14 +199,19 @@ export class Arbiter extends EventEmitter {
   }
 
   isolate(targetId, message, actualUid, jobId) {
-    try { this.#quarantine(targetId, message, 'REVIEW_REQUIRED', actualUid, jobId); }
+    // assertHeld, hold or finish may already have quarantined this exact
+    // operation. Keep the failing observation, not an earlier job UID or a
+    // second inspection of a selector that might have moved since the fault.
+    if (jobId && !this.#session && this.#fault?.job_id === jobId &&
+        this.#fault.target_id === targetId && this.#fault.code !== 'RESTART_UNKNOWN') return;
+    try { this.#quarantine(targetId, message, 'REVIEW_REQUIRED', { actualUid, jobId }); }
     catch (error) { if (error.code !== 'QUARANTINED') throw error; }
   }
 
-  #quarantine(targetId, message, code = 'READBACK_FAILED', actualUid, jobId) {
+  #quarantine(targetId, message, code, { actualUid, jobId, observation } = {}) {
     const purpose = jobId ? 'deployment' : this.#session?.purpose ?? this.#fault?.purpose ?? null;
     this.#session = null;
-    const actual = this.#readback().selected;
+    const actual = (observation ?? this.#readback()).selected;
     this.#fault = {
       target_id: targetId, message, code, purpose,
       job_id: purpose === 'deployment' ? jobId ?? this.#reservation?.job_id ?? null : null,
@@ -265,13 +270,14 @@ export class Arbiter extends EventEmitter {
     if (!this.#supports(session.channel)) {
       this.#quarantine(id, '模拟适配器能力发生变化，已隔离共享组', 'CAPABILITY_CHANGED');
     }
-    const { known, selected, busy, pending_selection } = this.#readback();
+    const observation = this.#readback();
+    const { known, selected, busy, pending_selection } = observation;
     if (!known || busy !== true || pending_selection !== false ||
         selected?.target_id !== id || selected.operationId !== binding.session_id ||
         selected.channel !== session.channel ||
         !target.expected_uid || selected.uid !== target.expected_uid ||
         selected.board_revision !== target.board_revision || selected.part !== target.part) {
-      this.#quarantine(id, '模拟路由或 UID 核验失败，已隔离共享组');
+      this.#quarantine(id, '模拟路由或 UID 核验失败，已隔离共享组', 'READBACK_FAILED', { observation });
     }
     return target;
   }
@@ -343,8 +349,9 @@ export class Arbiter extends EventEmitter {
     if (!this.#sameMapping(id, target)) {
       this.#quarantine(id, '登记映射已变化，禁止选路', 'MAPPING_CHANGED');
     }
-    if (!this.#supports(session.channel) || !idle(this.#readback())) {
-      this.#quarantine(id, '模拟适配器未就绪或路径未停稳', 'NOT_IDLE');
+    const observation = this.#readback();
+    if (!this.#supports(session.channel) || !idle(observation)) {
+      this.#quarantine(id, '模拟适配器未就绪或路径未停稳', 'NOT_IDLE', { observation });
     }
     this.#record('selecting');
     const deadline_ms = this.cluster.clock() + SWITCH_MS;
@@ -394,13 +401,14 @@ export class Arbiter extends EventEmitter {
     const { binding } = this.#session;
     this.#record('releasing');
     const deadline_ms = this.cluster.clock() + SWITCH_MS;
+    let observation;
     try {
       const result = this.adapter.disconnect(binding.session_id, { deadline_ms });
-      const observed = this.#readback();
-      if (!idle(result) || !idle(observed) || !this.#supports(this.#session.channel) ||
+      observation = this.#readback();
+      if (!idle(result) || !idle(observation) || !this.#supports(this.#session.channel) ||
           this.cluster.clock() >= deadline_ms) throw new Error();
     } catch {
-      this.#quarantine(binding.target_id, '模拟通路断开结果未知', 'RELEASE_UNKNOWN');
+      this.#quarantine(binding.target_id, '模拟通路断开结果未知', 'RELEASE_UNKNOWN', { observation });
     }
     this.#record('released', this.#session, reason);
     this.#session = null;

@@ -18,7 +18,7 @@ const errors = {
   CLOCK_CHANGED: '服务时间异常，须重新核对观测',
   MAPPING_CHANGED: '映射已变化', FIRMWARE_CHANGED: '固件配置已变化', MOCK_UNAVAILABLE: '离线执行器不可用',
   HOST_DENIED: 'Host 尚未同意恢复派发', HOST_ADMISSION: '目标已有待接纳任务',
-  COMMAND_EVIDENCE: '命令自检、镜像或当前能力证据不一致',
+  COMMAND_EVIDENCE: '命令自检、镜像或当前能力证据不一致', QUARANTINED: '模拟通路核验失败',
 };
 const active = job => ['queued', 'running'].includes(job.status);
 const phaseName = job => active(job) && job.cancel_requested ? '等待安全停止' : status[job.status];
@@ -347,6 +347,10 @@ export class Jobs {
       if (item.admission?.accepted) row.append(el('small', item.admission.code === 'UNMANAGED' ?
         '此目标未由 Host 管理，已退出维护。' : '本次模拟 Host 已接纳 · 当次维护代次 ' + item.admission.host_generation));
       if (item.error) row.append(el('small', `${errors[item.error] ?? '异常'} · ${item.error}`, 'job-error'));
+      const fault = item.route_fault;
+      if (fault && (fault.code !== 'REVIEW_REQUIRED' || fault.actual_uid !== fault.expected_uid)) {
+        row.append(el('small', `故障时回读 · 预期 ${fault.expected_uid ?? '未知'} · 观测 ${fault.actual_uid ?? '未知'} · ${fault.code}`, 'job-error'));
+      }
       list.append(row);
     }
     $('#confirm-review').checked = false;

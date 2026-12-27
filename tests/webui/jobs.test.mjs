@@ -597,6 +597,61 @@ test('a backwards clock while draining keeps maintenance active without selectin
   assert.equal(firmware.calls.some(([phase]) => phase === 'writing'), false);
 });
 
+test('deployment keeps the first failing route readback across isolation and a later successful review', t => {
+  for (const scenario of ['transient_uid', 'other_target', 'offline', 'stale']) {
+    const { cluster, queue, router, preview, request, finish, firmware, journal } = rig(t);
+    const job = queue.submit(request(preview({ target_ids: ['sim-a','sim-b'] })));
+    queue.tick();
+    queue.tick();
+    const selected = queue.get(job.job_id).items[0];
+    assert.equal(selected.phase, 'writing');
+    assert.equal(selected.actual_uid, 'DEMO-UID-A');
+    const adapter = router.adapter;
+    const inspect = adapter.inspect.bind(adapter);
+    let samples = 0;
+    adapter.inspect = () => {
+      const reading = inspect();
+      if (++samples > 1) return reading;
+      if (scenario === 'transient_uid') reading.selected.uid = 'DEMO-UID-REPLACED';
+      if (scenario === 'other_target') Object.assign(reading.selected, { target_id: 'sim-b', uid: 'DEMO-UID-B' });
+      if (scenario === 'stale') reading.observed_at_ms -= 5000;
+      return reading;
+    };
+    if (scenario === 'offline') adapter.fault = 'offline';
+    finish();
+    const report = queue.get(job.job_id);
+    const failed = report.items[0];
+    const expected = scenario === 'transient_uid' ? 'DEMO-UID-REPLACED' :
+      scenario === 'other_target' ? 'DEMO-UID-B' : null;
+    const code = scenario === 'offline' ? 'CAPABILITY_CHANGED' : 'READBACK_FAILED';
+    assert.equal(report.status, 'needs_review');
+    assert.equal(failed.actual_uid, 'DEMO-UID-A');
+    assert.deepEqual(failed.route_fault, {
+      code, generation: selected.generation, expected_uid: 'DEMO-UID-A', actual_uid: expected,
+      actual: scenario === 'other_target' ? 'sim-b' : expected ? 'sim-a' : null,
+    });
+    assert.equal(report.items[1].phase, 'not_run');
+    assert.equal(cluster.host.submit('sim-a'), null);
+    assert.equal(adapter.history.length, 1);
+    assert.equal(router.status().fault.actual_uid, expected);
+    assert.equal(router.status().confirmed_target, null);
+    const records = journal.routes().filter(row => row.phase === 'isolated');
+    assert.equal(records.length, 1);
+    assert.equal(records[0].code, code);
+    assert.equal(records[0].actual_uid, expected);
+    const alerts = queue.alerts('sim-a').records.filter(row => row.source === 'router');
+    assert.deepEqual(alerts.map(row => row.code), [code]);
+    assert.throws(() => router.acquire('sim-b', 'console'));
+    adapter.inspect = inspect;
+    adapter.fault = null;
+    const reviewed = queue.review(job.job_id, { confirmed: true, plan_digest: job.plan_digest });
+    assert.equal(router.status().fault, null);
+    assert.deepEqual(reviewed.items[0].route_fault, failed.route_fault);
+    assert.equal(firmware.calls.some(([phase]) => phase === 'writing'), false);
+    assert.equal(adapter.history.length, 2);
+  }
+});
+
 test('losing host maintenance after selection stops dispatch and blocks review until synchronized', t => {
   const { cluster, queue, router, preview, request, firmware } = rig(t);
   const job = queue.submit(request(preview({ target_ids: ['sim-a', 'sim-b'] })));

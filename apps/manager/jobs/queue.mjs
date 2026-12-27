@@ -421,7 +421,15 @@ export class Queue {
     item.error = code;
     item.phase = review ? 'review' : 'failed';
     if (review) {
-      this.router.isolate(item.target_id, '身份或执行结果异常，需复查模拟目标', item.actual_uid, job.job_id);
+      this.router.isolate(item.target_id, '身份或执行结果异常，需复查模拟目标',
+        code === 'UID_MISMATCH' ? item.actual_uid : undefined, job.job_id);
+      // A previously successful identity step is historical. Record the
+      // independent fault-time readback, including an unavailable UID.
+      const { fault, generation } = this.router.status();
+      if (fault?.job_id === job.job_id && fault.target_id === item.target_id) {
+        item.route_fault = { code: fault.code, generation, actual: fault.actual ?? null,
+          expected_uid: fault.expected_uid, actual_uid: fault.actual_uid ?? null };
+      }
       this.#held = null;
     } else if (this.#held) this.#unlock(item, !!(item.writes || item.was_maintenance));
     this.#stop(job, review ? 'needs_review' : 'failed');

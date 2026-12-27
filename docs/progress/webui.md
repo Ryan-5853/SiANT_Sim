@@ -536,6 +536,12 @@ SIANT_WEBUI_FEEDBACK="$PWD/runs/0aaad35/deliverables/SiANT-Linux-0aaad35/evidenc
 
 `node --test --test-name-pattern='job selection' tests/webui/browser.test.mjs` 在 Chromium 中延缓第二个任务的应答、切回首个任务、注入错误任务号，再在手机宽度重新读取。唯一一条停止请求须指向明确选中的第二个任务。
 
+## 选路异常与故障时身份
+
+管理服务保留触发隔离的那次模拟回读。执行器稍后遇到同一目标的同次隔离时，不再用先前核对过的 UID 覆盖它。任务报告的 `items[].actual_uid` 是选路阶段的值，`items[].route_fault` 单列故障时的代次、原因、目标及预期和观测 UID。回读过期或适配器失联时，观测 UID 为 `null`。复核成功不改变早前故障记录。
+
+`node --test --test-name-pattern='first failing route readback|mobile shows UID' tests/webui/{jobs,browser}.test.mjs` 注入瞬时 UID 改变、另一目标、离线及过期回读，核对未调用模拟写入、未切到下一目标、隔离与告警只各记一次，并在手机端检查冲突详情。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
