@@ -301,6 +301,10 @@ if(SIANT_TEST_WEBUI)
     set_tests_properties(integration.simulation_view PROPERTIES
         LABELS "integration;ui-simulation" TIMEOUT 150)
     if(SIANT_TEST_FIRMWARE)
+        add_test(NAME integration.flash_range
+            COMMAND "${Python3_EXECUTABLE}" -I -B -S "${suite}/check_flash_range.py" "${SIANT_NODE}")
+        set_tests_properties(integration.flash_range PROPERTIES
+            LABELS "integration;ui-jobs;fw-mock" TIMEOUT 30)
         add_test(NAME integration.recovery
             COMMAND "${SIANT_NODE}" "${suite}/check_recovery.mjs")
         set_tests_properties(integration.recovery PROPERTIES
