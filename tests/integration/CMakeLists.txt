@@ -16,6 +16,33 @@ add_test(NAME integration.cluster
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_cluster.py" "${simulator}")
 set_tests_properties(integration.cluster PROPERTIES LABELS "p3;integration" TIMEOUT 180)
 
+# Replay the exact W4A8 workload while varying one service time at a time.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(sim_tests "${PROJECT_SOURCE_DIR}/tests/simulator")
+    add_executable(siant-board-sensitivity "${sim_tests}/board_sensitivity.cpp")
+    target_link_libraries(siant-board-sensitivity PRIVATE siant_core)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(siant-board-sensitivity PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    endif()
+    add_test(NAME integration.board_sensitivity
+        COMMAND "${Python3_EXECUTABLE}" -I -B -S "${sim_tests}/calibration.py"
+                --engine "$<TARGET_FILE:siant-board-sensitivity>")
+    set_tests_properties(integration.board_sensitivity PROPERTIES LABELS "p6;offline;integration" TIMEOUT 90)
+
+    set(SIANT_SENSITIVITY_DIR "" CACHE PATH "Optional six-run W4A8 sensitivity evidence")
+    if(SIANT_SENSITIVITY_DIR)
+        set(sensitivity_pin "5581564098a66a6cf7c38c91d1df470724ef6ced7eefebbfbe87483255e0c613")
+        add_test(NAME integration.board_sensitivity_archive
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/experiments/board_sensitivity.py"
+                --check "${SIANT_SENSITIVITY_DIR}" --sha256 "${sensitivity_pin}")
+        add_test(NAME integration.board_sensitivity_independent
+            COMMAND "${Python3_EXECUTABLE}" -I -B -S "${sim_tests}/calibration.py"
+                --check "${SIANT_SENSITIVITY_DIR}" --sha256 "${sensitivity_pin}")
+        set_tests_properties(integration.board_sensitivity_archive integration.board_sensitivity_independent
+            PROPERTIES LABELS "p6;model-assets;integration" TIMEOUT 90)
+    endif()
+endif()
+
 add_test(NAME integration.model_assets
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_model_assets.py")
 set_tests_properties(integration.model_assets PROPERTIES LABELS "p4;model-format" TIMEOUT 45)
