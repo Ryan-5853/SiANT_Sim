@@ -1100,8 +1100,17 @@ test('job selection blocks a delayed or mismatched detail from cancelling or exp
 
   // Leave GET B pending, then switch back to A. B must not expose any
   // operations on A, even when the older response completes last.
+  // Keep one interceptor installed. Replacing a one-shot handler while
+  // fulfilling its deferred request can race Chromium's Fetch.disable and
+  // let the next request reach the real server without the injected fault.
   const pending = Promise.withResolvers();
-  await page.route(bPath, route => { pending.resolve(route); }, { times: 1 });
+  let reads = 0;
+  await page.route(bPath, route => {
+    reads++;
+    if (reads === 1) return pending.resolve(route);
+    if (reads === 2) return route.fulfill({ json: a });
+    return route.continue();
+  });
   await selector.selectOption(b.job_id);
   const delayed = await pending.promise;
   await label.filter({ hasText: '正在读取任务' }).waitFor();
@@ -1115,18 +1124,24 @@ test('job selection blocks a delayed or mismatched detail from cancelling or exp
   await selector.selectOption(a.job_id);
   await items.filter({ hasText: 'MCU 00' }).waitFor();
   await delayed.fulfill({ json: b });
+  const stale = await delayed.request().response();
+  assert.equal((await stale.json()).job_id, b.job_id);
   assert.equal(await selector.inputValue(), a.job_id);
 
-  await page.route(bPath, route => route.fulfill({ json: a }), { times: 1 });
+  const mismatch = page.waitForResponse(bPath);
   await selector.selectOption(b.job_id);
+  assert.equal((await (await mismatch).json()).job_id, a.job_id);
   await label.filter({ hasText: '未载入' }).waitFor();
   assert.match(await page.locator('#job-warning').innerText(), /选择或清单不符/);
   assert.equal(await stop.isEnabled(), false);
+  assert.equal(await page.locator('#download-job').isEnabled(), false);
   assert.equal(await items.locator('button').count(), 0);
+  assert.equal(reads, 2);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('#history').click();
   await items.filter({ hasText: 'MCU 01' }).waitFor();
   assert.equal(await selector.inputValue(), b.job_id);
+  assert.equal(reads, 3);
   await stop.click();
   await label.filter({ hasText: '已停止' }).waitFor();
   assert.deepEqual(actions, ['/api/v1/jobs/' + b.job_id + '/cancel']);
