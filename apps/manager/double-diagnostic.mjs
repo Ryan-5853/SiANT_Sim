@@ -3,7 +3,7 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { hasEntry, inChild, parseObject, readBytes } from './report-files.mjs';
 
 // Optional, immutable companion to the original failed native F32 comparison.
-const doubleSha256 = null;
+const doubleSha256 = '95d8d02c0994d8a6a0d2bceac1c853415a787a17ea44643a07e53783a8649447';
 const config = '1d556eab73b69c7f11f64c557a2f9c6f440bd4c6b89bb2584a6b498c92603843';
 const archive = 'd5-double-512', limit = 1024 * 1024;
 const branches = ['ordered','uncached','cached'];
