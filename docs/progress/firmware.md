@@ -873,3 +873,36 @@ Linux GNU Arm 10.3.1 实测独立 ELF 摘要为 `604b2d6800fd31e8428689cb9ac369c
 | direct | `712c92c806f61967b41c0184bf8e662d964c0c1640ff59bdbbc94a4e9f114bdd` |
 | RX0 | `e23d9af69fdb04884b6cab13b5b86e3047b79a3fb4c4aacf8135ea009e102d96` |
 | RX2 | `d163a932d3ed1d5d35ff3164b965d3a5c9b8b9399496a4fdc3643f1046baaf32` |
+
+### 从 Linux 生成的 HAL 初始化进入 19 位搬运样例
+
+`firmware.ospi_hal19` 在设置 `SIANT_FW_ST_ROOT`、`SIANT_FW_UNICORN_WHEEL`、`SIANT_H723_SUITE` 时加入 CTest，并串行执行。依赖与上节相同，另需已验收的两路 Linux OCTOSPI 工程。可用下列命令从本地归档重新形成证据，省略 `--output` 即只检查、打印摘要。
+
+```sh
+work=$(mktemp -d "$PWD/build/hal19-XXXXXX")
+st="$PWD/out/st"
+wheel="$PWD/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+suite="$st/h723ze-suite-v3"
+export TMPDIR="$work"
+set -- --st-root "$st" --wheel "$wheel" --suite "$suite"
+python3 -B tests/firmware/port/test_hal19.py "$@" --output "$work/report"
+python3 -B tests/firmware/port/test_hal19.py "$@" --verify "$work/report"
+```
+
+程序沿用上一节的 Linux 板卡校验，核对两份原工程的器件和引脚数据库、源文件、.ioc、资源报告、原始 ELF、BIN、HEX、MAP 及只绑定记录。仅从刚复建的临时工程取用原始 `main`、系统、MSP、中断和 ST 驱动对象。另行链接 `board_hal.c`、命令连接器、OCTOSPI 端口、计算库和测试入口。归档工程、拒绝授权的探针与既有回放保持不变。全程无需启动 CubeMX。
+
+- 独立 ELF 不含复位向量或 `Reset_Handler`。模型按 VMA 装入代码和数据、置零工作区、提供栈顶，按原启动文件次序调用 `ExitRun0Mode`、`SystemInit`、`main`。检查关键初始化调用次序、供电、时钟、GPIO、OCTOSPIM、DMA、MDMA 和 NVIC 使能写入。根据最后一次 UART HAL 调用的返回分支，确认进入正常主循环后，模型才按符号调用专用测试入口。调用沿用原始的 `huart3`、`hospi1` 和 MDMA 句柄。
+- 每路分别在新 M7 模型中验证三个场景。成功场景中，串口侧执行 HAL 环形接收、DMA 发送与 UART TC 完成回调。共 41 对 52 B 帧，含 35 次 STORE 重放，每次均核对应答及执行次数。接收共 2132 B，跨过 2048 B 环一次。两次分别从窗口 0 搬至窗口 7、从窗口 7 搬至窗口 0，各 64 B。核对 4 次提交、128 B DDR 回读和各段实际编程的寄存器。
+- 第二次 STORE 在最后 1 B 前停止，只送出 63 B。该条及其重试均返回错误 14、明细 4，窗口 0 的 FLUSH 返回错误 11。前一次已发布 64 B，失败区域发布 0 B。由于失败窗口被隔离，全局非空闲本身就会阻止普通读取。因此另用空闲的窗口 1 对目标的 64 个字节逐一 PREFETCH，均须返回 HAZARD 和该字节地址。随后同一窗口成功 PREFETCH 第一笔已提交区。
+- 去掉模型授权回调后，即使输入窗口已预取，首个 LOAD 也应返回错误 14、明细 3。不得发出任何 OCTOSPI 指令或执行任何 MDMA 分段。两个预期拒绝场景在内层回放中保留 `ok=false` 和首差报文位置，外层检查逐项比对错误码、明细、计数和数据。
+
+`--output` 仅创建新目录，保存 `summary.json` 与 `evidence.json`。后者记录源文件和对象摘要、原始归档及两份独立 ELF 的身份、内存布局、时钟、指令、原始数据、重复应答和失败证据。`--verify` 从当前源码重建、重新运行并逐字节核对两份报告，无需信任报告中声明的摘要。Linux v3 与 GNU Arm 10.3.1 下两份测试 ELF 的 SHA-256 如下。
+
+| 测试路径 | ELF SHA-256 |
+| --- | --- |
+| RX0 | `2fdc800df2d354e85d6abb82bfcd6ea27e5e001d93fdb28916094725b50899bd` |
+| RX2 | `6051a11936f1c60a544657431a2c08a5d163b9d1953c0a6a7f72577b075bd351` |
+
+Linux v3 定向验收通过新增 CTest 1/1，覆盖两路共 6 个场景。隔离重建的两份 JSON 与首次输出逐字节一致。使用已有输出目录被拒绝。将报告副本中 RX2 的末段短写量从 63 改为 64 并同步重算摘要，重建反查仍在 `verify_report` 阶段拒绝。仅执行该新增用例，未重跑整个板卡套件。
+
+范围限于隔离的指令执行及合成 MMIO。DMA 搬字节、状态标志、票据、对端和 DDR 均由模型提供，中断通过符号调用，不包含芯片复位、向量取址、实际抢占或电气时序。生成工程设置 19 位器件孔径及 260 MHz 外设内核时钟，4 分频后的 65 MHz 是名义值。测试夹具选用 24 位命令地址字段。读写指令字只在这个合成模型中有意义。报告没有实物协议、带宽或上板资格，不导出测试镜像。
