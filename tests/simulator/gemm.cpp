@@ -1,7 +1,45 @@
 #include "kernel_fixture.hpp"
 
 namespace test {
+namespace {
+void initial_zero() {
+    constexpr auto d = dtcm, w = axi, x = axi + 32;
+    KernelFixture f;
+    const std::array rows{
+        Instruction{Op::dot, {d, w, x, 2}, 1},
+        Instruction{Op::gemv, {d, w, x, 1, 2}, 1},
+        Instruction{Op::gemm, {d, w, x, 1, 1, 2}, 1}
+    };
+    for (auto op : rows) {
+        auto check = [&](float initial, bool acc, float expected) {
+            f.floats(d, {initial});
+            op.flags = acc ? 1 : 0;
+            const auto tx = f.send({op});
+            EQ(tx.macs, 2u);
+            EQ(bits(read_f32(f.mem.observe({d, 4}), 0)), bits(expected));
+        };
+        // No ACC starts at +0, even when the prior destination was -0.
+        // ACC really reads that sign. A final blanket zero fix would be wrong.
+        f.floats(w, {-0.0f, -0.0f});
+        f.floats(x, {1, 1});
+        check(-0.0f, false, 0.0f);
+        check(-0.0f, true, -0.0f);
+        check(0.0f, true, 0.0f);
+        const auto smallest = std::numeric_limits<float>::denorm_min();
+        f.floats(w, {-smallest, -smallest});
+        f.floats(x, {0.5f, 0.25f});
+        check(-0.0f, false, 0.0f);
+        check(-0.0f, true, -0.0f);
+        f.floats(x, {1, 0.25f});
+        check(-0.0f, false, -smallest);
+        f.floats(x, {1, -1});
+        check(-0.0f, true, 0.0f);
+    }
+}
+} // namespace
+
 void gemm() {
+    initial_zero();
     constexpr auto d = dtcm, w = axi, x = axi + 32;
     const Instruction whole{Op::gemm, {d, w, x, 2, 2, 3}, 1};
     for (bool numeric : {true, false}) {

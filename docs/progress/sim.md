@@ -504,3 +504,23 @@ export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_TH
 - 数学函数用 160 位 MPFR 分别向下、向上舍入。仅当两个界限舍入至同一 binary32 编码时接受，三角函数另按角度区间宽度扩展上下界。RoPE 表全部符合，七位置的 427 次平方根亦符合。在 glibc 2.35 上，SiLU 的 322,560 次和在线注意力的 11,340 次指数计算分别有 202 次与 5 次偏离正确舍入值，相差一个相邻浮点数。
 - 仅在隔离副本中把指数换为已证实舍入值，仍按列依次计算。位置 0 的 147,072 个检查点编码保持相同，包含原有 19 项超差。全序列原有 20 项均保留，另在位置 6、第 28 层 `x[62]` 增加 1 项。无观察钩子的新建 eager 实例与原始捕获的全部 344,064 个 logits 和前 29 层 116,928 个残差编码一致。检查未发现能解决严格超差的线性层实现或标量数学库修复。
 - 本次 `runs/f32-scalar-bounds-68baf54-02/summary.json` 的 SHA-256 为 `0bb7cf5fef5fe18c7faccaf714c1b937bc72630cd3c76404f7688d0550ba3845`。七位置首选词仍一致，原始 `numeric_valid=false`。这一结论限于本次固定输入，不保证其他输入的首选词一致或任何实板行为。
+
+## P5 补充审计，投影的正零起点
+
+[v0.1 算子规则](../OPERATORS.md)第 1、2 节规定沿 K 递增、分开舍入和 ACC 初值。C++ 与 C 内核在关闭 ACC 时从正零开始，开启时保留有效目的字的符号。[指令回归](../../tests/simulator/gemm.cpp)用 DOT、GEMV 和 GEMM 验证两种初值、最小次正规数、乘积下溢和精确抵消。Release 与 ASan、UBSan 调试构建的 `p2.dot`、`p4.gemm`、`p4.norm`、`p4.attention` 均为 4/4 通过。
+
+[独立诊断](../../tools/reference/smollm2_zero.py)只读检查原参考代码、模型和四组既有结果。其完整运行锁定 Python 参考、权重映像、四份 `validation.json` 和配对的 `reference-check.json` 的 SHA-256。命令使用原 NumPy 1.26.4 环境。
+
+```sh
+base=/home/ryan/SiANT_Sim
+py="$base/build/model-oracle/bin/python"
+"$py" -B tools/reference/smollm2_zero.py --self-check
+"$py" -B tools/reference/smollm2_zero.py --runs "$base/runs" \
+    --model "$base/out/models/93efa2f097d5/f32/manifest.json" --output new-zero-summary.json
+```
+
+- NumPy 的 `add.accumulate` 从第一个乘积起算。在有限、分开舍入的 binary32 行中，只有所有乘积都舍入为负零时，才会与显式正零初值的结果符号不同。一旦遇到非零项或正零，两路后续累加就一致。长度 1 至 4 的 4,680 个合成输入中，恰好这 4 行不同。RMSNorm 的平方是非负数，QK 分数的零符号不改变稳定 Softmax 的指数，量化线性层走整数点积。
+- 四组为 `d4273f8` 的强制前缀、短贪心、512 位置 Full 和 `53155b3` 的 512 位置贪心 Full。旧报告共记录 1,039 个位置、152,807,808 个坐标与有序参考逐位一致。本次校核原文件完整性和每个向量前四项给出的幅值下界，未重跑全部坐标。修改副本中任一份数值文件或参考报告均被拒绝。两个归档提交和本次参考源文件的 SHA-256 均为 `e6f61459d6810e1dc14c7f661f90659e0e21ee8074942874662174bb14ea79e9`。
+- 全部 134,479,872 个矩阵元素的绝对值介于 9.8953×10⁻¹⁰ 和 9.3125 之间。只要一个输入的绝对值至少为 2⁻⁶⁴，每行就有一个乘积的绝对值至少为 2⁻¹²⁴。反之若所有输入都小于 2⁻⁶⁴，所有乘积至多为 2⁻⁵⁶，最多 1,536 项按最近偶数逐项相加，即使计入每步的相对舍入上界 2⁻²⁴ 和次正规绝对舍入上界 2⁻¹⁵⁰，行末绝对值也小于 2⁻⁴⁴。
+- 所查每位置各层的 `q`、`heads`、`x−h` 及最终 logits 都至少有一项的绝对值大于 2⁻³²。由此分别约束 Q/K/V 的共享输入、O 输入以及词表投影输入。由于 h 自身可表示，舍入后的残差增量绝对值至多为 down 输出绝对值的两倍，故 down 的输入也不可能全小。若 gate 与 up 的共享输入全小，两者输出都小于 2⁻⁴⁴，SiLU 门控乘积将小于 2⁻⁶⁴，与 down 的下界矛盾。由此排除这四份档案的任一线性行全为负零，不外推至其他数据。
+- 本次 `runs/f32-zero-86ba434-02/summary.json` 的 SHA-256 为 `77ccc74ed6d365460d8a6281f03c2f56907f0319e07cbcca8aa0c5fbc6800f78`。原生产内核与参考保持原样。[验收规则](../OPERATORS.md)第 8.2 节要求定位后评审，禁止自动放宽门槛。此次未发现保留 v0.1 顺序、原生 eager 与既定门槛时可消除固定样本 20 处超差的软件缺陷。继续分别记录设备对有序实现的一致性和[外部框架对照](models.md)的 `numeric_valid=false`。
