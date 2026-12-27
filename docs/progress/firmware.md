@@ -906,3 +906,27 @@ python3 -B tests/firmware/port/test_hal19.py "$@" --verify "$work/report"
 Linux v3 定向验收通过新增 CTest 1/1，覆盖两路共 6 个场景。隔离重建的两份 JSON 与首次输出逐字节一致。使用已有输出目录被拒绝。将报告副本中 RX2 的末段短写量从 63 改为 64 并同步重算摘要，重建反查仍在 `verify_report` 阶段拒绝。仅执行该新增用例，未重跑整个板卡套件。
 
 范围限于隔离的指令执行及合成 MMIO。DMA 搬字节、状态标志、票据、对端和 DDR 均由模型提供，中断通过符号调用，不包含芯片复位、向量取址、实际抢占或电气时序。生成工程设置 19 位器件孔径及 260 MHz 外设内核时钟，4 分频后的 65 MHz 是名义值。测试夹具选用 24 位命令地址字段。读写指令字只在这个合成模型中有意义。报告没有实物协议、带宽或上板资格，不导出测试镜像。
+
+### 实时反馈的独立 M7 适配层
+
+`tests/firmware/port/feedback_port.py` 提供 `run_arm(engine, manifest, config, st_root, wheel, rx)`。路径参数使用 `Path`，Tiny 的 `manifest` 为 `None`。`rx` 为 `None`、`0` 或 `2`，分别选择直连、原生 USART3 的 DMA1 Stream0 和 Stream2。返回值是原 `test_ospi.build` 的头部字典和控制器的结果字典。调用方提供本次可信构建的 Linux x86-64 `siant-feedback-engine`。文件名、可执行权限和 ELF 格式检查无法证明二进制的来源，不能用此入口接收未知程序。
+
+- 输入仅含 `model`、`precision`、`schedule`、`prompt_ids`、`max_new_tokens`、`eos_id`、`image_sha256`。允许 F32、W8A8、W4A8 三种小写标识和 `pipeline`、`paired` 两种调度。最多生成 3 个 token，固定提示词及终止规则见下表。Tiny 的 `image_sha256` 必须为 `None`。SmolLM2 使用 `siant_image.load_manifest(..., verify_image=True)` 核对镜像、精度和词表，复制后再次核对 `weights.bin` 的 SHA-256。
+- 每次从本仓库构建测试 ELF 和控制端 C 库，解包固定摘要的 Unicorn，进入全新 Bubblewrap 命名空间。仅只读挂载测试输入、必要代码和运行库，临时工作目录位于隔离的 tmpfs。没有静态回放记录、后续 ID 或参考输出输入。父进程关闭标准输入，受信控制器在隔离内部通过匿名管道与 C++ 引擎交互。
+- 现场控制器固定来自 `tests/integration/firmware_feedback.py`，由集成线提供。入口调用其 `execute`，传入真实的 `fw_replay.load_driver` 返回值和构造 `ArmCluster(..., Model)` 的工厂。适配层不选号。原 M7 逐调用守护不变。Tiny 全例上限 600 秒。SmolLM2 最多 7 个计算位置，整个隔离进程上限 4200 秒。两者均为宿主看门狗时间，不计入仿真成本。
+
+| 模型 | 提示词 | EOS |
+| --- | --- | --- |
+| tiny-dense | `[2,5,7]` | `None` |
+| tiny-zero | `[2,5,0]` | 0 |
+| smollm2 | `[504,3575,282,4649,314]` | 0 |
+
+配置 `SIANT_FW_ST_ROOT` 和 `SIANT_FW_UNICORN_WHEEL` 后，`ctest --test-dir <构建目录> -R '^firmware\.feedback_port$' --output-on-failure` 独立验证配置边界、替换镜像、错误返回、看门狗、文件隔离和三路握手报文。此项用只做管道握手的测试子进程，四颗 M7 与四个控制端点执行 REPORT、RESET。Linux 定向 CTest 通过 1/1，包含 6 个单元用例。该测试无需组装集成线的控制器或模型。
+
+另在 Linux 临时集成副本使用控制器 SHA-256 前缀 `515bae44` 和仿真线 `9e171a7` 的引擎 `db62553b` 做三项实时验证。逐项核对输入序列等于提示词接前序采样值，输出等于各相应位置的 top1。下表帧数包含控制与 MCU 的请求，各行均在合成 MMIO 下执行。未在本项运行 SmolLM2、整套矩阵或任何实物。
+
+| 路径 | 模型与调度 | 实际输入 | 生成结果 | 帧数 | 检查点字节 |
+| --- | --- | --- | --- | ---: | ---: |
+| 直连 | tiny-dense F32 pipeline | `[2,5,7,7,21]` | `[7,21,21]` | 2941 | 8960 |
+| RX2 | tiny-dense W4A8 paired | `[2,5,7,7,18]` | `[7,18,18]` | 2384 | 8960 |
+| RX0 | tiny-zero W8A8 paired | `[2,5,0]` | `[0]` 后 EOS | 1420 | 5376 |

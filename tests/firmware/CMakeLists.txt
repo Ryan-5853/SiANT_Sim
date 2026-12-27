@@ -216,6 +216,11 @@ if(SIANT_FW_ST_ROOT)
       set_tests_properties(firmware.ospi_hal19 PROPERTIES LABELS "${siant_linear_labels};fw-uart" TIMEOUT 240
                            RUN_SERIAL TRUE ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
     endif()
+    add_test(NAME firmware.feedback_port COMMAND "${Python3_EXECUTABLE}" -B
+             "${CMAKE_CURRENT_SOURCE_DIR}/port/feedback_test.py" "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}")
+    set_tests_properties(firmware.feedback_port PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE
+                         LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-uart;fw-feedback"
+                         ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME firmware.ospi_model COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
              "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}")
     set_tests_properties(firmware.ospi_model PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-boot" TIMEOUT 180)
