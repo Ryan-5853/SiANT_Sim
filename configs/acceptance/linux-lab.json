@@ -46,6 +46,7 @@
     "CUBES": "out/st/commands",
     "DECODER": "runs/89faa13/web-fixtures/p5-a15-smoke1-w8a8-smoke-full-4",
     "DESIGN": "runs/122044e/extended",
+    "FEEDBACK": "runs",
     "HOST": "runs/89faa13/web-fixtures/host-a15-A",
     "IOC": "out/st/h723ze-suite-v3/boards/hal-tick-rx0/SiANT_H723ZE/SiANT_H723ZE.ioc",
     "LEDGER": "runs/89faa13/web-fixtures/p7-a15-digest-A-digest",

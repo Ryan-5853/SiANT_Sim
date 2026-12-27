@@ -10,7 +10,7 @@ import resume_reference as ref
 
 LONG = "cd1e65be5197acda6064539d8b8b9e6f22de3ac10e727573b08f64a1960f5d7f"
 ROUTES = "ef02a03db0277724f8e5ab55e2572285cc0ab228ba13815036a51ebccfa7b3a0"
-# Four MCU and four controller endpoints, HELLO in epoch 0 and RESET in 1.
+# Four MCU and four controller endpoints, REPORT in epoch 0 and RESET in 1.
 OPENING = ("4dcbf0aaf4dd096c6af4d06c4b08222ed6731bd823adad0d964ddbc2024c913d",
            "4d444c7fd741fe9ebd4d39be036132641ae2c9145e01d546f6ac6d1362aa584f")
 TRANSFERS = ("dma_commits", "dma_segments", "load_bytes", "store_bytes")
