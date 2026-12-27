@@ -4,9 +4,19 @@
 
 **Linux 优先，原始设计见 Git 标签 `design-v0.1`。** 已确认的 D1–D7 保持不变。分支职责见[并行开发约定](docs/PARALLEL.md)，当前进度和未验证项见[交接单](docs/HANDOFF.md)。
 
+## 当前可用的功能
+
+- **板卡**　[Linux CubeMX 实验](docs/progress/boards.md)提供 STM32H723ZET6 的两套 DMA RX 配置、HAL 命令节点、RAM 开机自检和 OCTOSPI1 资源工程。仓库保留受控的 `.ioc`、生成脚本和验证器。厂商包、编译产物与模型数据单独存放在 Linux 服务器。
+- **模型**　[模型和数值验证](docs/progress/models.md)覆盖 Tiny、SmolLM2-135M 的 F32、W8A8、W4A8、512 位置和两种四节点调度。Qwen3.5-0.8B 的两种量化精度也跑通了 512 位置文本对照，使用独立实验路径，v0.1 设备仍无法直接执行。
+- **联调**　[固件、时序与验收](docs/progress/acceptance.md)说明如何复现调度对照、用固定回放或 DDR 读回的实时选词核对 C 与 Cortex-M7 固件、检查资源余量和保留原始样本。管理台支持本地模拟设备、离线更新演练、终端和运行记录查看。
+
+[生成闭环](docs/progress/acceptance.md#实时选词和四节点-hal-初始化)包含直连、原生 USART3 两路和 Linux CubeMX 生成的 HAL 初始化两路。每次只给当前输入，下一词元由实际写回模拟集群的分数决定。可直接从归档比对五种路径。SmolLM2 的完整解码器在 M7 功能模型上核对前 7 个位置，另用四节点[宿主 C 固件连续计算 512 个位置](docs/progress/acceptance.md#宿主-c-固件连续生成到-512-位置)。[M7 注意力分块复核](docs/progress/acceptance.md#m7-注意力分块复核)覆盖 9 个位置，包括第 512 行的四个完整块。
+
+尚未接入真实板卡。示例工程按实验假设选用电源、晶振和引脚。未核实实物布线、外部交换协议、调试路由和烧录目标，所有 ARM 实验镜像均保持禁止部署。文中的 token/s 与时间来自事件模型，实测值留空。
+
 ## 快速验证
 
-在 Linux 仓库根目录执行。仿真器使用 C++20、CMake 3.22+、Ninja 和 Python 3.10+。可直接运行单节点、六批 GEMV 和四节点 W8A8。分发时请把 `siant-sim`、`siant-sim-engine` 和 `siant_profile.py` 保存在同一目录。
+在 Linux 仓库根目录执行。仿真器使用 C++20、CMake 3.22+、Ninja 和 Python 3.10+。可直接运行单节点、六批 GEMV 和四节点 W8A8。分发时保留整个构建目录中的 `bin/`，其中含模拟器、配套引擎和 Python 模块。模型与配置用显式路径指定。
 
 ```sh
 cmake --preset debug
@@ -64,7 +74,32 @@ tools/firmware/siant-fw build --target configs/targets/node0.json --output "$fw"
 ls "$fw/project" "$fw/artifacts"
 ```
 
-示例仅覆盖 STM32H723ZET6 命令节点的有限寄存器模板，未接入 CubeMX 或完整 HAL 驱动。项目中的 ARM 示例镜像没有实板部署资格。
+上述入口使用原生寄存器模板。服务器另有 Linux 专用的 CubeMX 6.18.1、H7 1.13.1 和第三套 STM32H723ZET6 验证工程。下面的命令从受控源码复建 8 个工程并核对 10 个镜像的时钟，原目录保持不变。安装、从空目录生成、引脚与 DMA 清单和实板限制见[板卡实验记录](docs/progress/boards.md)。
+
+```sh
+tools/firmware/siant-fw doctor
+suite="$PWD/out/st/h723ze-suite-v3"
+tools/firmware/siant-fw doctor --vendor-root out/st --input "$suite/boards/hal-tick-rx0"
+lab=$(mktemp -d)
+python3 -B tools/boards/board_suite.py verify --suite "$suite" --st-root out/st \
+  --wheel out/unicorn/unicorn-2.1.4-*.whl --clocks "$lab/board-clocks.json"
+python3 -B tools/boards/pin_review.py --suite "$suite" --output "$lab/pins"
+head -n 5 "$lab/pins/pin-review.csv"
+```
+
+### 从 Tiny 到真实模型
+
+Tiny 数据在本地生成，使用 `ctest --preset offline -R '^integration.tiny_replay$'` 验证。已在服务器配置好模型目录与参考环境时，可在仓库根目录运行固定 W8A8 前缀、贪心和 Timing 回放。下列命令需要前述 Release 构建。
+
+```sh
+exp=$(mktemp -d)
+OPENBLAS_NUM_THREADS=1 build/model-venv/bin/python -B tools/experiments/decoder_suite.py \
+  --simulator build/release/bin/siant-sim --images out/models/93efa2f097d5 \
+  --precisions w8a8 --output "$exp/decoder"
+cat "$exp/decoder/metrics.csv"
+```
+
+数值检查采用相同运算次序的独立 CPU 参考。与外部框架的比较单列，固定 F32 前缀在 1,029,504 个元素中有 20 项超过既定混合容差，尚不能宣称跨框架全部通过。
 
 ### 模拟管理台
 
@@ -81,7 +116,16 @@ node apps/manager/server.mjs --port 8787
 node apps/manager/server.mjs --port 8787 --simulation "$cluster"
 ```
 
-从 Windows 访问时，在另一个终端建立隧道，将 `user@server` 换成 SSH 登录地址。
+服务器同时保存了板卡总表与配套时钟记录。要查看板卡与一组真实权重的仿真结果，在 Linux 仓库根目录使用以下启动命令。管理台按总表哈希绑定时钟读数，拒绝混用不同套件的记录。
+
+```sh
+node apps/manager/server.mjs --port 8787 \
+  --cubemx-report "$PWD/out/st/h723ze-suite-v3" \
+  --cubemx-clocks "$PWD/runs/lab-h723-v3/verify-clocks.json" \
+  --simulation "$PWD/runs/d4273f8/canonical/w8a8-greedy/run"
+```
+
+客户端可以在另一个终端建立 SSH 隧道，将 `user@server` 换成 SSH 登录地址。
 
 ```sh
 ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@server
@@ -102,6 +146,14 @@ ctest --preset offline
 ```
 
 如已安装 Arm GCC 及 binutils，可将以上三条命令的 `offline` 替换为 `cross`，另测镜像生成、独立复建和产物校验。测试按需启动临时回环服务。集成检查用同一批请求分别驱动 C++ 模拟端点和宿主编译的 C 固件端点，交给管理端解码 REPORT。另以 FW1 导出的板型和实验档的合成成本共同驱动 P1。完整测试依据见[仿真进度](docs/progress/sim.md)、[固件进度](docs/progress/firmware.md)、[网页进度](docs/progress/webui.md)和[主线交接](docs/HANDOFF.md)。
+
+在已有实验数据的 Linux 仓库可直接用一条命令验证当前提交。它会新建输出目录，导出干净源码，离线安装管理台依赖，然后校对测试清单与结果。加入 `--rebuild` 会额外调用 Linux CubeMX 做三次串行复建与中断测试。完整环境及替换本地路径的方法见[联合验收](docs/progress/acceptance.md)。
+
+```sh
+check=$(mktemp -d)
+python3 -B tools/acceptance.py --preset cross --assets "$PWD" --output "$check/lab"
+cat "$check/lab/acceptance.json"
+```
 
 ## 从哪里开始
 
@@ -139,7 +191,7 @@ ctest --preset offline
 
 ## STM32 一键生成与部署
 
-新增的固件模块计划从板型和节点配置生成完整的 STM32 工程。**目标是在首次配置后，一次操作即可交叉编译。绑定目标板后，一次部署即可烧录、校验、复位并自检。** 当前实现范围见[固件进度](docs/progress/firmware.md)。
+固件工具从已验证的板型和节点配置生成独立工程及可复建的交叉编译产物。烧录、校验、复位和目标自检目前只能离线演练。已覆盖的异常与限制见[固件进度](docs/progress/firmware.md)。
 
 [固件手册](docs/FIRMWARE.md)建议以 STM32CubeH7 和经过验证的 H723 模板作为 Linux 主路径，另接入 CubeMX 的 .ioc 导入及无界面重生成。可配置外设实例、引脚、时钟、DMA 流与请求、MDMA 通道、中断、内存和节点号。先交付独立的命令节点，再对接交换协议、数据通路和推理算子。
 
