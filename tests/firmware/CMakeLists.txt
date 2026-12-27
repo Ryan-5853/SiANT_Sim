@@ -282,6 +282,15 @@ if(TARGET siant_core)
                    "$<TARGET_FILE:siant-fw-steady-plan>")
   set_tests_properties(firmware.steady PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay" TIMEOUT 90)
   if(SIANT_FW_ST_ROOT AND SIANT_FW_UNICORN_WHEEL AND SIANT_H723_SUITE)
+    if(TARGET siant-feedback-engine)
+      add_test(NAME firmware.vector_feedback19
+               COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_vector_feedback.py"
+                       --st-root "${SIANT_FW_ST_ROOT}" --suite "${SIANT_H723_SUITE}" --wheel "${SIANT_FW_UNICORN_WHEEL}"
+                       --engine "$<TARGET_FILE:siant-feedback-engine>")
+      set_tests_properties(firmware.vector_feedback19 PROPERTIES
+                           LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-uart;fw-boot;fw-feedback"
+                           TIMEOUT 300)
+    endif()
     foreach(test IN ITEMS steady_mmio steady_ingress)
       add_test(NAME firmware.${test}
                COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_${test}.py"

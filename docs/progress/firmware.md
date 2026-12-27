@@ -1099,3 +1099,48 @@ python3 -I -B -S tests/firmware/port/resume_mmio.py \
 - 从空 KV 开始，canonical W4A8、paired、RX0、pages 完成位置 0。9,586 个解码批次，23,707 段 MDMA，四节点共 3,916,104 次外设事务。588,288 B 读回、下一份 KV、元数据与原 hooks 及 C 档案逐字节相同。检查点摘要为 `c3b1863def65ebc67567f4c50d19c22a7b2bd9d8b1797f0ed165f4354ef3e84c`。按 45 项静态文件重算出 pages 身份 `e30a5f34ec0477a46bc855de6907e988b3f039dcaecba5f080c0ef6b8435d13b`。单独比对后确认与旧 hooks 报告的差别仅为新增观察字段及运行文件摘要。
 - 另在临时目录用同一 RX0 ELF、F32 权重和计划器执行位置 0 的首层。paired 有 526 个工作批次，pipeline 有 716 个。含 GEMV 的批次分别占原路径帧循环时间的约 93% 和 91%。同一核上，paired 的 hooks、audit、pages 帧循环实测 22.39、28.02、17.81 秒，pipeline 分别为 25.81、31.72、21.03 秒。各调度内的完整应答、HAL 和 MDMA 记录相同，audit 与 pages 的 458,957 和 476,959 次外设访问按序摘要及末态页一致。11 个检查点共 13,056 B，与 Full 首层原始读回相同。
 - 首层测量不含编译、权重装载、历史恢复或后续 29 层和输出头，不计为整个 F32 位置的证明，也不能据此外推出长上下文的超时余量。若原路线超时，应保留失败记录，在新目录用明确的运行文件和模式从该组第一段重新执行。
+
+### 从复位向量执行四节点 W4A8 解码
+
+`tests/firmware/port/test_vector_feedback.py` 在 Linux 复建归档中的两路 H723ZE OSPI 工程，沿用 `cba79d8` 的两份四节点测试 ELF 和向量布局，逐路核对文件摘要。四个 Cortex-M7 CPU 实例各用独立 SRAM、外设状态和同一路 RX 配置。手工读取向量表的初始栈指针和复位地址后执行生成工程的 `Reset_Handler`，逐字观察从 Flash 装入的 32 个初始化字和清零的 1,244 个字，再核对时钟、引脚、DMA、NVIC 和 HAL 初始化顺序。CPU 运行到生成的 main 成功空循环后，由模型显式移交给独立服务。身份来自测试链接器包裹，未编号时先验证绑定失败。
+
+- 真实执行向量指向的 SysTick、USART3、RX DMA、TX DMA 处理程序。到达时机和被中断上下文由模型控制。OSPI 和 MDMA 使用前台调用 HAL 处理函数，未安装相应向量中断。每节点核对内核调用、串口 IRQ、DMA 环回、授权、提交和分段计数。
+- 先向四对 MCU 与控制端发完八次 REPORT，再依次发送八次 RESET。此时 OSPI 仍无授权。确认四节点均已就绪且无在途租约后，通过独立测试钩子接入 C 窗口租约和 DDR。实际指令经 HAL 串口处理，OSPI1 使用 19 位线性孔径、24 位命令地址与 MDMA0。每段最多 4,096 B，核对授权代次、方向、窗口地址与实际 AXI 字节。输出必须 STORE、FLUSH 且集群空闲后才能采样，主机不向本地池直写权重或中间结果。
+- Tiny 使用新启动的 `siant-feedback-engine`，每次只送当前输入。控制器按本次 DDR 实读 logits 在宿主选择最高分，平分取最小 ID。C++ 同步计算的期望字节只用于逐条比较。另起四个宿主 C 端点复算每个请求与读回，再在隔离外核对历史 `b5ea543` 的 host 摘要和无缓存 Python 参考。每路另起三套同样入口的四节点会话，分别不给予授权、将窗口探测代次加一、在首段少传一个字节。检查首个 LOAD 批次的原始错误帧、重发缓存、池和有效位、无提交与无 FLUSH。
+- SmolLM2 沿用只生成指令的 `siant-fw-resume-plan`，加载锁定的 canonical W4A8 镜像，空 KV 进入位置 0，不恢复历史帧。比较 M7 与独立 C 的请求、应答、流量、KV 和全部检查点，在隔离外核对原 Full 档案首位置摘要。该样例只包含一轮预填充。
+
+本轮使用 Linux x86-64、Python 3.10.12、bubblewrap 0.6.1、CMake 3.22.1、Ninja 1.10.1、宿主 GCC/G++ 11.4.0、GNU Arm Embedded GCC 10.3.1 和 ARM binutils 2.38。生成来源为 Linux CubeMX 6.18.1 与 STM32CubeH7 1.13.1。只接受锁定的 Unicorn wheel 和两份已复核的私有 ARM ELF 摘要。宿主文件格式检查不能认证陌生程序，仅传入由可信源码编译的 Linux 测试程序。下列命令假定 `root` 指向存放现有离线资产的仓库，编译和调用在可信源码树根目录进行。无需启动 CubeMX。每个 RX 使用独立的只读运行文件和 bwrap 隔离，运行预算 600 s，每批计算仍沿用原 5 s 守护。
+
+```sh
+st="$root/out/st"
+suite="$st/h723ze-suite-v3"
+wheel="$root/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+manifest="$root/out/models/93efa2f097d5/w4a8/manifest.json"
+b=build/vector-feedback
+cmake -S . -B "$b" -G Ninja -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
+    -DSIANT_TEST_FIRMWARE=ON -DSIANT_FW_ST_ROOT="$st" -DSIANT_H723_SUITE="$suite" \
+    -DSIANT_FW_UNICORN_WHEEL="$wheel"
+cmake --build "$b" --target siant-feedback-engine siant-fw-resume-plan --parallel 1
+ctest --test-dir "$b" -R '^firmware\.vector_feedback19$' --output-on-failure
+entry=tests/firmware/port/test_vector_feedback.py
+python3 -I -B -S "$entry" --st-root "$st" --suite "$suite" --wheel "$wheel" \
+    --engine "$b/bin/siant-feedback-engine" --output "$b/tiny"
+python3 -I -B -S "$entry" --st-root "$st" --suite "$suite" --wheel "$wheel" \
+    --planner "$b/bin/siant-fw-resume-plan" --manifest "$manifest" --rx 0 --output "$b/first-rx0"
+python3 -I -B -S "$entry" --st-root "$st" --suite "$suite" --wheel "$wheel" \
+    --planner "$b/bin/siant-fw-resume-plan" --manifest "$manifest" --rx 2 --output "$b/first-rx2"
+```
+
+输出使用新目录。`summary.json` 保留逐路摘要，`evidence.json` 保留运行文件散列、ELF 对象、启动、总线与控制器证据，`checkpoints.bin` 仅存各路共同的原始小端 F32 读回。将相同命令的 `--output` 换为 `--verify` 可重新构建、执行并逐字节比较三件文件。CTest 只注册 Tiny 双路。SmolLM2 独立选择 `--rx 0` 或 `--rx 2`。
+
+同一报告的复验需要相同源码、编译产物、wheel 和相同归档内容。可换用新的临时构建目录。同一配置重新生成的时间日志、归档总表或工具链变化仍可能改变证据。换用新来源时请在新目录单独核验，勿替换现有散列。输出保留 ELF 及对象文件摘要，临时可执行文件随私有构建目录销毁，不发布镜像。
+
+#### 本轮离线结果和实板边界
+
+- Tiny Dense 的两路独立解码均从 `[2,5,7]` 产生 `[7,18,18]`，末个 token 未再回送。每路共 734 个 MCU 帧（含启动）、1,282 次提交与 1,282 个 MDMA 段。四个节点分别调用 `fw_kernel` 381、311、235、235 次。95 次读回共 8,960 B，SHA-256 为 `f2edec30a325ba8e3853c3ebc4557bc47d8a8fba2845d842dc0ef9f353c22720`。M7 与宿主 C 逐字节一致，无缓存 Python 核对 2,240 个数的最大绝对误差约为 `5.96e-8`。额外对照 `ca7983f/hal-feedback` 中同配置的无向量运行，旧节点字段仅初始化序列有差异。
+- 每路负例分别收到错误码与细节 `(14,3)`、`(11,0)`、`(14,4)`。前两者未发出 OSPI 命令，短传输实际移动 31/32 B。三者均无提交、无输出发布。本轮另在两路报告内存副本分别注入 12 种错误，覆盖读回、生成 ID、授权、提交、复位地址、内核执行次数、IRQ 次数、向量、设备孔径、启动和部署标志，24 例均被拒绝。
+- SmolLM2 RX0 的输入为 `504`，最高分 ID 是 `3427`。本例只送入五个提示 token 中的第一个，生成列表为空。执行 9,586 个工作批次，包含 3,057 个 MCU 帧，另有 8 个 MCU 启动帧，5,385 次提交，23,707 个 MDMA 段。四个节点分别执行 2,207、2,025、2,025、1,785 次内核调用。与同一 RX0 无向量分段记录的请求、应答、KV 及传输摘要相同。333 次读回共 588,288 B，与 `accept-0aaad35-20261227/review/streams/canonical-w4a8/reference.bin` 的前 588,288 B 逐字节相同，摘要为 `c3b1863def65ebc67567f4c50d19c22a7b2bd9d8b1797f0ed165f4354ef3e84c`。
+
+程序与数据初值从 `0x08080000` 起装载，已经超出 H723ZE 的 512 KiB Flash。只有向量表位于真实 Flash 地址范围。四个 CPU 实例在单机顺序推进，保留每个实例的状态。本测试可核对复位代码、既有处理程序、测试服务、窗口传输与内核解码之间的软件行为。授权只在合成模型内成立。实物仍需确定 PCB、真实窗口对端和授权协议、上电与复位、片上存储及缓存策略、中断抢占、DMA 一致性、信号质量与时序预算。本轮未测板上诊断、吞吐或周期，不授予接入 Host 或部署资格。
+
+本轮 Linux 定向测试 `firmware.vector_feedback19` 通过 1/1。新临时目录再次执行 Tiny 双路 `--verify`，三件输出逐字节相同。重复写入已有目录和 Tiny 单独指定 RX 的参数组合均被拒绝。本提交执行了 SmolLM2 RX0 首位置，RX2 复现命令供独立验收。未在该向量入口执行长序列、其他精度或整个仓库的全量测试。
