@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_resume as check
 import check_steady as steady
+import generation_wire as wire
 import resume_accounting as acc
 import resume_reference as ref
 
@@ -144,6 +145,10 @@ def exercise_steady(build, manifest, driver, work, raw, name, ctx):
     ref.need(final["session_complete"] and not final["full_context"] and final["restores"] == 0
              and final["positions"] == 9 and final["generated"] == 5, "nine-step audit")
     acc.equal(final["planner_sha256"], ref.digest((build/"bin/siant-fw-steady-plan").read_bytes()), "planner")
+    replay = wire.Replay(build)
+    pages = replay.pages(ctx[1], name, 0, 9, 8)
+    for page, snapshot in zip(pages, final["snapshots"], strict=True):
+        wire.compare(page, acc.read_document(folder/snapshot["folder"]/"report.json", snapshot["report_sha256"]))
     targets = [
         ("origin.json", ("config", "past")),
         ("through-007/report.json", ("restores",)),
@@ -198,11 +203,15 @@ def regress(build, driver, manifest, greedy, runs):
             seed = work/"start"
             pin = ref.export(seed, ref.packet(raw, name, full, 127))
 
+            replay = wire.Replay(build)
+
             def exercise(at, n, prefix, sha, out):
                 run(prefix, sha, n, out)
                 doc = check.check(raw, name, schedule, "c", at, n, prefix, out, ctx)
                 acc.equal(doc["planner_sha256"], ref.digest(planner.read_bytes()), "planner")
                 acc.equal(doc["header"]["peer_sha256"], ref.digest(driver.read_bytes()), "driver")
+                expected, = replay.pages(ctx[1], name, at, n)
+                wire.compare(expected, doc)
                 return doc
 
             both = exercise(127, 2, seed, pin, work/"both")
@@ -213,6 +222,15 @@ def regress(build, driver, manifest, greedy, runs):
             acc.equal(right["final_kv_sha256"], both["final_kv_sha256"], "restart result")
             acc.equal(right["next_metadata_sha256"], both["next_metadata_sha256"], "next packet")
             details = ref.check_files(raw, name, full, 127, 2, seed, work/"both")
+            expected, = replay.pages(ctx[1], name, 127, 2)
+            wrong = ref.digest(b"wrong wire")
+            for field in ("requests_sha256", "replies_sha256"):
+                fake = dict(both, **{field: wrong})
+                try:
+                    wire.compare(expected, fake)
+                except ValueError:
+                    continue
+                raise AssertionError(f"accepted fictitious {field}")
 
             def accept(obj):
                 check.verify(obj, name, schedule, "c", 127, 2, None, ctx, details,

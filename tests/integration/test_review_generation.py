@@ -1,6 +1,7 @@
 """Small fixtures for the archive manifest and the distinction between runs."""
 from copy import deepcopy
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import review_generation as review
+import generation_wire as wire
 
 
 def stamp(n):
@@ -88,6 +90,83 @@ class TestInventory(unittest.TestCase):
                 review.publish(out, {"sample": 8})
             self.assertEqual(first, sha256(out.read_bytes()).hexdigest())
             self.assertEqual(review.acc.read_document(out), {"sample": 7})
+
+
+class ReconstructedTraffic(unittest.TestCase):
+    # ISA §7.1, literal FILL vector. Neither the firmware nor the controller
+    # generates the expected success response in these tests.
+    fill = bytes.fromhex(
+        "5341 0001 0100 0100 01000000 01000000 13000000 00000001 20000000 a5000000 "
+        "00000000 00000000 00000000 00000000 c3f1e49f")
+    ok = bytes.fromhex(
+        "5341 0001 8100 0100 01000000 01000000 0000ffff 01000000 00000000 00000000 "
+        "00000000 00000000 00000000 00000000 554b9f27")
+
+    def test_isa(self):
+        seq = dict.fromkeys(wire.ROUTES, 0)
+        broken = bytearray(self.fill)
+        broken[28] ^= 1
+        with self.assertRaisesRegex(ValueError, "CRC"):
+            wire.reply(broken, seq)
+        self.assertEqual(seq[0], 0)
+        self.assertEqual(wire.reply(self.fill, seq), self.ok)
+        with self.assertRaisesRegex(ValueError, "sequence"):
+            wire.reply(self.fill, seq)
+        self.assertEqual(seq[0], 1)
+        report = wire.opening(wire.Ledger())
+        self.assertEqual((report["frames"], report["request_bytes"], report["reply_bytes"]), (16, 832, 832))
+
+    def test_lengths_and_routes(self):
+        seq = dict.fromkeys(wire.ROUTES, 0)
+        block = self.fill[16:48]
+        def packet(ep, count, opcode=19):
+            msg = bytearray(self.fill[:16]+block*count)
+            msg[5:7] = bytes((ep, count))
+            if count:
+                msg[16] = opcode
+            return wire.frame(msg)
+
+        for item in (packet(0, 0), packet(0, 17), packet(4, 1), packet(128, 2, 128),
+                     packet(0, 1, 2), packet(128, 1), packet(3, 1, 129)):
+            with self.subTest(frame=item[:20].hex()), self.assertRaises(ValueError):
+                wire.reply(item, seq)
+        self.assertEqual(sum(seq.values()), 0)
+        raw = wire.reply(packet(0, 16), seq)
+        self.assertEqual((len(raw), raw[20:24]), (52, b"\x10\0\0\0"))
+        self.assertEqual(len(wire.reply(packet(128, 1, 128), seq)), 52)
+
+    def test_line_limits(self):
+        for line in (b"", b"x"*1066+b"\n", b"ff", self.fill.hex().encode()+b"0000\n", b"0\n"):
+            with self.subTest(size=len(line)), self.assertRaises(ValueError):
+                wire.frames(BytesIO(line), 1, {0: 0}, wire.Ledger(), wire.Ledger())
+        for line in (b'{"stream":0,"stream":1}\n', b"{}\n", b'{"stream":"ready"}', b"x"*65536+b"\n"):
+            with self.subTest(size=len(line)), self.assertRaises(ValueError):
+                wire.marker(BytesIO(line))
+
+    def test_transcript_binding(self):
+        total = wire.Ledger()
+        boot = wire.opening(total)
+        page = wire.Ledger()
+        wire.frames(BytesIO(self.fill.hex().encode()+b"\n"), 1, {0: 0}, page, total)
+        phases = dict(startup=boot, decode=page.phase())
+        expected = dict(past=0, count=1, traffic=phases, requests_sha256=total.tx.hexdigest(),
+                        replies_sha256=total.rx.hexdigest(), sequences={"0": 1})
+        report = dict(schema="siant-fw-steady-snapshot-v1", past=0, count=1, traffic=phases,
+                      cumulative={k: expected[k] for k in ("sequences", "requests_sha256", "replies_sha256")})
+        wire.compare(expected, report)
+        for path, value in [
+                (("count",), True), (("traffic", "decode", "request_sha256"), stamp(1)),
+                (("traffic", "startup", "replies_sha256"), stamp(1)),
+                (("traffic", "decode", "frames"), True), (("cumulative", "sequences", "0"), 0),
+                (("cumulative", "replies_sha256"), stamp(1)), (("cumulative", "requests_sha256"), stamp(1)),
+                (("schema",), "siant-fw-resume-v1")]:
+            copy = deepcopy(report)
+            field = copy
+            for k in path[:-1]:
+                field = field[k]
+            field[path[-1]] = value
+            with self.subTest(target=path), self.assertRaises(ValueError):
+                wire.compare(expected, copy)
 
 
 if __name__ == "__main__":

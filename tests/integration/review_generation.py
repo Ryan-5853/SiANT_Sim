@@ -19,6 +19,7 @@ import check_resume as resume
 import check_steady as steady
 import resume_accounting as acc
 import resume_reference as ref
+import generation_wire as wire
 
 REVISION = "d9387a005d8565e5448cb9ccab3fb05f0cec44b8"
 SCHEMA = "siant-hal-segments-review-v1"
@@ -109,7 +110,7 @@ def merged_history(intervals):
         acc.equal(inputs[at], outputs[at], f"packet seam at position {at}")
 
 
-def segments(raw, name, schedule, rx, ctx, seeds, cases, suite, pairs):
+def segments(raw, name, schedule, rx, ctx, seeds, cases, suite, pairs, replay):
     full, old, _, images = ctx
     records = []
     runtime = None
@@ -119,6 +120,8 @@ def segments(raw, name, schedule, rx, ctx, seeds, cases, suite, pairs):
         peer = cases/f"{name}-{schedule}-c"/leaf
         target = cases/f"{name}-{schedule}-rx{rx}"/leaf
         doc = resume.check(raw, name, schedule, f"rx{rx}", past, length, prefix, target, ctx, suite, peer)
+        expected, = replay.pages(old, name, past, length)
+        wire.compare(expected, doc)
         identity = doc["runtime_sha256"], doc["planner_sha256"]
         if runtime is None:
             runtime = identity
@@ -132,17 +135,21 @@ def segments(raw, name, schedule, rx, ctx, seeds, cases, suite, pairs):
     merged_history(records)
 
 
-def continuous(raw, name, rx, ctx, folder, suite, row):
+def continuous(raw, name, rx, ctx, folder, suite, row, replay):
     full, old, _, images = ctx
     info = steady.audit(raw, name, f"rx{rx}", ctx, folder/row["session"], row["origin_sha256"], suite,
                         folder/row["peer"], row["peer_origin_sha256"])
     require(info["session_complete"] and info["full_context"] and info["restores"] == 0, "open session")
+    expected = replay.pages(old, name, 0, info["positions"], info["interval"])
+    for page, snap in zip(expected, info["snapshots"], strict=True):
+        path = folder/row["session"]/snap["folder"]/"report.json"
+        wire.compare(page, acc.read_document(path, snap["report_sha256"]))
     running = info["cumulative"]
     return source_record(full, old, images, rx, name, 0, info["positions"], "continuous",
                          info["report_sha256"], None, 0, running["batches"], running["observations"]["arm_frames"]-8)
 
 
-def review(document, runs, seeds, cases, sessions, suite):
+def review(document, runs, seeds, cases, sessions, suite, replay):
     selected = plan(document)
     verified = []
     for (name, schedule), routes in sorted(selected.items()):
@@ -150,9 +157,9 @@ def review(document, runs, seeds, cases, sessions, suite):
         with ref.reference(seeds/name/"reference.bin", ctx[0]) as raw:
             for kind, rx, row in sorted(routes):
                 if kind == "continuous":
-                    verified.append(continuous(raw, name, rx, ctx, sessions, suite, row))
+                    verified.append(continuous(raw, name, rx, ctx, sessions, suite, row, replay))
                 else:
-                    verified.extend(segments(raw, name, schedule, rx, ctx, seeds, cases, suite, row["spans"]))
+                    verified.extend(segments(raw, name, schedule, rx, ctx, seeds, cases, suite, row["spans"], replay))
     return dict(SCOPE, schema=SCHEMA, revision=REVISION, full_sha256=ref.INDEX, complete=True, runs=verified)
 
 
@@ -172,10 +179,18 @@ def publish(path, doc):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for x in ("runs", "seeds", "cases", "sessions", "suite", "plan", "output"):
+    for x in ("runs", "seeds", "cases", "sessions", "suite", "plan", "output", "build"):
         parser.add_argument("--"+x, required=True, type=Path)
+    parser.add_argument("--wire-output", type=Path, help="also save independently reconstructed frame digests")
     args = parser.parse_args()
-    doc = review(acc.read_document(args.plan), args.runs, args.seeds, args.cases, args.sessions, args.suite)
+    require(not os.path.lexists(args.output), "existing review")
+    if args.wire_output:
+        require(not os.path.lexists(args.wire_output) and args.wire_output.resolve() != args.output.resolve(),
+                "expected distinct, new review and wire output files")
+    replay = wire.Replay(args.build)
+    doc = review(acc.read_document(args.plan), args.runs, args.seeds, args.cases, args.sessions, args.suite, replay)
+    if args.wire_output:
+        print(publish(args.wire_output, replay.receipt(doc)), len(replay.traces), args.wire_output)
     print(publish(args.output, doc), len(doc["runs"]), args.output)
 
 
