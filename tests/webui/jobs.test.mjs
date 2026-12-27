@@ -920,3 +920,122 @@ test('restart between acquiring a job route and first identity checkpoint is rev
   next.journal.close();
   unlinkSync(path);
 });
+
+test('review never authorizes overlapping queued plans, including a later target in a different batch', t => {
+  for (const scenario of ['wrong_uid', 'write_timeout', 'self_test_failure']) {
+    const { cluster, queue, router, firmware, preview, request, finish } = rig(t);
+    const first = queue.submit(request(preview({ scenario, target_ids: ['sim-b','sim-c'] })));
+    const old = preview({ target_ids: ['sim-c'] });
+    const overlap = request(preview({ target_ids: ['sim-a','sim-c','sim-d'] }), 'queued-overlap');
+    const blocked = queue.submit(overlap);
+    const independent = queue.submit(request(preview({ target_ids: ['sim-e'] }), 'other-board'));
+    finish();
+    if (scenario !== 'self_test_failure') {
+      assert.equal(queue.get(independent.job_id).status, 'queued');
+      assert.equal(router.status().fault.job_id, first.job_id);
+      const confirmation = { confirmed: true, plan_digest: first.plan_digest };
+      const result = queue.review(first.job_id, confirmation);
+      const row = result.items[1], step = row.steps.at(-1);
+      assert.equal(step.code, 'IDENTITY_RECHECKED');
+      assert.equal(step.generation, step.evidence.generation);
+      assert.equal(step.generation, router.status().generation);
+      assert.notEqual(row.generation, step.generation);
+      assert.throws(() => queue.review(first.job_id, confirmation), { code: 'REVIEW_REQUIRED' });
+      finish();
+    }
+    assert.throws(() => queue.submit(request(old, 'stale-before-submit')), { code: 'PLAN_CHANGED' });
+    const stale = queue.get(blocked.job_id);
+    assert.equal(stale.status, 'failed');
+    assert.deepEqual(stale.items.map(i => i.phase), ['not_run','failed','not_run']);
+    assert.equal(stale.items[1].error, 'PLAN_CHANGED');
+    assert.ok(stale.items.every(i => i.writes === 0 && !i.generation));
+    assert.deepEqual(queue.submit(overlap), stale);
+    assert.equal(queue.get(independent.job_id).status, 'completed');
+    assert.equal(cluster.get('sim-c').maintenance, scenario !== 'wrong_uid');
+    assert.deepEqual(firmware.calls.filter(([p]) => p === 'writing').map(([,id]) => id),
+      scenario === 'wrong_uid' ? ['sim-b','sim-e'] : ['sim-b','sim-c','sim-e']);
+    const retry = request(preview({ retry_of: first.job_id, target_ids: ['sim-c'] }), 'fresh-attempt');
+    const next = queue.submit(retry, first.job_id);
+    finish();
+    assert.equal(queue.submit(retry, first.job_id).job_id, next.job_id);
+    assert.equal(queue.get(next.job_id).counts.passed, 1);
+    assert.equal(cluster.get('sim-c').maintenance, false);
+    assert.deepEqual(queue.get(stale.job_id), stale);
+  }
+});
+
+test('identical repeated unknown writes invalidate old consent across restart after review and before dequeue', t => {
+  const folder = new URL('./test-results/', import.meta.url);
+  mkdirSync(folder, { recursive: true });
+  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+  t.after(() => unlinkSync(path));
+  const a = rig(t, path);
+  const now = a.cluster.clock();
+  a.cluster.clock = a.router.adapter.clock = () => now;
+  const incident = key => a.queue.submit(a.request(a.preview({
+    target_ids: ['sim-a','sim-b'], scenario: 'write_timeout',
+  }), key));
+  const review = job => a.queue.review(job.job_id, { confirmed: true, plan_digest: job.plan_digest });
+  const first = incident('incident-one');
+  a.finish();
+  review(first);
+  const second = incident('incident-two');
+  const old = a.preview({ target_ids: ['sim-b'] });
+  const pending = a.queue.submit(a.request(old, 'pending-old'));
+  a.finish();
+  review(second);
+  const fresh = a.preview({ target_ids: ['sim-b'] });
+  assert.equal(old.items[0].observed_digest, fresh.items[0].observed_digest);
+  assert.notEqual(old.plan_digest, fresh.plan_digest);
+  assert.throws(() => a.queue.submit(a.request(old, 'repeat-old')), { code: 'PLAN_CHANGED' });
+  assert.equal(a.queue.get(pending.job_id).status, 'queued');
+  a.journal.close();
+  const b = rig(t, path);
+  b.finish();
+  assert.equal(b.queue.get(pending.job_id).items[0].error, 'PLAN_CHANGED');
+  assert.equal(b.cluster.get('sim-b').maintenance, true);
+  assert.deepEqual(b.router.adapter.history, []);
+  assert.deepEqual(b.firmware.calls, []);
+  const retry = b.queue.submit(b.request(b.preview({ target_ids: ['sim-b'] }), 'pending-new'));
+  b.finish();
+  assert.equal(b.queue.get(retry.job_id).counts.passed, 1);
+  assert.deepEqual(b.firmware.calls.filter(([phase]) => phase === 'writing'), [['writing','sim-b']]);
+});
+
+test('a queued exact duplicate can skip a fresh success but cannot replace a different successful image', t => {
+  for (const changed of [false, true]) {
+    const { preview, request, queue, firmware, finish } = rig(t);
+    const first = queue.submit(request(preview({ target_ids: ['sim-b'] })));
+    const original = firmware.stage.bind(firmware);
+    const alternate = 'f'.repeat(64);
+    firmware.stage = (...args) => {
+      const result = original(...args);
+      if (changed && (args[0] === 'preflight' || args[1].artifact?.image_sha256 === alternate)) {
+        result.evidence.image_sha256 = result.artifact.image_sha256 = alternate;
+        if (args[0] === 'verify') result.evidence.readback_sha256 = alternate;
+      }
+      return result;
+    };
+    const duplicate = queue.submit(request(preview({ target_ids: ['sim-b'] }), 'second-plan'));
+    finish();
+    assert.equal(queue.get(first.job_id).status, 'completed');
+    const item = queue.get(duplicate.job_id).items[0];
+    assert.equal(item.phase, changed ? 'failed' : 'skipped');
+    if (changed) assert.equal(item.error, 'PLAN_CHANGED');
+    assert.deepEqual(firmware.calls.filter(([phase]) => phase === 'writing'), [['writing','sim-b']]);
+  }
+});
+
+test('a later same-image skip expires safely between targets without authorizing another write', t => {
+  const { cluster, queue, firmware, preview, request } = rig(t);
+  const first = queue.submit(request(preview({ target_ids: ['sim-b'] })));
+  const overlap = queue.submit(request(preview({ target_ids: ['sim-a','sim-b'] }), 'later-duplicate'));
+  for (let i = 0; i < 14; ++i) queue.tick();
+  assert.equal(queue.get(first.job_id).status, 'completed');
+  assert.deepEqual(queue.get(overlap.job_id).items.map(item => item.phase), ['passed','queued']);
+  cluster.get('sim-b').fields.self_check.ttl_ms = 0;
+  queue.tick();
+  const result = queue.get(overlap.job_id);
+  assert.equal(result.items[1].error, 'PLAN_CHANGED');
+  assert.deepEqual(firmware.calls.filter(([p]) => p === 'writing'), [['writing','sim-b'],['writing','sim-a']]);
+});

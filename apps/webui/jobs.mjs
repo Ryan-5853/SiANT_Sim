@@ -16,6 +16,7 @@ const errors = {
   UID_MISMATCH: '模拟 UID 不符', SELF_TEST_FAILED: '模拟自检失败', RESTART_UNKNOWN: '重启前结果未知',
   WRITE_TIMEOUT: '模拟写入超时', HOST_TIMEOUT: '模拟 Host 排空超时，目标暂停派发',
   CLOCK_CHANGED: '服务时间异常，须重新核对观测',
+  PLAN_CHANGED: '预检后已有新的更新或复核记录，原计划已停，请重新预检',
   MAPPING_CHANGED: '映射已变化', FIRMWARE_CHANGED: '固件配置已变化', MOCK_UNAVAILABLE: '离线执行器不可用',
   HOST_DENIED: 'Host 尚未同意恢复派发', HOST_ADMISSION: '目标已有待接纳任务',
   COMMAND_EVIDENCE: '命令自检、镜像或当前能力证据不一致', QUARANTINED: '模拟通路核验失败',
@@ -347,6 +348,11 @@ export class Jobs {
       if (item.admission?.accepted) row.append(el('small', item.admission.code === 'UNMANAGED' ?
         '此目标未由 Host 管理，已退出维护。' : '本次模拟 Host 已接纳 · 当次维护代次 ' + item.admission.host_generation));
       if (item.error) row.append(el('small', `${errors[item.error] ?? '异常'} · ${item.error}`, 'job-error'));
+      const review = item.steps.at(-1);
+      if (review?.code === 'IDENTITY_RECHECKED') {
+        row.append(el('small', `仅复核身份 · 路由代次 ${review.evidence.generation} · 未重新写入` +
+          (item.failed_maintenance ? '，复核后仍处于维护' : '')));
+      }
       const fault = item.route_fault;
       if (fault && (fault.code !== 'REVIEW_REQUIRED' || fault.actual_uid !== fault.expected_uid)) {
         row.append(el('small', `故障时回读 · 预期 ${fault.expected_uid ?? '未知'} · 观测 ${fault.actual_uid ?? '未知'} · ${fault.code}`, 'job-error'));

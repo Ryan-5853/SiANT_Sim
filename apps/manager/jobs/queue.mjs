@@ -142,8 +142,8 @@ export class Queue {
     }
   }
 
-  #step(item, phase, code, evidence = {}) {
-    const step = { phase, code, evidence, at_ms: this.cluster.clock(), generation: item.generation ?? null };
+  #step(item, phase, code, evidence = {}, generation = item.generation ?? null) {
+    const step = { phase, code, evidence, at_ms: this.cluster.clock(), generation };
     item.steps.push(step);
     this.#unpublished.add(step);
   }
@@ -254,6 +254,24 @@ export class Queue {
     };
   }
 
+  // One shared deployment queue runs in journal insertion order. A read-only
+  // review restores the route, not consent to repeat an earlier write. Bind
+  // approvals to a durable outcome even if the UID, diagnostics and time repeat.
+  #lastOutcome(id) {
+    const latest = [...this.#jobs.values()].findLast(job => {
+      const row = job.items.find(item => item.target_id === id);
+      return row?.phase === 'passed' || (row?.phase === 'failed' &&
+        (row.failed_maintenance || row.steps.at(-1)?.code === 'IDENTITY_RECHECKED'));
+    });
+    return latest?.job_id ?? null;
+  }
+
+  #superseded(item) {
+    // Older plans had no binding. They remain usable only without a newer
+    // outcome to acknowledge (or as a verified no-write skip at dequeue).
+    return (item.observed_job_id ?? null) !== this.#lastOutcome(item.target_id);
+  }
+
   #checkAwaiting(id) {
     if ([...this.#jobs.values()].some(job => job.status === 'awaiting_host' &&
         job.items.some(item => item.target_id === id && item.phase === 'awaiting_host'))) {
@@ -305,7 +323,8 @@ export class Queue {
       if (result.ok !== true || result.code !== 'OK') throw conflict('PREFLIGHT_FAILED', result.code);
       const planned = structuredClone({ ...item, artifact: result.artifact, preflight: result.evidence });
       checkPreflight(planned, catalog);
-      return { ...planned, ...eligibility(target, result.artifact, this.cluster.clock()) };
+      return { ...planned, ...eligibility(target, result.artifact, this.cluster.clock()),
+        observed_job_id: this.#lastOutcome(item.target_id) };
     });
     const plan = {
       mode: 'mock', inventory_revision: this.cluster.revision, firmware_revision: catalog.firmware_revision,
@@ -354,8 +373,8 @@ export class Queue {
       this.#checkAwaiting(item.target_id);
       const target = this.#checkMapping(item);
       const observed = eligibility(target, item.artifact, this.cluster.clock());
-      if (observed.observed_digest !== item.observed_digest) {
-        throw conflict('PLAN_CHANGED', '目标维护状态、版本、摘要或自检已变化，请重新预检');
+      if (this.#superseded(item) || observed.observed_digest !== item.observed_digest) {
+        throw conflict('PLAN_CHANGED', '目标更新记录、维护状态、版本、摘要或自检已变化，请重新预检');
       }
     }
     if ([...this.#jobs.values()].some(j => j.preview_id === plan.preview_id)) {
@@ -476,6 +495,11 @@ export class Queue {
         if (!this.#current(job)) job.status = 'completed';
         return true;
       }
+      // A fresh exact skip is safe above. No stale plan may reach a write,
+      // even if that evidence expired while fetching the catalog.
+      if (item.phase === 'queued' && this.#superseded(item)) {
+        throw conflict('PLAN_CHANGED', '预检后目标已有新的更新或复核记录，请重新预检');
+      }
       item.was_maintenance ??= target.maintenance;
       const transfer = this.cluster.maintenance(item.target_id, true);
       const elapsed = this.cluster.clock() - item.drain_started_ms;
@@ -564,8 +588,21 @@ export class Queue {
   tick() {
     const job = this.#active();
     if (!job || this.router.status().fault) return;
-    const item = this.#current(job);
+    const current = this.#current(job);
+    let item = current;
     try {
+      if (current.phase === 'queued') {
+        // Also check later targets before selecting the first one. Attribute
+        // a stale plan, mapping or clock error to the affected row itself.
+        for (const row of job.items) {
+          if (row === current || row.phase !== 'queued' || !this.#superseded(row)) continue;
+          item = row;
+          if (!eligibility(this.#checkMapping(row), row.artifact, this.cluster.clock()).skip) {
+            throw conflict('PLAN_CHANGED', '预检后目标已有新的更新或复核记录，请重新预检');
+          }
+        }
+        item = current;
+      }
       if (!this.#run(job, item)) return;
     } catch (error) {
       const code = error.code ?? 'EXECUTOR_ERROR';
@@ -646,10 +683,11 @@ export class Queue {
       if (!identity.ok) throw conflict('REVIEW_FAILED', '身份复核失败');
       checkResult({ ...item, generation: this.#held.generation, actual_uid: target.expected_uid },
         'identity', identity);
-      this.#step(item, 'review', 'IDENTITY_RECHECKED', {
-        actual_uid: target.expected_uid, generation: this.#held.generation, image_sha256: item.artifact.image_sha256,
-      });
+      const { generation } = this.#held;
       this.#unlock(item, !!(item.writes || item.write_unknown || item.was_maintenance));
+      this.#step(item, 'review', 'IDENTITY_RECHECKED', {
+        actual_uid: target.expected_uid, generation, image_sha256: item.artifact.image_sha256,
+      }, generation);
     } catch (error) {
       this.router.isolate(item.target_id, '复核未完成，保持隔离', undefined, job.job_id);
       this.#held = null;
