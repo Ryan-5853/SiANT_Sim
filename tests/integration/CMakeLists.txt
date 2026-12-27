@@ -140,6 +140,10 @@ add_test(NAME integration.arm_evidence
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_arm_evidence.py")
 set_tests_properties(integration.arm_evidence PROPERTIES LABELS "fw-replay;integration" TIMEOUT 30)
 
+add_test(NAME integration.feedback_contract
+    COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_feedback_test.py")
+set_tests_properties(integration.feedback_contract PROPERTIES LABELS "fw-replay;integration" TIMEOUT 30)
+
 if(SIANT_TEST_FIRMWARE)
     list(APPEND endpoint_drivers "$<TARGET_FILE:siant-fw-endpoint>")
     list(APPEND compute_drivers --driver "$<TARGET_FILE:siant-fw-compute>")
@@ -147,10 +151,30 @@ if(SIANT_TEST_FIRMWARE)
         COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_board.py" "${simulator}" ${endpoint_drivers})
     set_tests_properties(integration.board PROPERTIES LABELS "fw-config;integration" TIMEOUT 90)
     if(TARGET siant-fw-replay AND TARGET siant-export-replay)
+        set(feedback_args "${suite}/check_feedback.py" --driver "$<TARGET_FILE:siant-fw-replay>"
+            --engine "$<TARGET_FILE:siant-feedback-engine>" --exporter "${CMAKE_BINARY_DIR}/bin/siant-export-replay")
+        add_test(NAME integration.feedback_decode COMMAND "${Python3_EXECUTABLE}" -B ${feedback_args}
+            --model tiny-dense --precision w4a8 --schedule paired)
+        add_test(NAME integration.feedback_eos COMMAND "${Python3_EXECUTABLE}" -B ${feedback_args}
+            --model tiny-zero --precision f32 --schedule pipeline)
+        set_tests_properties(integration.feedback_decode integration.feedback_eos PROPERTIES
+            LABELS "p6;p7;fw-replay;integration" TIMEOUT 90)
+        if(SIANT_REFERENCE_PYTHON AND SIANT_MODEL_DIR)
+            add_test(NAME integration.feedback_model COMMAND "${SIANT_REFERENCE_PYTHON}" -B ${feedback_args}
+                --model smollm2 --precision w4a8 --schedule paired
+                --manifest "${SIANT_MODEL_DIR}/w4a8/manifest.json")
+            set_tests_properties(integration.feedback_model PROPERTIES LABELS "p6;p7;fw-replay;model-assets;integration"
+                TIMEOUT 600 RUN_SERIAL TRUE ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+        endif()
         set(cluster_replay "${Python3_EXECUTABLE}" -B "${suite}/check_cluster_replay.py"
             --driver "$<TARGET_FILE:siant-fw-replay>"
             --exporter "${CMAKE_BINARY_DIR}/bin/siant-export-replay")
         if(SIANT_FW_BUILD_TESTS AND SIANT_FW_ST_ROOT AND SIANT_FW_UNICORN_WHEEL)
+            add_test(NAME integration.feedback_arm COMMAND "${Python3_EXECUTABLE}" -B ${feedback_args}
+                --model tiny-dense --precision w8a8 --schedule pipeline --transport all
+                --st-root "${SIANT_FW_ST_ROOT}" --wheel "${SIANT_FW_UNICORN_WHEEL}")
+            set_tests_properties(integration.feedback_arm PROPERTIES
+                LABELS "p6;p7;fw-replay;fw-boot;integration" TIMEOUT 600 RUN_SERIAL TRUE)
             add_test(NAME integration.arm_replay
                 COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_arm_replay.py"
                     --driver "$<TARGET_FILE:siant-fw-replay>"
