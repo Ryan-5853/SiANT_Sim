@@ -1050,3 +1050,28 @@ set -- --st-root "$st" --suite "$suite" --wheel "$wheel"
 python3 -B tests/firmware/port/test_reset19.py "$@" --output build/reset19-report
 python3 -B tests/firmware/port/test_reset19.py "$@" --verify build/reset19-report
 ```
+
+### 四个复位向量实例间的窗口交接与租约中断
+
+`firmware.ospi_handoff19` 独立使用上面的 Linux 套件和复位夹具。RX0 和 RX2 各运行一次，四颗 M7 使用同一测试 ELF、各自的 SRAM、UART、OCTOSPI1 和 MDMA0。控制端、八个窗口和 DDR 由同一进程内的 C 对端维护。每次都从向量进入生成工程的 `Reset_Handler`，在成功空循环处由模型移交，沿用原测试对象，额外链接既有的 `feedback_hal19_node.c` 和 `--wrap=fw_ospi_bind`。四个测试编号只在模型内提供。启动先确认旧编号未被保留、缺少编号时绑定失败，之后才显式指定 0 至 3。每路启动五次，节点 A 额外复位一次。每次检查复制 32 个字、清零 1,244 个字及计数器与有效位复位。
+
+#### 每路的 88 项动作
+
+- A 做矩阵向量乘法，B、C、D 分别对上一步结果乘以 2、0.25 和 −1。每次先由生产节点 STORE，再经其控制端 FLUSH 到 DDR，下一节点通过独立窗口 PREFETCH 和 LOAD。四份 DDR 读回分别为 `[9,10]`、`[18,20]`、`[4.5,5]`、`[-4.5,-5]`。三次交接中，错误所有者的 FLUSH 都被拒绝。发布前逐字节读共 24 次和整段读共 3 次均为 HAZARD，发布后重放旧序号仍得到缓存的拒绝，新序号才可读。
+- B 预取已提交的 A 结果，合法的 52 B LOAD 帧在 B 的 RX 环偏移 240 处等候。随后 A 将 `[27,30]` 搬入窗口 2 的第 2 代。最后 8 B 搬完且 MDMA 和 OSPI 通道均停稳后，在 C 对端收到 release 之前中断 A。仅重置 A 的 CPU 和合成寄存器，保留 A 的 SRAM 和 C 对端的旧租约，核对 B、C、D 的 PC 与 SRAM 均未改变。
+- B 不再补发任何 UART 字节，直接消费原先在途的帧。三次 probe 均成功，acquire 返回 BUSY，B 回应 IO 错误 14、明细 6，旧输入字节仍在，对应有效位已清除。A 返回 IDLE，拒绝旧序号。C 对端拒绝另外三个节点编号发起的释放尝试、四处检查点读回和 11 次 Host 操作，含重试、FLUSH、PREFETCH 和八个端点换代。最终记录为 10 段、9 次提交、40 B STORE、32 B FLUSH。未代填成功应答或强制释放。
+- 在第二个独立的 C 集群中，A 正常完成 STORE，B 的同一请求延迟到重试时执行。正常前缀、完整应答与首次读回逐字节匹配，之前被阻断的 11 个请求均成功，A 的替换值经 FLUSH 可读。此对照使用宿主 C MCU 端点。M7 的预期值与应答由隔离外的校验器计算，另行复算每颗 M7 的本地池、有效位、收发缓冲和有序传输摘要。
+
+中断位置和中断顺序由模型指定。以上是合成对端的租约与可见性检查，不能证明物理节点身份、异步并发时序、总线仲裁、断电行为、旧租约超时回收或恢复放行。销毁测试进程即结束该故障场景。仍无实物访问、部署权限或可烧录输出。
+
+#### 复建与反例
+
+沿用上节设置的 `st`、`suite`、`wheel` 变量。只写入新的结果目录，两个 JSON 中保留请求、回复、传输、资源、启动和故障证据。
+
+```sh
+set -- --st-root "$st" --suite "$suite" --wheel "$wheel"
+python3 -B tests/firmware/port/test_handoff19.py "$@" --output build/handoff19-report
+python3 -B tests/firmware/port/test_handoff19.py "$@" --verify build/handoff19-report
+```
+
+在 Linux 试验目录分别改动两路的引导、节点、报文、缓冲、有效位、MDMA 位置、提交、对照结果及租约状态等，每路 36 项均被外层校验拒绝。另在副本上把最后一段搬运字节从 8 改为 7 并同步总表摘要，完整重建仍拒绝该副本。
