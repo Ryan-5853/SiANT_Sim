@@ -91,7 +91,7 @@ def marker(stream):
     return ref.decode(line)
 
 
-def frames(stream, n, seq, page, ledger):
+def frames(stream, n, seq, page, ledger, trace=None):
     for _ in range(n):
         line = stream.readline(1066)
         need(len(line) <= 1065 and line.endswith(b"\n"), "broken frame boundary")
@@ -99,6 +99,8 @@ def frames(stream, n, seq, page, ledger):
         answer = reply(request, seq)
         page.add(request, answer)
         ledger.add(request, answer)
+        if trace is not None:
+            trace.add(request, answer)
 
 
 @contextmanager
@@ -127,7 +129,7 @@ def submit(proc, command):
     proc.stdin.flush()
 
 
-def reconstruct(planner, host, past, count, interval=None):
+def reconstruct(planner, host, past, count, interval=None, *, trace=None):
     """A None interval starts a new cluster and restores only the given prefix."""
     segment = interval is None
     if segment:
@@ -160,7 +162,9 @@ def reconstruct(planner, host, past, count, interval=None):
             signal.alarm(600)
             token, n = host["input_ids"][i], host["steps"][i]["batches"]
             submit(proc, f"step {token}")
-            frames(proc.stdout, n, seq, page, ledger)
+            frames(proc.stdout, n, seq, page, ledger, trace)
+            if trace is not None:
+                trace.close_step(i)
             equal(marker(proc.stdout), dict(stream="step", frames=n, position=i, input_id=token),
                   f"step marker at {i}")
             if i+1 == end or (not segment and i+1-first == interval):
