@@ -133,6 +133,99 @@ void corrupt(const Layout& l) {
     }
 }
 
+// A readable local operand can still belong to the wrong node or arrive
+// from the wrong DDR object. Both are distinct from a bank/ticket error.
+void ownership(const Layout& l) {
+    const std::vector<Size> gen(8);
+    const auto raw = plan_step(l,{},0,504,gen);
+    const auto next = packed::transform(l,{},raw,gen);
+    auto fail = [&](const Program& bad) {
+        rejected([&]{ packed::equivalent(l,raw,bad,gen); });
+    };
+    for (const auto op : {Op::prefetch, Op::flush}) {
+        auto bad = next;
+        const auto it = std::ranges::find_if(bad.batches,[&](const auto& b) {
+            return b.records.front().op == op;
+        });
+        CHECK(it != bad.batches.end());
+        auto& args = it->records.front().a;
+        const auto other = l.tensor(layer_name(0,"q")).region;
+        CHECK(args[4] <= other.size && args[2] != other.address);
+        args[2] = static_cast<Size>(other.address);
+        fail(bad);
+    }
+    auto moved = next;
+    Size i = 0;
+    while (moved.marks.at(i).stage != "q_proj" ||
+           moved.batches.at(i).records.back().op != Op::quantize) ++i;
+    auto& source = moved.batches[i];
+    EQ(source.endpoint,0u);
+    auto op = source.records.back();
+    source.records.pop_back();
+    // Preserve global arithmetic order. Rebase every successor to wait for
+    // the new packet just after i. Its MCU has not loaded this activation.
+    for (Size j = i+1; j < moved.batches.size(); ++j)
+        for (auto& parent : moved.batches[j].predecessors)
+            if (parent >= i+1) ++parent;
+    const auto label = moved.marks.at(i);
+    moved.batches.insert(moved.batches.begin()+i+1,LogicalBatch{1,{op},{i+1},{}});
+    moved.marks.insert(moved.marks.begin()+i+1,label);
+    fail(moved);
+
+    // A same-size K/V exchange changes the STORE-to-FLUSH mapping even if
+    // both final addresses still name legal, allocated objects.
+    auto switched = next;
+    i = 0;
+    while (switched.marks.at(i).tensor != "Kcache" ||
+           switched.batches.at(i).records.front().op != Op::flush) ++i;
+    EQ(switched.batches.at(i+1).records.front().op,Op::flush);
+    std::swap(switched.batches[i].records[0].a[2],switched.batches[i+1].records[0].a[2]);
+    fail(switched);
+    auto disconnected = next;
+    disconnected.batches.back().predecessors.clear();
+    fail(disconnected);
+}
+
+// Independent byte binding. Generate expected successful v0.1 responses,
+// without running the device or claiming a second numerical measurement.
+void wire(std::string_view rate) {
+    CHECK(rate == "52000000" || rate == "64000000");
+    Hardware hw;
+    if (rate == "52000000") hw.data.bytes_per_second = 52'000'000;
+    const auto l = packed_layout(smollm2(Precision::w4a8),options,hw);
+    std::vector<Size> gen(8);
+    std::array<Size,132> seq{};
+    std::ios::sync_with_stdio(false);
+    std::cout.exceptions(std::ios::failbit | std::ios::badbit);
+    Size n = 0;
+    CHECK(std::cin >> n);
+    CHECK(n == 16 || n == 512);
+    for (Size p = 0; p < n; ++p) {
+        Size token = 0;
+        CHECK(std::cin >> token);
+        CHECK(token && token < l.model.vocabulary);
+        const auto plan = packed_plan_step(l,hw,p,token,gen);
+        gen = plan.generations;
+        Bytes requests, replies;
+        for (const auto& b : plan.batches) {
+            const Route route{b.endpoint,1,++seq.at(b.endpoint)};
+            const auto request = encode_request(route,b.records);
+            Result ok{};
+            ok.completed = static_cast<Size>(b.records.size());
+            const auto reply = encode_response(route,ok);
+            requests.insert(requests.end(),request.begin(),request.end());
+            replies.insert(replies.end(),reply.begin(),reply.end());
+        }
+        std::cout << p << ' ' << requests.size() << ' ' << replies.size() << '\n';
+        for (const auto* bytes : {&requests,&replies})
+            std::cout.write(reinterpret_cast<const char*>(bytes->data()),
+                            static_cast<std::streamsize>(bytes->size()));
+    }
+    std::cin >> std::ws;
+    CHECK(std::cin.eof());
+    std::cout.flush();
+}
+
 // A sparse, length-only input is usable only by this test's Timing session.
 // Neither model values nor checkpoints are asserted here.
 void loss(const Layout& l) {
@@ -174,12 +267,18 @@ void loss(const Layout& l) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--wire") {
+            wire(argv[2]);
+            return 0;
+        }
+        CHECK(argc == 1);
         const auto l = packed_layout(smollm2(Precision::w4a8),options,{});
         limits(l);
         boundaries(l);
         corrupt(l);
+        ownership(l);
         loss(l);
         return 0;
     } catch (const std::exception& ex) {

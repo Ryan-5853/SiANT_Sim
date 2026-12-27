@@ -199,18 +199,72 @@ struct Projection {
 struct Slice {
     Size base = 0, bytes = 0;
     bool reserved = false, stored = false;
+    Size local = 0;
 };
+
+struct Signature {
+    using Chain = std::tuple<std::optional<Size>,std::string_view,Size>;
+    std::vector<Chain> chains;
+    std::vector<std::pair<Size,Instruction>> effects;
+    // Normalize consecutive compressed reads to their complete DDR intervals.
+    struct Read {
+        Size node, base, bytes;
+        bool operator==(const Read&) const = default;
+    };
+    std::vector<Read> compressed;
+    bool operator==(const Signature&) const = default;
+};
+
+// In paired plans each node has one ordered chain per phase. All chains
+// start at the previous phase's joint barrier. Changing the number of frames
+// changes batch IDs, so validate each graph before comparing its structure.
+void dependencies(Signature& signature, const Program& p) {
+    require(p.batches.size() == p.marks.size() && p.batches.size() < UINT32_MAX,
+            "inconsistent batch metadata");
+    std::vector<Size> barrier, tails;
+    unsigned participants = 0;
+    for (Size i = 0; i < p.batches.size(); ++i) {
+        const auto& mark = p.marks[i];
+        const auto& b = p.batches[i];
+        std::string_view stage = mark.stage;
+        if (stage == "k_proj" || stage == "v_proj") stage = "q_proj";
+        if (stage == "up_proj") stage = "gate_proj";
+        const Size node = b.endpoint%128;
+        require(node < 4, "unsupported node");
+        auto& chains = signature.chains;
+        const bool next = chains.empty() || std::get<0>(chains.back()) != mark.layer ||
+                          std::get<1>(chains.back()) != stage;
+        if (next) {
+            barrier.swap(tails);
+            tails.clear();
+            participants = 0;
+        }
+        if (next || std::get<2>(chains.back()) != node) {
+            require(!(participants & (1u<<node)) && b.predecessors == barrier,
+                    "wrong node or phase barrier");
+            participants |= 1u << node;
+            tails.push_back(i+1);
+            chains.emplace_back(mark.layer,stage,node);
+        } else {
+            require(b.predecessors.size() == 1 && b.predecessors.front() == i,
+                    "not a contiguous node chain");
+            tails.back() = i+1;
+        }
+    }
+}
 
 // Resolve each compressed operand back to DDR. Comparing only local operands
 // would either reject legitimate bank changes or miss a shifted/aliased load.
-Records arithmetic(const Layout& layout, const Program& p, std::span<const Size> input) {
+Signature signature(const Layout& layout, const Program& p, std::span<const Size> input) {
     require(input.size() == 8, "wrong generation count");
     std::vector<Size> generation(input.begin(),input.end());
     std::array<Slice,8> tickets{};
     std::array<std::array<Slice,2>,4> resident{};
     const std::array<Region,2> weights{layout.local("W"),layout.local("W_next")};
-    Records math;
-    for (const auto& batch : p.batches) {
+    Signature result;
+    dependencies(result,p);
+    for (std::size_t index = 0; index < p.batches.size(); ++index) {
+        const auto& batch = p.batches[index];
         const Size node = batch.endpoint % 128;
         require(node < 4 && !batch.records.empty() && batch.records.size() <= 16, "bad packet");
         unsigned banks = 0;
@@ -223,7 +277,12 @@ Records arithmetic(const Layout& layout, const Program& p, std::span<const Size>
                 auto& use = tickets.at(a[0]);
                 auto& gen = generation.at(a[0]);
                 if (op.op == Op::flush) {
-                    require(use.stored && gen == a[1] && use.bytes == a[4], "invalid flush");
+                    require(use.stored && gen == a[1] && !a[3] && use.bytes == a[4], "invalid flush");
+                    // Relate the local source to this exact DDR destination, even
+                    // when several same-size stores are simultaneously pending.
+                    a[0] = use.local;
+                    a[1] = 0;
+                    result.effects.emplace_back(node,op);
                     use = {};
                 } else {
                     const bool read = op.op == Op::prefetch;
@@ -248,8 +307,32 @@ Records arithmetic(const Layout& layout, const Program& p, std::span<const Size>
                             pending = i;
                         }
                     }
+                    if (target(p.marks[index].stage) &&
+                        (a[0] == weights[0].address || a[0] == weights[1].address)) {
+                        auto& spans = result.compressed;
+                        if (!spans.empty() && spans.back().node == node &&
+                            std::uint64_t(spans.back().base)+spans.back().bytes == use.base)
+                            spans.back().bytes += use.bytes;
+                        else spans.push_back({node,use.base,use.bytes});
+                    } else {
+                        // Normalize ticket allocation. The lm_head's first W
+                        // may switch from asynchronous to synchronous.
+                        if (p.marks[index].stage == "lm_head" && a[0] == weights[0].address &&
+                            batch.records.size() == 4 && batch.records[2].op == Op::quantize) {
+                            op.op = Op::load;
+                            a[4] = 0;
+                        }
+                        a[1] = use.base;
+                        a[2] = 0;
+                        result.effects.emplace_back(node,op);
+                    }
                     use = {};
-                } else use.stored = true;
+                } else {
+                    use.stored = true;
+                    use.local = a[0];
+                    a[1] = a[2] = 0;
+                    result.effects.emplace_back(node,op);
+                }
             } else if (op.op == Op::wait) {
                 require(pending != idle && a[0] == 1, "unknown completion");
                 pending = idle;
@@ -271,14 +354,14 @@ Records arithmetic(const Layout& layout, const Program& p, std::span<const Size>
                     }
                     require(found, "unpack outside live load");
                 }
-                math.push_back(op);
+                result.effects.emplace_back(node,op);
             }
         }
         require(pending == idle, "unconsumed completion");
     }
     for (const auto& w : tickets) require(!w.bytes, "window at token barrier");
     require(p.generations == generation, "final generation mismatch");
-    return math;
+    return result;
 }
 } // namespace
 
@@ -292,7 +375,7 @@ Layout packed_layout(Model m, Options o, const Hardware& hw) {
 void packed::equivalent(const Layout& l, const Program& a, const Program& b,
                         std::span<const Size> start) {
     require(a.position == b.position && a.input_id == b.input_id &&
-            arithmetic(l,a,start) == arithmetic(l,b,start), "arithmetic order or operand changed");
+            signature(l,a,start) == signature(l,b,start), "plan bindings or effects changed");
 }
 
 Program packed::transform(const Layout& l, const Hardware& hw, const Program& raw,

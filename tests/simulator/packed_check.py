@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Short offline controls, or verify the bounded Full archive and reconstruct latency changes."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -135,6 +136,33 @@ def resources(rows, reference):
     return {"baseline": aggregate(reference, True), "packed": aggregate(rows, False)}
 
 
+def bind(checker, case, rate):
+    """Compare a checked plan build against a previously committed Full execution."""
+    rows = case["steps"]
+    ids = [len(rows)] + [t["input_id"] for t in rows]
+    seq = {ep: 1 for ep in (*range(4), *range(128,132))}
+    requests, replies = hashlib.sha256(), hashlib.sha256()
+    with subprocess.Popen([checker.resolve(), "--wire", str(rate)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as proc:
+        proc.stdin.write((" ".join(map(str, ids))+"\n").encode())
+        proc.stdin.close()
+        for i, row in enumerate(rows):
+            shape = list(map(int,proc.stdout.readline(128).split()))
+            check(shape == [i,row["request_bytes"],row["reply_bytes"]], f"frame size {i}")
+            request = packed.take(proc.stdout,shape[1])
+            reply = packed.take(proc.stdout,shape[2])
+            packed.wire(request,reply,seq,row)
+            check(packed.sha(request) == row["request_sha256"] and
+                  packed.sha(reply) == row["reply_sha256"], f"changed wire plan {i}")
+            requests.update(request)
+            replies.update(reply)
+        check(not proc.stdout.read(1) and proc.wait() == 0, "unexpected plan end")
+    check(requests.hexdigest() == case["request_sha256"] and
+          replies.hexdigest() == case["reply_sha256"], "aggregate frame digest")
+    return dict(request_sha256=requests.hexdigest(), expected_reply_sha256=replies.hexdigest(),
+                positions=len(rows), frames=sum(r["frames"] for r in rows))
+
+
 def verify(args):
     root = args.verify
     top = packed.verified(root/"index.json", args.trust)
@@ -146,6 +174,8 @@ def verify(args):
           top["baseline_sha256"] == packed.TIMING, "index binding")
     result = dict(top, index_sha256=args.trust, values_per_position=147072,
                   evidence="simulated full, per-rate independent greedy", cases={})
+    if args.bind:
+        result["binding"] = dict(checker_sha256=packed.sha(args.bind.read_bytes()), cases={})
     other = None
     for rate in packed.RATES:
         case = packed.verified(root/f"{rate}.json", top["result_sha256"][str(rate)])
@@ -175,6 +205,8 @@ def verify(args):
                 for k in a:
                     if not k.endswith("_ns") and k != "blocked_waits":
                         check(a[k] == b[k], f"rate-dependent {k}")
+        if args.bind:
+            result["binding"]["cases"][str(rate)] = bind(args.bind,case,rate)
         other = case
         result["cases"][str(rate)] = {
             "digests": {k: v for k, v in case.items() if k.endswith("_sha256")},
@@ -187,7 +219,7 @@ def verify(args):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    for key in ("check", "engine", "feedback", "verify", "summary", "baseline"):
+    for key in ("check", "engine", "feedback", "verify", "summary", "baseline", "bind"):
         cli.add_argument("--"+key, type=Path)
     cli.add_argument("--trust")
     opts = cli.parse_args()
@@ -196,6 +228,8 @@ if __name__ == "__main__":
             cli.error("--verify requires --trust and --baseline")
         verify(opts)
     else:
+        if opts.bind:
+            cli.error("--bind requires --verify")
         if not opts.check or not opts.engine or not opts.feedback:
             cli.error("supply --check, --engine and --feedback to run offline controls")
         controls(opts)
