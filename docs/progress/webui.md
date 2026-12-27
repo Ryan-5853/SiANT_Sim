@@ -568,6 +568,17 @@ node --test --test-concurrency=1 \
   tests/webui/{browser,jobs,router,route-audit}.test.mjs
 ```
 
+### 三个独立客户端共享一条模拟通路
+
+在 Linux 仓库根目录运行 `node --test --test-concurrency=1 tests/webui/multi-client.test.mjs`。测试用同一个 Chromium 的三个独立浏览器上下文，分别维护会话、网络状态和 WebSocket。服务只监听临时回环端口，使用临时 SQLite。测试固定模拟时钟，按阶段推进 MockRouter 和实际的 FW3 离线执行器，不用于评价硬件时序。
+
+1. 客户端 A 释放 MCU 00 后，B 接通 MCU 01。拒绝旧代次的尾帧、发送和释放请求。C 预览与导出 FW4 的 RX Stream 7，A 仍读到默认 Stream 0。配置预览不创建更新作业，也不切换路由。
+2. B 短时掉线。C 提交四颗 MCU，服务保存后测试主动丢弃首次响应。C 重试以及 A、B 复用同一请求都返回同一作业，改动计划摘要则拒绝。B 在原会话仅补回缺少的一帧，没有重复发送。三个客户端的消息逐条核对，公共事件不含终端正文和令牌。
+3. B 释放后 C 掉线。前两颗各模拟写入一次，第二颗自检失败并保持维护，后两颗未执行。核对各阶段的目标与占用、公共游标、作业步骤和单板报告里的复制失败证据。C 错过的事件超出缓存时，检查缺口起止与补取快照。
+4. 另起一批，在模拟写入后、校验前关闭服务。用原数据库和端口重新创建服务，三个客户端重新读取清单。上次操作结果未知，保留原记录、隔离通路并阻止自动重试或跳到下一颗。前一批的失败告警仍只有一条。
+
+界面记录为 `tests/webui/test-results/clients-self-test-failure.png` 和 `clients-after-restart.png`。这些步骤只覆盖模拟任务和软件服务重启，未验证实板、烧录器或掉电恢复。
+
 ### 器件容量与应用分区
 
 模拟身份回读 `flash_bytes` 要与 `artifact.flash.device_bytes` 的器件总容量一致。镜像大小、受影响扇区仍受 `artifact.flash.bytes` 的应用分区和保留扇区限制。固定样例两者同为 524,288 B。测试另用 262,144 B 的应用分区并保留扇区 2、3，确保合法身份可完成模拟流程，容量报告错误会在进入模拟写入前被拒绝。
