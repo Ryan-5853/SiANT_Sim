@@ -4,7 +4,12 @@ import { hasEntry, inChild, parseObject, readBytes } from './report-files.mjs';
 
 // Independent release pins: edges, tiny, smol0, smol2. The three summaries in
 // turn authenticate the detailed execution records and exact checkpoint bytes.
-const bootSha256 = null;
+const bootSha256 = {
+  edges: 'c9b8ed53347be36959bbcdd238ecdc5d5e5b648a615e01b0b2484435e15e918f',
+  tiny: 'a7eaa0c4cb63ecdf6482e0f3297e0c2385d5365c7c8189c0059fb4ad46317a7b',
+  smol0: '41ded446f7a76ad47dcdd023a81ba69c7d0ab93c2babb28ba2dca50c0260dbd6',
+  smol2: '84582234587e86dcdaadbfd1afb1ec637f670027522fbdf4c9fca0f99a01f8ae'
+};
 const archive = '5fe02d5';
 const scope = {
   schema_version: 1, kind: 'siant-auto19-cpu', firmware: 'test_only', cpu: 'Cortex-M7', nodes: 4,
