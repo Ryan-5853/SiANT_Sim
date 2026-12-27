@@ -177,7 +177,7 @@ def run(args):
                     "integration.feedback_512_guards", "integration.feedback_512_prefix",
                     "firmware.resume", "firmware.resume_mmio", "firmware.steady", "firmware.ospi_reset19", "firmware.ospi_handoff19",
                     "p6.stream_timing", "integration.stream_comparison",
-                    "firmware.steady_mmio", "p5.f32_rows", "p5.f32_rows_m7", "integration.feedback_routes_archive",
+                    "firmware.vector_feedback19", "firmware.steady_mmio", "p5.f32_rows", "p5.f32_rows_m7", "integration.feedback_routes_archive",
                     "integration.resume_reference", "integration.resume_accounting", "integration.resume_c",
                     "integration.native_report", "integration.native_capture", "integration.native_witness",
                     "firmware.steady_ingress", "integration.generation_review", "integration.flash_range"}

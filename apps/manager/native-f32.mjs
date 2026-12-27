@@ -3,7 +3,7 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { hasEntry, inChild, parseObject, readBytes } from './report-files.mjs';
 
 // Only the independently reviewed original bytes may be registered here.
-const nativeSha256 = null;
+const nativeSha256 = '3ea52ccb0fc43b5c40b4d56837d64df7e9cede892c8136ed5e14da63debdcf85';
 const archive = 'd5-native-512';
 const key = 'canonical-f32';
 const revision = '93efa2f097d58c2a74874c7e644dbc9b0cee75a2';
