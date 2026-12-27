@@ -138,3 +138,18 @@
   .fb-hal-pairs { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .fb-hal-lane { padding: 11px; }
 }
+
+.fb-timing { margin-top: 14px; padding: 12px 14px; background: #f5f8fb; border: 1px solid var(--line); border-radius: 8px; }
+.fb-timing h3 { margin: 0; font-size: 14px; }
+.fb-timing table { margin-top: 8px; }
+.fb-timing th, .fb-timing td { padding: 4px; }
+.fb-timing tbody tr:nth-child(even) th { color: var(--teal); }
+.fb-timing tbody td:nth-child(2) { color: #174c91; font-weight: 650; }
+.fb-timing .fb-footnote { margin-top: 7px; }
+.fb-timing details { margin-top: 8px; padding-top: 8px; }
+.fb-timing select { margin: 9px 0 0; max-width: 100%; }
+@container (max-width: 390px) {
+  .fb-timing { padding: 10px 8px; }
+  .fb-timing .fb-source { padding-inline: 5px; font-size: 11px; }
+  .fb-timing th, .fb-timing td { padding: 4px 1px; }
+}

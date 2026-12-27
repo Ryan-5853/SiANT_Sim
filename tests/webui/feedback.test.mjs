@@ -30,12 +30,15 @@ async function listen(t, feedback) {
 test('feedback is optional and has no query, upload or filesystem interface', async t => {
   const url = await listen(t);
   assert.deepEqual(await (await fetch(url)).json(), { available: false });
-  for (const part of ['/canonical-f32', '/canonical-f32/segments', '/constructor', '/runs%2fexample', '/__proto__']) {
+  for (const part of ['/canonical-f32', '/canonical-f32/segments', '/canonical-f32/timing',
+    '/constructor', '/runs%2fexample', '/__proto__']) {
     assert.equal((await fetch(url + part)).status, 404);
   }
   assert.equal((await fetch(url + '?path=example')).status, 400);
   assert.equal((await fetch(url, { headers: { Origin: 'http://other.local' } })).status, 403);
-  assert.equal((await fetch(url, { method: 'POST', headers: { Origin: new URL(url).origin } })).status, 404);
+  for (const path of ['', '/canonical-f32/timing']) {
+    assert.equal((await fetch(url + path, { method: 'POST', headers: { Origin: new URL(url).origin } })).status, 404);
+  }
 });
 
 test('feedback rejects missing or unsafe report trees and unreviewed manifests', t => {
@@ -64,6 +67,10 @@ test('feedback rejects missing or unsafe report trees and unreviewed manifests',
 if (archive) {
   test('feedback compares both schedules against M7 prefixes, all host positions and 24 attention routes', async t => {
     const url = await listen(t, archive);
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      const result = await fetch(url + '/canonical-f32/timing', { method, headers: { Origin: new URL(url).origin } });
+      assert.equal(result.status, 404);
+    }
     const index = await (await fetch(url)).json();
     assert.equal(index.available, true);
     if (index.native_f32) {
@@ -85,6 +92,34 @@ if (archive) {
       const item = JSON.parse(raw);
       assert.equal(item.key, key);
       assert.equal(item.archive, index.archive);
+      const timing = await fetch(url + '/' + key + '/timing');
+      if (!index.stream_timing || !['canonical-f32','canonical-w8a8','canonical-w4a8'].includes(key)) {
+        assert.equal(timing.status, 404);
+      } else {
+        assert.equal(timing.status, 200);
+        const group = await timing.json();
+        assert.equal(group.key, key);
+        assert.equal(group.archive, 'f5277be');
+        assert.equal(group.base_archive, item.archive);
+        assert.equal(group.image_sha256, item.image_sha256);
+        assert.equal(group.full_sha256, index.sha256.full);
+        assert.equal(group.view_sha256, index.stream_timing.view_sha256);
+        assert.equal(group.mode, 'timing');
+        assert.equal(group.norm_policy, 'stream');
+        for (const field of ['hardware_verified','deployable','numeric']) assert.equal(group[field], false);
+        assert.deepEqual(index.stream_timing.records[key], {
+          count: 4, sha256: createHash('sha256').update(JSON.stringify(group)).digest('hex'),
+        });
+        assert.equal(group.runs.length, 4);
+        for (const [i, row] of group.runs.entries()) {
+          assert.equal(row.elapsed_ns.length, 512);
+          assert.equal(row.schedule, i % 2 ? 'paired' : 'pipeline');
+          assert.equal(row.data_Bps, i < 2 ? 64000000 : 52000000);
+          assert.equal(row.ttft_ns, sum(row.elapsed_ns.slice(0, 5)));
+          assert.equal(row.sim_time_ns, sum(row.elapsed_ns));
+          assert.equal(row.steady_tokens_per_second, 507e9 / sum(row.elapsed_ns.slice(5)));
+        }
+      }
       const response = await fetch(url + '/' + key + '/segments');
       if (!index.hal_review || !has_long) assert.equal(response.status, 404);
       else {
@@ -176,7 +211,7 @@ if (archive) {
         }
       }
     }
-    const { hal_review, ...prior } = reference.index;
+    const { hal_review, stream_timing, ...prior } = reference.index;
     assert.deepEqual(openFeedback(root).index, { ...prior, native_f32: null });
     if (prior.native_f32) copy('89faa13/trace.json');
     const supplemental = 'd9387a0/review.json', reviewFile = join(root, supplemental);
@@ -188,6 +223,16 @@ if (archive) {
     symlinkSync(join(root, long, 'summary.json'), reviewFile);
     assert.throws(() => openFeedback(root), /文件类型与大小/);
     unlinkSync(reviewFile);
+    const comparison = 'f5277be/comparison.json', timingFile = join(root, comparison);
+    mkdirSync(dirname(timingFile));
+    assert.deepEqual(openFeedback(root).index, prior);
+    writeFileSync(timingFile, '{}');
+    assert.throws(() => openFeedback(root), /comparison\.json SHA-256/);
+    unlinkSync(timingFile);
+    symlinkSync(join(root, long, 'summary.json'), timingFile);
+    assert.throws(() => openFeedback(root), /文件类型与大小/);
+    unlinkSync(timingFile);
+    if (stream_timing) copy(comparison);
     if (hal_review) copy(supplemental);
     assert.deepEqual(openFeedback(root).index, reference.index);
     const prefix = attention + '/canonical-f32/';

@@ -317,7 +317,87 @@ function halCoverage(index, item, go) {
     link.textContent = 'M7 完整解码记录未核验 ↓';
     slot.replaceChildren(el('p', 'fb-caution', '未能读取相符的 HAL 审核记录，请重读归档。'));
   }
-  return { panel, link, update, load, fail };
+  return { panel, link, update, load, fail, endpoint: 'segments' };
+}
+
+// Independent timing replay of the recorded IDs. The Host scores and the
+// earlier resident-normalization counters never enter these calculations.
+function streamTiming(index, item) {
+  const panel = el('section', 'fb-timing');
+  panel.id = 'feedback-timing';
+  panel.setAttribute('aria-label', '流式 Timing 回放');
+  const header = el('div', 'fb-line'), heading = el('h3');
+  header.append(heading, el('b', 'fb-source', '合成参数 · 未实测'));
+  const slot = el('div');
+  slot.append(el('p', '', '正在核对时序归档…'));
+  panel.append(header, slot);
+  let position = 511, runs, grid, selector, values;
+  function update(n) {
+    position = n;
+    heading.textContent = 'Timing · 位置 ' + n;
+    if (!runs) return;
+    runs.forEach((run, i) => {
+      grid.tBodies[0].rows[i].cells[1].textContent = (run.elapsed_ns[n] / 1e9).toFixed(3);
+    });
+    const row = runs[selector.selectedIndex];
+    values.textContent = '位置 ' + n + ' 用时 ' + fmt(row.elapsed_ns[n]) + ' ns，首词 ' + fmt(row.ttft_ns) +
+      ' ns，后 507 个间隔合计 ' + fmt(row.sim_time_ns - row.ttft_ns) + ' ns。';
+  }
+  function load(data, responseHash) {
+    const source = index.stream_timing;
+    if (source.schema !== 'siant-stream-timing-view-v1' || source.revision !== 'f5277be95690e25094640a3f3a456d3558ae6075' ||
+        source.archive !== 'f5277be' || source.base_archive !== index.archive || source.full_sha256 !== index.sha256.full ||
+        source.simulated !== true || source.numeric !== false || source.hardware_verified !== false ||
+        source.deployable !== false || source.mode !== 'timing' || source.norm_policy !== 'stream' ||
+        source.positions !== 512 || !/^[a-f0-9]{64}$/.test(source.view_sha256) ||
+        !/^[a-f0-9]{64}$/.test(source.timing_summary_sha256) ||
+        !['schema','revision','archive','base_archive','full_sha256','view_sha256','timing_summary_sha256',
+          'mode','numeric','norm_policy','positions','simulated','hardware_verified','deployable']
+          .every(k => data[k] === source[k]) ||
+        data.key !== item.key || data.image_sha256 !== item.image_sha256 || source.records[item.key].count !== 4 ||
+        responseHash !== source.records[item.key].sha256 || !Array.isArray(data.runs) || data.runs.length !== 4) {
+      throw new Error();
+    }
+    const rows = data.runs.map((r, i) => {
+      if (r.schedule !== (i % 2 ? 'paired' : 'pipeline') || r.data_Bps !== (i < 2 ? 64000000 : 52000000) ||
+          r.steady_intervals !== 507 || !Array.isArray(r.elapsed_ns) || r.elapsed_ns.length !== 512 ||
+          !r.elapsed_ns.every(n => Number.isSafeInteger(n) && n > 0) ||
+          !Number.isSafeInteger(r.sim_time_ns) || r.sim_time_ns !== r.elapsed_ns.reduce((a,b) => a + b, 0) ||
+          r.ttft_ns !== r.elapsed_ns.slice(0, 5).reduce((a,b) => a + b, 0) ||
+          r.steady_tokens_per_second !== 507e9 / (r.sim_time_ns - r.ttft_ns)) throw new Error();
+      return [names[i % 2] + ' ' + r.data_Bps / 1e6, '', (r.ttft_ns / 1e9).toFixed(3),
+        r.steady_tokens_per_second.toFixed(3)];
+    });
+    grid = table(['调度 · MB/s','本步 s','首词 s','稳态 词元/s'], rows);
+    grid.setAttribute('aria-label', '按每秒有效载荷对照本步、首词耗时和稳态速率');
+    const note = el('p', 'fb-footnote', '按已记录 ID 回放，未计算数值。流式归一化，带宽为假设有效载荷。首词含前 5 步，稳态取后 507 个间隔。');
+    const details = el('details', 'fb-hash'), sourceInfo = el('div');
+    selector = el('select');
+    selector.setAttribute('aria-label', '时序调度及有效载荷');
+    rows.forEach(row => selector.add(new Option(row[0] + ' MB/s')));
+    values = el('p');
+    selector.onchange = () => {
+      const row = data.runs[selector.selectedIndex];
+      sourceInfo.replaceChildren();
+      digest(sourceInfo, '原始时序报告', row.result_sha256);
+      digest(sourceInfo, '逐步交叉核查', row.comparison_sha256);
+      digest(sourceInfo, '逻辑请求帧，不含启动', row.request_sha256);
+      digest(sourceInfo, '逻辑应答帧，不含启动', row.reply_sha256);
+      digest(sourceInfo, '时序汇总', data.timing_summary_sha256);
+      digest(sourceInfo, '只读对照表 · ' + data.archive, data.view_sha256);
+      digest(sourceInfo, '512 位置 Full 参考', data.full_sha256);
+      update(position);
+    };
+    details.append(el('summary', '', '纳秒读数与来源 · SHA-256'), selector, values, sourceInfo);
+    slot.replaceChildren(grid, note, details);
+    runs = data.runs;
+    selector.onchange();
+  }
+  function fail() {
+    runs = null;
+    slot.replaceChildren(el('p', 'fb-caution', '时序记录未核验，请重读归档。'));
+  }
+  return { panel, update, load, fail, endpoint: 'timing' };
 }
 
 function reader(state, activate, stats) {
@@ -330,7 +410,8 @@ function reader(state, activate, stats) {
   const point = el('div', 'fb-point'), links = el('div', 'fb-links');
   point.setAttribute('aria-live', 'polite');
   const title = el('div', 'fb-line');
-  title.append(el('h2', '', sparse ? '注意力分块' : '逐步选词'), el('b', 'fb-source', long ? '仅宿主 C' : 'M7 功能模拟'));
+  title.append(el('h2', '', sparse ? '注意力分块' : '逐步选词'),
+    el('b', 'fb-source', long ? state.timing ? '选词 · 宿主 C' : '仅宿主 C' : 'M7 功能模拟'));
   const note = sparse ? '仅抽查 9 个位置的注意力子任务，未运行其余解码算子。' :
     long ? '四个宿主 C 节点连续生成 508 个词元。0aaad35 版 M7 短程仅核对前 7 个位置。' :
     '直连、原生串口与 HAL 串口共 5 路，每路 ' + data.positions + ' 个位置。';
@@ -366,6 +447,7 @@ function reader(state, activate, stats) {
     if (!long) add('long', '对照宿主 C');
     if (mode !== 'short' && position < item.short.positions) add('short', '对照 M7 短程');
     if (!sparse && samples.includes(position)) add('attention', '查看 M7 注意力');
+    if (long) state.timing?.update(position);
     if (long && state.hal) {
       state.hal.update(position);
       links.append(state.hal.link);
@@ -398,7 +480,9 @@ function reader(state, activate, stats) {
   fast.setAttribute('role', 'group');
   fast.setAttribute('aria-label', long ? '跳到关键位置' : '选择位置');
   for (const index of indices) fast.append(button(index, () => select(index)));
-  panel.append(fast, jump, point, links);
+  panel.append(fast, jump);
+  if (long && state.timing) panel.append(state.timing.panel);
+  panel.append(point, links);
   select(state.position);
   return panel;
 }
@@ -523,13 +607,16 @@ function showCase(body, index, item, restore) {
     destination.querySelector('input[type=range]').focus({ preventScroll: true });
     destination.scrollIntoView({ block: 'start' });
   });
+  if (item.long && index.stream_timing && /^canonical-(f32|w8a8|w4a8)$/.test(item.key)) {
+    state.timing = streamTiming(index, item);
+  }
   const { mode, position, layer } = restore ?? {};
   const valid = Object.hasOwn(modes, mode) && item[mode] && Number.isInteger(position) && position >= 0 &&
     (mode === 'attention' ? item.attention.samples.some(s => s.position === position) : position < counts[mode]);
   if (valid && mode === 'attention' && Number.isInteger(layer) && layer >= 0 && layer < 30) state.layer = layer;
   if (valid) activate(mode, position);
   else activate(item.long ? 'long' : 'short');
-  return state.hal;
+  return [state.hal, state.timing].filter(Boolean);
 }
 
 // Fail closed when a service has been replaced by an older or incompatible
@@ -603,31 +690,42 @@ export async function showFeedback(api, current, reread = false) {
         if (!reviewed(item) || !row || item.key !== key || item.short.steps.length !== row.short_positions ||
             (row.has_long && (item.long?.steps.length !== 512 || item.attention?.samples.length !== 9)) ||
             (!row.has_long && (item.long !== null || item.attention !== null))) throw new Error();
-        const hal = showCase(body, index, item, prior);
-        if (hal) {
+        const supplements = showCase(body, index, item, prior);
+        let failed = false;
+        if (supplements.length) {
+          const pending = new Set(supplements);
           let retired = false;
-          const failed = () => {
-            if (retired || !active()) return;
+          const disconnect = () => {
+            if (!active() || retired) return;
             retired = true;
-            hal.fail();
+            for (const section of pending) section.fail();
             status('补充记录未核验');
             menu.hidden = false;
           };
-          window.addEventListener('offline', failed, { once: true });
-          try {
-            const data = await api('/feedback/' + key + '/segments');
-            if (!active() || retired) return;
-            const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(data)));
-            if (!active() || retired) return;
-            hal.load(data, [...new Uint8Array(hash)].map(v => v.toString(16).padStart(2, '0')).join(''));
-          } catch {
-            failed();
-            return;
-          } finally {
-            window.removeEventListener('offline', failed);
+          async function load(section) {
+            try {
+              const data = await api('/feedback/' + key + '/' + section.endpoint);
+              if (!active() || retired) return;
+              const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(data)));
+              if (!active() || retired) return;
+              section.load(data, [...new Uint8Array(hash)].map(v => v.toString(16).padStart(2, '0')).join(''));
+            } catch {
+              if (!active() || retired) return;
+              failed = true;
+              section.fail();
+            } finally {
+              pending.delete(section);
+            }
           }
+          window.addEventListener('offline', disconnect, { once: true });
+          try {
+            await Promise.all(supplements.map(load));
+          } finally {
+            window.removeEventListener('offline', disconnect);
+          }
+          if (!active() || retired) return;
         }
-        status('读取成功', true);
+        status(failed ? '补充记录未核验' : '读取成功', !failed);
         menu.hidden = false;
       } catch {
         if (!active()) return;
