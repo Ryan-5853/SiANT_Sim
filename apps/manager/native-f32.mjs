@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { hasEntry, inChild, parseObject, readBytes } from './report-files.mjs';
+import { readDoubleDiagnostic, verifyDoubleDiagnostic } from './double-diagnostic.mjs';
 
 // Only the independently reviewed original bytes may be registered here.
 const nativeSha256 = '3ea52ccb0fc43b5c40b4d56837d64df7e9cede892c8136ed5e14da63debdcf85';
@@ -122,7 +123,7 @@ function audit(group, ids, cached, reference) {
     } };
 }
 
-export function verifyNativeLong(bytes, pin, item, full, fullSha256) {
+export function verifyNativeLong(bytes, pin, item, full, fullSha256, companion = null) {
   check(digest(pin) && bytes.length <= limit && sha(bytes) === pin, 'comparison.json SHA-256');
   const data = parseObject(new TextDecoder('utf-8', { fatal: true }).decode(bytes), 'comparison.json');
   const { uncached, cached, input_ids, generated_ids, common_outside_by_position: common } = data;
@@ -167,16 +168,21 @@ export function verifyNativeLong(bytes, pin, item, full, fullSha256) {
     full_sha256: fullSha256, image_sha256: data.image_sha256, firmware_sha256: data.firmware_sha256,
     diagnostic_only: true, numeric_valid: false, measured_hardware: false, hardware_verified: false,
     timed: false, deployable: false, positions: 512, cpu_threads: 1 };
+  const diagnostic = companion && verifyDoubleDiagnostic(companion, data, pin);
+  if (diagnostic) scope.double_sha256 = diagnostic.report_sha256;
   const group = { ...scope, reference: data.reference, transformers: data.transformers, torch: data.torch,
     atol: data.atol, rtol: data.rtol, fixed_prefix: controls,
     common_outside_by_position: common, uncached: runs[0], cached: runs[1] };
+  if (diagnostic) group.double = diagnostic;
   return { index: { ...scope, sha256: sha(JSON.stringify(group)) }, group };
 }
 
 export function loadNativeLong(root, item, full, fullSha256) {
-  if (!hasEntry(root, archive)) return null;
-  return inChild(root, archive, dir => {
+  const companion = readDoubleDiagnostic(root);
+  const result = hasEntry(root, archive) && inChild(root, archive, dir => {
     if (!hasEntry(dir, 'comparison.json')) return null;
-    return verifyNativeLong(readBytes(dir, 'comparison.json', limit), nativeSha256, item, full, fullSha256);
+    return verifyNativeLong(readBytes(dir, 'comparison.json', limit), nativeSha256, item, full, fullSha256, companion);
   });
+  check(!companion || result, '双精度诊断缺少原生对照');
+  return result || null;
 }

@@ -519,6 +519,61 @@ function streamTiming(index, item) {
   return { panel, update, load, fail, endpoint: 'timing' };
 }
 
+function doubleDiagnostic(record, scope, go) {
+  if (!('double_sha256' in scope)) {
+    if ('double' in record || 'double_sha256' in record) throw new Error();
+    return null;
+  }
+  const report = record.double;
+  if (!/^[a-f0-9]{64}$/.test(scope.double_sha256) || report.report_sha256 !== scope.double_sha256 ||
+      report.original_sha256 !== scope.report_sha256 || report.schema !== 'siant-double-diagnostic-v1' ||
+      report.original_numeric_valid !== false || report.diagnostic_only !== true || report.measured_hardware !== false) {
+    throw new Error();
+  }
+  const rows = [report.ordered, report.uncached, report.cached];
+  for (const [i, r] of rows.entries()) {
+    if (r.compared !== (i === 2 ? 75104256 : 75300864) || !Array.isArray(r.by_position) ||
+        r.by_position.length !== 512 || !r.by_position.every((n,p) => Number.isInteger(n) &&
+          n >= 0 && n <= (i === 2 && p < 4 ? 97920 : 147072)) ||
+        r.by_position.reduce((a,b) => a + b, 0) !== r.outside || !Array.isArray(r.slack) ||
+        r.slack.length !== 508 || !r.slack.every(x => Number.isFinite(x) && x > 0) ||
+        !Number.isFinite(r.min_slack) || !Number.isInteger(r.min_position) ||
+        r.slack[r.min_position - 4] !== Number(r.min_slack.toFixed(6)) ||
+        Math.min(...r.slack) !== r.slack[r.min_position - 4]) throw new Error();
+  }
+  const panel = el('details', 'fb-hash fb-double');
+  panel.id = 'feedback-double';
+  const summary = el('summary'), note = el('p', 'fb-footnote'), actions = el('div', 'fb-links');
+  const grid = table(['指标','有序','整段','缓存'], [
+    ['全程超差', ...rows.map(r => fmt(r.outside))], ['本步超差','','',''],
+    ['首选余量','','',''], ['最小余量', ...rows.map(r => r.min_slack.toFixed(6))],
+  ]);
+  grid.setAttribute('aria-label', '三路 F32 对双精度参考的逐值超差与首选余量');
+  for (const n of new Set(rows.map(r => r.min_position))) {
+    actions.append(button('查看最小首选余量 · 位置 ' + n, () => {
+      go(n);
+      summary.focus({ preventScroll: true });
+      panel.scrollIntoView({ block: 'start' });
+    }, 'text'));
+  }
+  panel.append(summary, el('p', '', '固定原贪心输入，用 PyTorch 双精度参考和 NumPy 双精度复核。' +
+    '仅解释选词稳定性，原生 F32 逐值仍未通过。'), grid, note, actions,
+    el('p', 'fb-footnote', '首选余量为双精度前两名分差减去该步最大 logits 绝对误差的两倍。' +
+    '三路各 508 步余量都为正。全程有序、整段各比较 75,300,864 项，缓存比较 75,104,256 项。' +
+    '超差门槛为 0.0001 + 0.001 × |双精度值|。'));
+  digest(panel, '双精度诊断 · SHA-256', report.report_sha256);
+  function update(n) {
+    summary.textContent = '双精度诊断 · 位置 ' + n;
+    rows.forEach((row, i) => {
+      grid.tBodies[0].rows[1].cells[i + 1].textContent = fmt(row.by_position[n]);
+      grid.tBodies[0].rows[2].cells[i + 1].textContent = n < 4 ? '—' : row.slack[n - 4].toFixed(6);
+    });
+    note.textContent = n < 4 ? '本步尚未选词，缓存未返回 logits，只核对层内数值。' :
+      '本步首选余量为正，三路与双精度参考选中同一词元。';
+  }
+  return { panel, update };
+}
+
 // This is the independent native framework check, not a verdict on the
 // firmware's ordered reference, nor a numeric result from Timing.
 function nativeLong(index, item, go) {
@@ -533,10 +588,11 @@ function nativeLong(index, item, go) {
   const jump = button('正在核对原生 F32…', reveal, 'fb-native-jump');
   panel.append(el('p', '', '正在核对原生 F32 对照…'));
   const title = el('h3'), body = el('div'), points = el('div');
-  let data, position = 511;
+  let data, diagnostic, position = 511;
   function update(n) {
     position = n;
     if (!data) return;
+    diagnostic?.update(n);
     title.textContent = '原生 F32 · 位置 ' + n;
     const runs = [data.uncached, data.cached], scores = runs.map(g => g.by_position);
     const top = item.long.steps[n].top1;
@@ -587,6 +643,7 @@ function nativeLong(index, item, go) {
             Number.isSafeInteger(p.logits_outside[j]) && /^[0-9a-f]{8}$/.test(p.top1_f32le[j])) ||
           p.outside.reduce((a,b) => a + b, 0) !== run.outside) throw new Error();
     }
+    diagnostic = doubleDiagnostic(record, scope, go);
     data = record;
     const header = el('div', 'fb-line');
     header.append(title, el('b', '', '全程逐值未通过'));
@@ -615,6 +672,7 @@ function nativeLong(index, item, go) {
     }
     actions.append(button('返回位置控件 ↑', () => go(position), 'text'));
     panel.replaceChildren(header, about, body, actions, details);
+    if (diagnostic) panel.append(diagnostic.panel);
     update(position);
   }
   function fail() {

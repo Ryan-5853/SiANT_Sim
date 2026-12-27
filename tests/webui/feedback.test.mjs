@@ -104,6 +104,12 @@ if (archive) {
         assert.equal(native.full_sha256, index.sha256.full);
         assert.equal(native.report_sha256, index.native_long.report_sha256);
         assert.equal(native.firmware_sha256, item.long.checkpoints_sha256);
+        assert.equal(native.double_sha256, index.native_long.double_sha256);
+        if (native.double_sha256) {
+          assert.equal(native.double.report_sha256, native.double_sha256);
+          assert.equal(native.double.original_sha256, native.report_sha256);
+          assert.equal(native.double.original_numeric_valid, false);
+        } else assert.equal(native.double, undefined);
         for (const field of ['hardware_verified','deployable','numeric_valid','measured_hardware','timed']) {
           assert.equal(native[field], false);
         }
@@ -288,8 +294,20 @@ if (archive) {
       }
       assert.throws(() => openFeedback(root), /流式 Timing/);
     }
-    if (native_long) copy(nativeLong);
     if (stream_timing) copy(comparison);
+    const diagnostic = 'd5-double-512/double.json', doubleFile = join(root, diagnostic);
+    mkdirSync(dirname(doubleFile));
+    symlinkSync(join(root, long, 'summary.json'), doubleFile);
+    assert.throws(() => openFeedback(root), /文件类型与大小/);
+    unlinkSync(doubleFile);
+    writeFileSync(doubleFile, '{}');
+    assert.throws(() => openFeedback(root), /缺少原生对照/);
+    if (native_long) {
+      copy(nativeLong);
+      assert.throws(() => openFeedback(root), /double\.json SHA-256/);
+    }
+    unlinkSync(doubleFile);
+    if (native_long?.double_sha256) copy(diagnostic);
     if (hal_review) copy(supplemental);
     assert.deepEqual(openFeedback(root).index, reference.index);
     const prefix = attention + '/canonical-f32/';
@@ -297,6 +315,7 @@ if (archive) {
     for (const name of [native + '/tiny-zero-f32-paired.json', hal + '/canonical-f32-pipeline-rx2.json',
       long + '/canonical-f32-pipeline.json', long + '/full512.json', prefix + 'oracle.json', route,
       ...(shared ? [prefix + 'actual-heads.f32'] : []),
+      ...(native_long?.double_sha256 ? [diagnostic] : []),
       ...(stream_timing?.sensitivity ? [board + '/reference.json', board + '/command.json'] : [])]) {
       const file = join(root, name), bytes = readFileSync(file);
       bytes[Math.floor(bytes.length / 2)] ^= 1;

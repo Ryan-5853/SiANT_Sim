@@ -165,6 +165,8 @@
 .fb-native .fb-links { margin-top: 5px; }
 .fb-native details { margin-top: 6px; padding-top: 8px; }
 .fb-native-jump { display: none; }
+.fb-double { scroll-margin-top: 72px; }
+.fb-double summary { padding: 3px 0; }
 @container (max-width: 915px) {
   .fb-native-jump { display: block; text-align: left; width: 100%; padding: 10px; margin-top: 8px; border-radius: 7px;
     color: #8d4411; background: #fff3de; font-size: 13px; font-weight: 550; }
@@ -172,6 +174,7 @@
 @container (max-width: 390px) {
   .fb-native { padding: 10px 8px; }
   .fb-native th, .fb-native td { padding: 4px 1px; }
+  .fb-double td { padding-inline: 0; font-size: 11px; }
 }
 
 @container (min-width: 916px) {

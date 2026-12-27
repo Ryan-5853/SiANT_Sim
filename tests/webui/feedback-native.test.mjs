@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { verifyDoubleDiagnostic } from '../../apps/manager/double-diagnostic.mjs';
 import { verifyNativeLong } from '../../apps/manager/native-f32.mjs';
 import { fixture, firstKey, otherKey, indexFor, sha } from './feedback-fixture.mjs';
 import { open, capture } from './browser-harness.mjs';
@@ -57,7 +58,7 @@ function synthetic() {
     schema: 'siant-d5-native-long-1', revision: '93efa2f097d58c2a74874c7e644dbc9b0cee75a2',
     reference: 'ordered-binary32', cpu_threads: 1, dtype: 'float32', attention: 'eager', field_widths: widths,
     diagnostic_only: true, measured_hardware: false, numeric_valid: false, atol: 0.0001, rtol: 0.001,
-    torch: '2.8.0+cpu', transformers: '4.52.4', image_sha256: item.image_sha256, weights_sha256: sha('test'),
+    torch: '2.8.0+cpu', numpy: '1.26.4', transformers: '4.52.4', image_sha256: item.image_sha256, weights_sha256: sha('test'),
     firmware_sha256: item.long.checkpoints_sha256, input_ids: ids, generated_ids: item.long.generated_ids,
     validation: { '53155b3/greedy/canonical-f32/full': {
       positions: 512, raw_sha256: source.validation_sha256, reference_sha256: source.reference_sha256,
@@ -174,6 +175,129 @@ test('native F32 browser keeps cached scores missing, clears stale failures and 
     assert.equal(await jump.count(), 0);
   });
 
+
+// Synthetic diagnostic built from the F32 fixture. All report digests are
+// injected here, never through the CLI, environment or HTTP service.
+function companion() {
+  const source = synthetic();
+  const meta = source.doc;
+  const { index, group } = source.verify();
+  const report = {
+    schema: 'siant-double-diagnostic-v1', original_sha256: group.report_sha256,
+    diagnostic_only: true, measured_hardware: false, original_numeric_valid: false, cpu_threads: 1,
+    atol: meta.atol, rtol: meta.rtol, input_history: 'fixed_original_greedy',
+    reference: 'unconverted_bf16_to_torch_double', crosscheck: 'converted_f32_to_numpy_double',
+    agreement: 'same_outside_masks_distance_signs_and_bound_conclusions', firmware_sha256: meta.firmware_sha256,
+    images: { weights: meta.weights_sha256, converted: meta.image_sha256,
+      config: '1d556eab73b69c7f11f64c557a2f9c6f440bd4c6b89bb2584a6b498c92603843' },
+    libraries: { numpy: meta.numpy, torch: meta.torch, transformers: meta.transformers },
+    controls: { elements: 75300864, max_absolute: 0, worst_position: 0,
+      numpy_sha256: sha('synthetic numpy'), torch_sha256: sha('synthetic torch') }, ranks: {},
+  };
+  const point = (position, index) => ({ field: 'h', index, layer: 0, position, offset: 2112 + index });
+  for (const name of ['ordered','cached','uncached']) {
+    const rows = Array.from({ length: 508 }, (_, i) => {
+      const error = i === 6 ? 0.125 : 0.0625;
+      return { position: i + 4, winner: i + 5, runner_up: 0, third: 2000, scores: [1,0,-0.5],
+        top1_match: true, top2_match: true, max_index: 1200, max_error: error, max_values: [0,-error],
+        lead: 1, second_lead: 0.5, slack: 1 - 2 * error, pair_slack: 0.5 - 2 * error };
+    });
+    report.ranks[name] = rows;
+    const disagreements = Array.from({ length: meta[name]?.outside ?? 0 }, (_, i) =>
+      ({ ...point(0, i), native: 1, ordered: 0, torch: 0, numpy: 0 }));
+    const exceptions = disagreements.map((_, i) => ({ ...point(0, i), value: 1, torch: 0, numpy: 0 }));
+    exceptions.push({ ...point(10, 7), value: 0, torch: 0.01, numpy: 0.01 });
+    const outside = exceptions.length;
+    report[name] = { selections: 508, equal_top1: 508, equal_top2: 508, certified_pairs: 508, certified_winners: 508,
+      exceptions, outside, tightest: rows[6], weakest_pair: rows[6], max_logit_position: rows[6],
+      max_logits: 0.125, compared: name === 'cached' ? 75104256 : 75300864,
+      positions_outside: outside > 1 ? 2 : 1,
+      outside_by_field: { h: outside, heads: 0, k: 0, logits: 0, q: 0, q_rope: 0, v: 0, x: 0 } };
+    if (name !== 'ordered') Object.assign(report[name], {
+      disagreements, original_exceptions: { outside: disagreements.length, ordered_closer: disagreements.length,
+        native_closer: 0, equal_distance: 0 },
+    });
+  }
+  function verify(doc = report, pin) {
+    const bytes = Buffer.from(JSON.stringify(doc));
+    return verifyDoubleDiagnostic(bytes, meta, group.report_sha256, pin === undefined ? sha(bytes) : pin);
+  }
+  return { ...source, index, group, report, verify };
+}
+
+test('double companion binds its two references and all selection margins to the failed native report', () => {
+  const { report, verify } = companion();
+  const view = verify();
+  assert.equal(view.original_numeric_valid, false);
+  assert.equal(view.ordered.min_position, 10);
+  assert.equal(view.uncached.slack[6], 0.75);
+  assert.equal(view.cached.by_position[0], 3);
+  assert.throws(() => verify(report, null), /SHA-256/);
+  assert.throws(() => verify(report, sha('stale')), /SHA-256/);
+  const valid = JSON.stringify(report);
+  for (const edit of [
+    d => d.original_sha256 = sha('other native'), d => d.images.weights = sha('other'),
+    d => d.firmware_sha256 = sha('other'), d => d.original_numeric_valid = true,
+    d => d.measured_hardware = true, d => d.cpu_threads = 2, d => d.diagnostic_only = false,
+    d => d.controls.max_absolute = 0.0001, d => d.uncached.compared--,
+    d => d.cached.outside--, d => d.cached.disagreements[0].position++,
+    d => d.uncached.disagreements[1] = d.uncached.disagreements[0],
+    d => d.ordered.exceptions[0].offset++, d => d.uncached.exceptions[1] = d.uncached.exceptions[0],
+    d => d.cached.exceptions[0] = { ...d.cached.exceptions[0], field: 'logits', offset: 97920, layer: null },
+    d => d.ordered.exceptions[0].numpy += 0.1, d => d.ordered.exceptions[0].value = 0.01,
+    d => d.ranks.ordered.shift(), d => d.ranks.cached[0].position--, d => d.ranks.uncached[507].winner++,
+    d => d.ranks.ordered[123].runner_up++, d => d.ranks.cached[126].scores[1] = 0.0001,
+    d => d.ranks.cached[256].max_values[1] = 0, d => d.ranks.uncached[380].max_index = 0,
+    d => d.ranks.ordered[506].pair_slack++, d => d.ranks.ordered[507].slack++,
+    d => d.ordered.certified_winners--, d => d.ordered.tightest = d.ordered.weakest_pair = d.ranks.ordered[0],
+  ]) {
+    const changed = JSON.parse(valid);
+    edit(changed);
+    assert.throws(() => verify(changed), /双精度诊断/, edit.toString());
+  }
+});
+
+test('double details stay optional, follow the prompt boundary and never replace the F32 failure',
+  { timeout: 32000 }, async t => {
+    const { page } = await open(t, 320, 844, undefined, '', { tickMs: 0 });
+    const { cases, full, index, group, verify } = companion();
+    const report = verify();
+    let include = true, corrupt = false;
+    await page.route('**/api/v1/feedback**', route => {
+      const [key, section] = new URL(route.request().url()).pathname.split('/').slice(4);
+      const data = include ? { ...group, double: report, double_sha256: report.report_sha256 } : group;
+      const scope = { ...index, double_sha256: data.double_sha256, sha256: sha(JSON.stringify(data)) };
+      if (!key) return route.fulfill({ json: { ...indexFor(cases, full), native_long: scope } });
+      if (!section) return route.fulfill({ json: cases.get(key) });
+      return route.fulfill({ json: corrupt ? group : data });
+    });
+    await page.click('#open-side');
+    await page.click('#open-feedback');
+    const panel = page.locator('#feedback-double');
+    const number = page.locator('#feedback-reader input[type=number]');
+    await panel.locator('summary').press('Enter');
+    await number.fill('3');
+    assert.match(await panel.innerText(), /位置 3[\s\S]*本步尚未选词/);
+    assert.deepEqual(await panel.locator('tbody tr').nth(2).locator('td').allTextContents(), ['—','—','—']);
+    await number.fill('4');
+    assert.deepEqual(await panel.locator('tbody tr').nth(2).locator('td').allTextContents(),
+      ['0.875000','0.875000','0.875000']);
+    await panel.getByRole('button', { name: /最小首选余量/ }).press('Enter');
+    assert.equal(await number.inputValue(), '10');
+    assert.match(await panel.innerText(), /0\.750000/);
+    assert.ok(await panel.evaluate(n => n.scrollWidth <= n.clientWidth && n.contains(document.activeElement)));
+    assert.match(await page.locator('#feedback-native').innerText(), /全程逐值未通过/);
+    corrupt = true;
+    await page.click('#read-feedback');
+    await page.getByText('补充记录未核验').waitFor();
+    assert.equal(await panel.count(), 0);
+    include = corrupt = false;
+    await page.click('#read-feedback');
+    await page.locator('#connection.connected').waitFor();
+    assert.equal(await panel.count(), 0);
+    assert.match(await page.locator('#feedback-native').innerText(), /全程逐值未通过/);
+  });
+
 const feedback = process.env.SIANT_WEBUI_FEEDBACK;
 if (feedback && existsSync(join(feedback, 'd5-native-512/comparison.json'))) {
   test('published native F32 report shows two distinct single-thread calls, prompt boundaries and failure scope',
@@ -211,13 +335,38 @@ if (feedback && existsSync(join(feedback, 'd5-native-512/comparison.json'))) {
       assert.ok(await panel.locator('details[open]').isVisible());
       assert.match(await panel.innerText(), /x\[164\][\s\S]*h\[199\][\s\S]*241[\s\S]*174/);
       await capture(page, 'native-512-witness');
-      await panel.locator('summary').press('Enter');
+      await panel.getByText('本步误差、比较范围与来源').press('Enter');
       for (const width of [390,320]) {
         await view(width);
         await number.fill(width === 390 ? '0' : '37');
         await page.locator('.fb-native-jump').press('Enter');
         assert.ok(await panel.evaluate(n => n.scrollWidth <= n.clientWidth));
         await capture(page, 'native-512-' + width);
+      }
+      const diagnostic = page.locator('#feedback-double');
+      if (existsSync(join(feedback, 'd5-double-512/double.json'))) {
+        assert.deepEqual(['ordered','uncached','cached'].map(k => d.double[k].outside), [242,8,1]);
+        assert.equal(d.double.original_sha256, d.report_sha256);
+        await diagnostic.locator('summary').press('Enter');
+        await number.fill('3');
+        assert.match(await diagnostic.innerText(), /本步尚未选词/);
+        await number.fill('37');
+        assert.deepEqual(await diagnostic.locator('tbody tr').nth(1).locator('td').allTextContents(), ['55','4','0']);
+        await diagnostic.getByRole('button', { name: /最小首选余量/ }).press('Enter');
+        assert.equal(await number.inputValue(), '10');
+        assert.deepEqual(await diagnostic.locator('tbody tr').nth(2).locator('td').allTextContents(),
+          ['0.051658','0.051679','0.051691']);
+        await diagnostic.locator('summary').press('Enter');
+        await number.fill('511');
+        await diagnostic.locator('summary').press('Enter');
+        for (const width of [1440,390,320]) {
+          await view(width);
+          await panel.evaluate(n => n.scrollIntoView({ block: 'start' }));
+          assert.ok(await panel.evaluate(n => n.scrollWidth <= n.clientWidth));
+          await capture(page, 'native-double-' + width);
+        }
+      } else {
+        assert.equal(await diagnostic.count(), 0);
       }
       await page.locator('#feedback-case').selectOption('canonical-w4a8');
       await page.locator('#connection.connected').waitFor();
