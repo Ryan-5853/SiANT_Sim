@@ -930,3 +930,20 @@ Linux v3 定向验收通过新增 CTest 1/1，覆盖两路共 6 个场景。隔�
 | 直连 | tiny-dense F32 pipeline | `[2,5,7,7,21]` | `[7,21,21]` | 2941 | 8960 |
 | RX2 | tiny-dense W4A8 paired | `[2,5,7,7,18]` | `[7,18,18]` | 2384 | 8960 |
 | RX0 | tiny-zero W8A8 paired | `[2,5,0]` | `[0]` 后 EOS | 1420 | 5376 |
+
+### 四颗 M7 复用生成的 HAL 初始化做实时反馈
+
+`tests/firmware/port/feedback_hal19.py` 的 `run_hal(engine, manifest, config, st_root, wheel, suite, rx)` 复用上节的输入限制、权重核验和可信引擎。额外传入已验收的 Linux 板卡套件路径 `suite`，`rx` 只能为 0 或 2。返回构建头部和控制器结果，保留原 ARM 帧、窗口、串口和校验计数。此路径的 `console` 为 `hal_usart3`。两份字典的 `hal19` 分别记录归档与构建标识、四颗 CPU 的运行证据。
+
+- 每次调用都在宿主核验两路归档并复建原始工程。对选定的 RX 路径再次核对单节点 HAL19 对象、测试 ELF 与链接布局。用同一批对象另行链接无向量测试 ELF，新增的 `--wrap=fw_ospi_bind` 只在真正绑定前复制配置并填入逻辑编号 0 至 3，随后调用原绑定函数。未提供编号、越界或重复绑定均拒绝。编号来源为 `test_wrap`，与器件 UID、板号无关。
+- 每颗 M7 拥有单独的 CPU、MMIO、AXI、DTCM、状态和 DMA 环，四颗均按同一 RX 选择执行 `ExitRun0Mode`、`SystemInit`、`main` 和真正的 HAL 初始化。之后运行固件解释器、HAL USART3 收发以及 OCTOSPI1 和 MDMA0 的前台完成处理，不在位置间重启。对端仍为同一个 C 窗口和 DDR 模型。每段都要匹配挂起请求、有效租约、方向、窗口、真实编程地址和长度，保留 19 位线性孔径、24 位指令地址及 4096 B 分段限制。
+- 测试入口一直在隔离命名空间中运行。普通命令、初始化、中断和 TX 保留 HAL19 的指令及时间上限。多条指令或数据计算批次从处理请求到开始应答之间，沿用原生计算路径每次 5 秒的守护。Tiny 整例 600 秒，SmolLM2 至多 7 个位置共 4200 秒。CPU 之外的 DMA 搬运、时钟就绪、IRQ 触发、票据及 DDR 由模型提供。此路径没有物理协议，不测带宽，不含真实复位过程，不能部署。
+
+独立用例 `firmware.feedback_hal19` 依赖 `SIANT_H723_SUITE`、`SIANT_FW_ST_ROOT`、`SIANT_FW_UNICORN_WHEEL`。它不启动生成引擎。两路分别在四颗 MCU 相同的逻辑地址写入不同内容，完成所有 LOAD 后才允许 STORE。32、63、4096、4160 B 四份合计 8351 B，覆盖 8 个窗口、10 个分段和 8 次提交。随后让节点 1 读取节点 0 的窗口，检查错误 11、无持有租约且 MDMA 记录不变。Linux 定向 CTest 通过 1/1。
+
+| 选路 | 四节点专用测试 ELF SHA-256 |
+| --- | --- |
+| RX0 | `404ce214dba12d23e990e4dc9e9d7a7fa2754714bf48f00737ba2a501bdd9301` |
+| RX2 | `43eef7afd33f30384674d753dc798b1056aa7d839bf076483f93b15e898bd152` |
+
+使用上节同版本控制器和引擎在 Linux 临时集成副本核对 tiny-dense W4A8、paired、RX2。提示词 `[2,5,7]`，实际输入 `[2,5,7,7,18]`，输出 `[7,18,18]`。四节点分别完成 305、185、122、122 次串口应答，回绕 17、12、9、9 次。提交数分别为 511、331、220、220。检查点 SHA-256 为 `f2edec30a325ba8e3853c3ebc4557bc47d8a8fba2845d842dc0ef9f353c22720`。复建后完整 JSON 逐字节一致。与上节原生 RX2 核对 55 个共有字段，54 个逐项相同，只有 `console` 标识分别为 `hal_usart3` 和 `native_usart3`。两者 `transport_sha256` 均为 `7714fc2798a422f3dc52cb9369fd11b1d550ed5daf7ec62bfed6877bbe95e42d`。本项不含 SmolLM2 实跑或全量矩阵。

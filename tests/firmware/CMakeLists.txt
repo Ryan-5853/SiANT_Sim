@@ -215,6 +215,11 @@ if(SIANT_FW_ST_ROOT)
                --wheel "${SIANT_FW_UNICORN_WHEEL}" --suite "${SIANT_H723_SUITE}")
       set_tests_properties(firmware.ospi_hal19 PROPERTIES LABELS "${siant_linear_labels};fw-uart" TIMEOUT 240
                            RUN_SERIAL TRUE ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
+      add_test(NAME firmware.feedback_hal19 COMMAND "${Python3_EXECUTABLE}" -B
+               "${CMAKE_CURRENT_SOURCE_DIR}/port/feedback_hal19_test.py"
+               "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" "${SIANT_H723_SUITE}")
+      set_tests_properties(firmware.feedback_hal19 PROPERTIES LABELS "${siant_linear_labels};fw-uart;fw-feedback"
+                           TIMEOUT 240 RUN_SERIAL TRUE ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
     endif()
     add_test(NAME firmware.feedback_port COMMAND "${Python3_EXECUTABLE}" -B
              "${CMAKE_CURRENT_SOURCE_DIR}/port/feedback_test.py" "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}")
