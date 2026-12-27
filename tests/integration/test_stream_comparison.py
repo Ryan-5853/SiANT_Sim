@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_stream_timing as report
+import review_stream_timing as view
 
 acc, wire, ref = report.acc, report.wire, report.ref
 RATE, NAME = report.RATES[0], "canonical-w4a8"
@@ -155,6 +156,87 @@ class Compare(unittest.TestCase):
             save(path, dict(run, pages=[]))
             with self.assertRaises(ValueError):
                 read(stamp)
+
+
+
+class Publication(unittest.TestCase):
+    def test_routes(self):
+        manifest = dict(schema="siant-stream-plan-v1",
+                        sessions=[dict(key=key, schedule=s, session="job"+str(i),
+                                       origin_sha256=digest(str(i).encode()))
+                                  for i, (key, s) in enumerate(view.ROUTES)])
+        picked = view.sessions(manifest)
+        self.assertEqual(len(picked), 6)
+        for key, value in (("key", "other"), ("session", "../else"), ("session", "job1"),
+                           ("origin_sha256", "0"*64), ("schedule", "pipeline2")):
+            bad = deepcopy(manifest)
+            bad["sessions"][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                view.sessions(bad)
+        with self.assertRaises(ValueError):
+            view.sessions(dict(manifest, sessions=manifest["sessions"][:-1]))
+        with self.assertRaises(ValueError):
+            view.sessions(dict(manifest, sessions=manifest["sessions"]*2))
+
+    def test_scope(self):
+        # Distinct times at all 512 synthetic positions, fixed work per position.
+        sh = digest(b"binding")
+        host = dict(steps=[dict(batches=123)]*512, input_ids=list(range(512)), schedule="pipeline",
+                    precision="w4a8", layout_sha256=sh, image_sha256=sh, checkpoints_sha256=sh)
+        session = dict(schema="siant-steady-review-v1", backend="c", full_context=True,
+                       session_complete=True, restores=0, hardware_verified=False, timed=False, deployable=False,
+                       full_index_sha256=ref.INDEX, name=NAME, image_sha256=sh, schedule="pipeline", interval=16,
+                       positions=512, generated=508, verified_binary32=75300864, checkpoints_sha256=sh,
+                       report_sha256=sh, origin_sha256=sh, planner_sha256=sh)
+        wire_record = dict(frames=123, request_bytes=44316, reply_bytes=6396, request_sha256=sh, reply_sha256=sh)
+        out = dict(schema="siant-stream-comparison-v1", timing_performs_sampling=False,
+                   full_index_sha256=ref.INDEX, old_host_summary_sha256=acc.LONG, positions=512, pages=32,
+                   hardware_verified=False, deployable=False, name=NAME, schedule="pipeline", image_sha256=sh,
+                   timing_summary_sha256=sh, layout_sha256=sh, session=session,
+                   decode=dict(frames=123*512, request_bytes=44316*512, reply_bytes=6396*512,
+                               request_sha256=sh, replies_sha256=sh),
+                   planner_sha256=sh, timing=[], steps_sha256=digest(ref.encode([wire_record]*512)))
+        runs = []
+        for rate, factor in zip((64000000, 52000000), (1, 2), strict=True):
+            steps, t = [], 0
+            for i in range(512):
+                steps.append(dict(wire_record, position=i, input_id=i, start_ns=t, end_ns=t+factor*(i+1)))
+                t += factor*(i+1)
+            trial = dict(steps=steps, end=dict(positions=512, sim_time_ns=t, ttft_ns=15*factor),
+                         header=dict(data_Bps=rate, schedule="pipeline", precision="w4a8", norm_policy="stream"),
+                         layout_sha256=sh, request_sha256=sh, reply_sha256=sh)
+            point = dict(replayed_selections=508, ttft_ns=15*factor, tokens_per_second=507e9/(t-15*factor),
+                         token_interval_median_ns=259*factor, token_interval_p95_ns=487*factor)
+            stamp = digest(str(rate).encode())
+            runs.append((rate, stamp, trial, point))
+            out["timing"].append(dict(point, result_sha256=stamp, data_Bps=rate, sim_time_ns=t))
+
+        def project():
+            return view.project(NAME, host, out, sh, sh, runs)
+
+        rows = project()
+        self.assertEqual([row["elapsed_ns"][511] for row in rows], [512, 1024])
+        self.assertNotIn("image", rows[0])
+        self.assertNotIn("checkpoints_sha256", rows[1])
+        for target, field, changed in [
+            (session, "restores", 1), (session, "hardware_verified", True),
+            (session, "session_complete", False), (session, "verified_binary32", 0),
+            (session, "backend", "rx2"), (out, "positions", 16), (out, "session", None),
+            (out, "timing_performs_sampling", True), (out["decode"], "request_sha256", digest(b"new")),
+            (runs[0][2]["steps"][511], "input_id", 0), (runs[1][2]["steps"][250], "frames", 122),
+            (runs[1][2]["steps"][2], "start_ns", 0), (runs[1][2]["steps"][0], "end_ns", 0),
+            (runs[0][2]["steps"][2], "reply_sha256", digest(b"oops")),
+            (out["timing"][0], "ttft_ns", 0), (out["timing"][1], "token_interval_p95_ns", 0),
+        ]:
+            with self.subTest(field=field):
+                previous = target[field]
+                target[field] = changed
+                with self.assertRaises(ValueError):
+                    project()
+                target[field] = previous
+        runs.reverse()
+        with self.assertRaises(ValueError):
+            project()
 
 
 if __name__ == "__main__":
