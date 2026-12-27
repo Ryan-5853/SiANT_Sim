@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { hasEntry, inChild, inDirectory, readBytes } from './report-files.mjs';
+import { loadBootReview } from './boot-review.mjs';
 import { loadHalReview } from './hal-review.mjs';
 import { loadStreamTiming } from './stream-timing.mjs';
 import { attachBoardSensitivity } from './board-sensitivity.mjs';
@@ -271,6 +272,11 @@ export function openFeedback(path) {
       sha256: { ...source, full: long.reference_sha256 }, attention_format: attention.format,
       totals: { tiny: short.tiny, smollm2: short.smollm2, long: long.totals, attention: attention.totals } };
     const result = { cases, index };
+    const boot = loadBootReview(root, cases);
+    if (boot) {
+      index.boot_review = boot.index;
+      result.boot = boot.view;
+    }
     const hal = loadHalReview(root, cases, long.reference_sha256);
     const timing = loadStreamTiming(root, cases, long.reference_sha256);
     attachBoardSensitivity(root, cases, timing);

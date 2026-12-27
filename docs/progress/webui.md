@@ -559,6 +559,16 @@ SIANT_WEBUI_FEEDBACK="$PWD/runs/0aaad35/deliverables/SiANT-Linux-0aaad35/evidenc
 
 单独执行 `node --test --test-concurrency=1 tests/webui/feedback-hal.test.mjs` 可用合成数据检查边界、摘要、重叠去重和迟到响应。另有 217 条内存样例覆盖六个映像、四条通路、同一位置的多份证据、窄屏键盘操作和换用记录较少的归档。测试不在归档中写入文件，`feedback-synthetic-hal-*.png` 仅供检查布局与交互。
 
+### 临时测试工程的启动与内存
+
+`--feedback` 已指定基础归档时，可在同一目录放置可选的 `5fe02d5/`。有完整记录时，从“生成核查”页打开“启动与内存”。用 Tab 移动焦点，方向键选择 Tiny 或 SmolLM2、RX0 或 RX2，再选择“启动记录”“内存边界”或“核查依据”。Esc 关闭并回到原入口。该视图独立于主页面的 512 步模型选择，无需 `--cubemx-report`。
+
+- 发布时在 `apps/manager/boot-review.mjs` 的 `bootSha256` 分别登记 `edges.json` 和 `tiny/`、`smol0/`、`smol2/` 各自的 `summary.json` 原始 SHA-256。三个子目录还各需同次执行的 `evidence.json` 和 `checkpoints.bin`。四个登记键分别为 `edges`、`tiny`、`smol0`、`smol2`。缺少整个目录时旧版照常可用。目录存在但未登记、缺件、越界或摘要不符时，服务拒绝启动。
+- 启动时核对十个文件、两套临时 ELF 的记录、12 个段、启动符号、四个实例的执行与栈写入记录，并与原短程配对调度按位置核对回读。Tiny 共 8,960 B，SmolLM2 各 588,288 B。浏览器按需请求 `GET /api/v1/feedback/boot` 并核对索引中的摘要，只接收归纳后的数据。没有执行 ELF、调用生成器、接管 Host、访问实板或授予部署权限。
+- 复验从向量表进入 Reset_Handler，在生成的 main 副本中加入对 `fixture_start()` 的调用。四个 Cortex-M7 软件实例使用合成外设和测试名册，宿主 C 提供控制端与 DDR。Tiny Dense 处理 5 步，生成 3 个词元。SmolLM2 只处理第一个提示输入 504，首选 3427 仅供核对，未执行生成。
+- 实际执行的未填充测试映像载荷 42,312 B，含向量空洞的跨度 42,620 B。Flash 尾部 481,668 B，模型返回位占 4 B，可试填 481,664 B。七个分区分别试填，链接拒绝量指超过对应物理容量 1 B 的增量。STACK 为整段预留，最深观测写入不保证最坏栈深，中断由模型派发且未模拟异常压栈。未测物理带宽，也没有实板核验。
+- 对有登记且齐全的发布副本运行 `SIANT_WEBUI_FEEDBACK="$PWD/runs" node --test --test-concurrency=1 tests/webui/boot-review.test.mjs tests/webui/feedback*.test.mjs`。实档用例检查原件、重绑后互相矛盾的副本、移动端、键盘、断线和迟到响应。测试只改临时副本。
+
 ### 基础 F32 的原生框架对照
 
 `--feedback` 可另读 `d5-native-512/comparison.json`。仅 `canonical-f32` 的长程页展示它。管理服务核对 `apps/manager/native-f32.mjs` 中的 `nativeSha256` 和 2 MiB 上限。未登记时值为 `null`，有文件则拒绝加载。缺少该目录或文件时旧归档可继续使用。

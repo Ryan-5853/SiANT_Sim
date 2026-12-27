@@ -30,13 +30,13 @@ async function listen(t, feedback) {
 test('feedback is optional and has no query, upload or filesystem interface', async t => {
   const url = await listen(t);
   assert.deepEqual(await (await fetch(url)).json(), { available: false });
-  for (const part of ['/canonical-f32', '/canonical-f32/segments', '/canonical-f32/timing', '/canonical-f32/native',
+  for (const part of ['/boot', '/boot/edges.json', '/canonical-f32', '/canonical-f32/segments', '/canonical-f32/timing', '/canonical-f32/native',
     '/constructor', '/runs%2fexample', '/__proto__']) {
     assert.equal((await fetch(url + part)).status, 404);
   }
   assert.equal((await fetch(url + '?path=example')).status, 400);
   assert.equal((await fetch(url, { headers: { Origin: 'http://other.local' } })).status, 403);
-  for (const path of ['', '/canonical-f32/timing', '/canonical-f32/native']) {
+  for (const path of ['', '/boot', '/canonical-f32/timing', '/canonical-f32/native']) {
     assert.equal((await fetch(url + path, { method: 'POST', headers: { Origin: new URL(url).origin } })).status, 404);
   }
 });
@@ -73,6 +73,7 @@ if (archive) {
     }
     const index = await (await fetch(url)).json();
     assert.equal(index.available, true);
+    assert.equal((await fetch(url + '/boot')).status, index.boot_review ? 200 : 404);
     if (index.native_f32) {
       assert.equal(index.native_f32.numeric_valid, false);
       assert.equal(index.native_f32.outside, 20);
@@ -249,7 +250,7 @@ if (archive) {
         }
       }
     }
-    const { hal_review, stream_timing, native_long, ...prior } = reference.index;
+    const { boot_review, hal_review, stream_timing, native_long, ...prior } = reference.index;
     assert.deepEqual(openFeedback(root).index, { ...prior, native_f32: null });
     if (prior.native_f32) copy('89faa13/trace.json');
     const supplemental = 'd9387a0/review.json', reviewFile = join(root, supplemental);
@@ -309,6 +310,12 @@ if (archive) {
     unlinkSync(doubleFile);
     if (native_long?.double_sha256) copy(diagnostic);
     if (hal_review) copy(supplemental);
+    if (boot_review) {
+      copy('5fe02d5/edges.json');
+      for (const dir of ['tiny','smol0','smol2']) for (const file of ['summary.json','evidence.json','checkpoints.bin']) {
+        copy('5fe02d5/' + dir + '/' + file);
+      }
+    }
     assert.deepEqual(openFeedback(root).index, reference.index);
     const prefix = attention + '/canonical-f32/';
     const route = prefix + 'hal-pipeline-rx2' + (shared ? '.template' : '') + '.json';
@@ -316,6 +323,7 @@ if (archive) {
       long + '/canonical-f32-pipeline.json', long + '/full512.json', prefix + 'oracle.json', route,
       ...(shared ? [prefix + 'actual-heads.f32'] : []),
       ...(native_long?.double_sha256 ? [diagnostic] : []),
+      ...(boot_review ? ['5fe02d5/edges.json','5fe02d5/tiny/evidence.json'] : []),
       ...(stream_timing?.sensitivity ? [board + '/reference.json', board + '/command.json'] : [])]) {
       const file = join(root, name), bytes = readFileSync(file);
       bytes[Math.floor(bytes.length / 2)] ^= 1;

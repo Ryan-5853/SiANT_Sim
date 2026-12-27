@@ -8,6 +8,7 @@ test('feedback view explains missing input and switches back to the mock invento
   const { page } = await open(t);
   await page.click('#open-feedback');
   await page.getByText('尚未载入生成归档').waitFor();
+  assert.ok(await page.locator('#open-boot').isHidden());
   assert.equal(await page.locator('#source').innerText(), '归档 · 只读');
   assert.ok(await page.locator('#cluster-view').isHidden());
   assert.ok(await page.locator('#simulation-view').isHidden());

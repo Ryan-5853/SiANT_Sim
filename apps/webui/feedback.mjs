@@ -1,3 +1,5 @@
+import { openBoot } from './boot-review.mjs';
+
 const $ = id => document.getElementById(id);
 const fmt = n => n.toLocaleString('en-US');
 const labels = { canonical: 'SmolLM2 基础', balanced: 'SmolLM2 通道均衡', fitted: 'SmolLM2 逐行拟合',
@@ -918,7 +920,9 @@ function reviewed(record) {
 
 export async function showFeedback(api, current, reread = false) {
   const report = $('feedback-report'), connection = $('connection'), reload = $('read-feedback');
-  const menu = $('feedback-nav');
+  const menu = $('feedback-nav'), boot = $('open-boot');
+  boot.hidden = true;
+  boot.onclick = null;
   // Retain only the requested coordinates on a same-page reread. All data,
   // selection details and previous verdicts are discarded before the request.
   const keyBefore = reread && $('feedback-case')?.value;
@@ -949,6 +953,10 @@ export async function showFeedback(api, current, reread = false) {
       return;
     }
     if (index.available !== true || !reviewed(index) || index.cases.length !== 12) throw new Error();
+    if (index.boot_review) {
+      boot.onclick = () => openBoot(index.boot_review, api, current);
+      boot.hidden = false;
+    }
     const toolbar = el('section', 'panel fb-toolbar'), label = el('label', '', '选择模型');
     const select = el('select');
     select.id = 'feedback-case';

@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/cubemx.css">
   <link rel="stylesheet" href="/simulation.css">
   <link rel="stylesheet" href="/feedback.css">
+  <link rel="stylesheet" href="/boot-review.css">
   <link rel="stylesheet" href="/calibration.css">
   <link rel="stylesheet" href="/qwen.css">
   <link rel="stylesheet" href="/comparison.css">
@@ -142,7 +143,10 @@
   <main id="feedback-view" hidden>
     <div class="page-heading">
       <div><h1>生成核查</h1><p>四节点功能验证 · 未接实板</p></div>
-      <button id="read-feedback" class="button"><svg class="icon"><use href="/icons.svg#reload"/></svg>重读归档</button>
+      <div class="fb-actions">
+        <button id="open-boot" class="button" aria-haspopup="dialog" hidden><svg class="icon"><use href="/icons.svg#board"/></svg>启动与内存</button>
+        <button id="read-feedback" class="button"><svg class="icon"><use href="/icons.svg#reload"/></svg>重读归档</button>
+      </div>
     </div>
     <div id="feedback-report"></div>
     <footer><span>只读归档 · 无性能测量</span><span>与设备和更新任务隔离</span></footer>

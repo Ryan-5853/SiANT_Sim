@@ -22,6 +22,7 @@ const routes = new Map([
   ['/configuration.mjs', 'configuration.mjs'], ['/configuration.css', 'configuration.css'],
   ['/cubemx.mjs', 'cubemx.mjs'], ['/cubemx.css', 'cubemx.css'],
   ['/cubemx-builds.mjs', 'cubemx-builds.mjs'],
+  ['/boot-review.mjs', 'boot-review.mjs'], ['/boot-review.css', 'boot-review.css'],
   ['/feedback.mjs', 'feedback.mjs'], ['/feedback.css', 'feedback.css'],
   ['/simulation.mjs', 'simulation.mjs'], ['/simulation.css', 'simulation.css'],
   ['/calibration.mjs', 'calibration.mjs'], ['/calibration.css', 'calibration.css'],
@@ -105,6 +106,7 @@ export function createManager({
       if (path === '/api/v1/feedback') return json(res, archive.index);
       if (path.startsWith('/api/v1/feedback/')) {
         const key = path.slice('/api/v1/feedback/'.length);
+        if (key === 'boot' && archive.boot) return json(res, archive.boot);
         if (archive.cases.has(key)) return json(res, archive.cases.get(key));
         const section = /^([a-z0-9-]{1,48})\/(segments|timing|native)$/.exec(key);
         if (section && archive[section[2]]?.has(section[1])) return json(res, archive[section[2]].get(section[1]));
