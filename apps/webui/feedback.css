@@ -1,6 +1,7 @@
 #feedback-nav button { width: 100%; justify-content: start; padding: 9px 14px; font-size: 13px; border-radius: 6px; }
 #feedback-nav button:hover { background: #ffffff12; }
-#feedback-view { --dim: #536985; --teal: #087e72; overflow-wrap: anywhere; scroll-margin-top: 65px; }
+#feedback-view { --dim: #536985; --teal: #087364; overflow-wrap: anywhere; scroll-margin-top: 65px; }
+#feedback-view :focus-visible { outline-color: var(--primary); }
 #feedback-view .page-heading p { font-size: 13px; color: var(--dim); margin-top: 5px; }
 #feedback-report { container-type: inline-size; }
 #feedback-report, .fb-content, .fb-workbench, .fb-columns { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
@@ -123,7 +124,8 @@
 .fb-hal-summary { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .fb-hal-summary span { white-space: nowrap; }
 .fb-hal-lane .absent { background: #f1f4f8; color: var(--dim); }
-.fb-hal-lane .fb-hash select { margin: 12px 0 0; max-width: 100%; }
+.fb-hal-filter { display: flex; gap: 8px; align-items: center; min-height: 36px; margin-top: 6px; font-size: 13px; cursor: pointer; }
+.fb-hal-lane .fb-hash select { margin: 4px 0 0; max-width: 100%; }
 .fb-hal-pairs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 5px; margin-top: 12px; }
 .fb-hal-pairs button { display: grid; gap: 3px; padding: 8px 0; font-size: 13px; border-radius: 6px; background: #f0f4f9; color: var(--dim); }
 .fb-hal-pairs small { font-size: 12px; white-space: nowrap; }

@@ -151,15 +151,82 @@ function attention(slot, run, i, state) {
 // An independent restoration never proves continuity with its neighbour.
 // Each boundary test must be witnessed by a single run of this exact route.
 function edges(segments, first) {
-  if (segments.some(row => row.first <= first && row.last > first)) return '同一段';
+  const joined = segments.some(row => row.first <= first && row.last > first);
   const left = segments.some(row => row.last === first);
   const right = segments.some(row => row.first === first + 1);
+  if (joined) return left && right ? '同段及分段' : '同一段';
   return left && right ? '分属两段' : left ? '仅 ' + first : right ? '仅 ' + (first + 1) : '无独立段';
+}
+
+function routeDetails(label, rows, go) {
+  const reports = el('details', 'fb-hash'), selector = el('select'), info = el('div');
+  const tag = el('summary', '', '记录范围与摘要 · ' + rows.length + ' 条');
+  tag.setAttribute('aria-label', label + ' · ' + tag.textContent);
+  const filter = el('label', 'fb-hal-filter'), only = el('input'), caption = el('span');
+  only.type = 'checkbox';
+  only.checked = true;
+  filter.append(only, caption);
+  selector.setAttribute('aria-label', label + ' · 记录范围');
+  const notice = el('p', 'fb-caution');
+  notice.setAttribute('role', 'status');
+  reports.append(tag, filter, selector, notice, info);
+  let position, selected, manual = false, visible = [];
+  const contains = r => r.first <= position && position <= r.last;
+
+  function render() {
+    const row = visible[selector.selectedIndex];
+    selected = row;
+    info.replaceChildren();
+    notice.hidden = !!row && contains(row);
+    notice.textContent = notice.hidden ? '' : row ? '这条记录不含位置 ' + position + '。' :
+      '本路在位置 ' + position + ' 无记录。取消筛选可查看其他位置。';
+    if (!row) return;
+    const controls = el('div', 'fb-links');
+    controls.append(button('定位 ' + row.first, () => go(row.first), 'text'));
+    if (row.first !== row.last) controls.append(button('定位 ' + row.last, () => go(row.last), 'text'));
+    const counts = el('p', 'fb-hal-summary');
+    counts.append(el('span', '', '生成批次 ' + fmt(row.workload_batches)),
+      el('span', '', 'MCU 生成帧 ' + fmt(row.mcu_frames)), el('span', '', '恢复帧 ' + fmt(row.restore_frames)));
+    info.append(controls, counts);
+    digest(info, '逐位置读回合计摘要', row.steps_sha256);
+    digest(info, 'HAL 测试 ELF', row.elf_sha256);
+    if (row.restore_sha256) digest(info, '恢复元数据', row.restore_sha256);
+    digest(info, '本次报告', row.report_sha256);
+  }
+  function update(n) {
+    position = n;
+    const here = rows.filter(contains);
+    caption.textContent = '仅看位置 ' + n + '（' + here.length + '/' + rows.length + ' 条）';
+    const list = only.checked ? here : rows;
+    if (visible.length !== list.length || list.some((r, i) => r !== visible[i])) {
+      visible = list;
+      selector.replaceChildren(...visible.map(row => new Option(range(row) +
+        (row.kind === 'continuous' ? ' · 整程连跑' : row.first ? ' · 恢复段' : ' · 起始段'))));
+    }
+    selector.hidden = !visible.length;
+    // Prefer the narrowest matching record while preserving an explicit
+    // selection that is still in scope, including a continuous session.
+    if (!manual || !visible.includes(selected)) {
+      manual = false;
+      selected = here.reduce((best, r) =>
+        !best || r.last - r.first < best.last - best.first ? r : best, null) ?? visible[0];
+    }
+    selector.selectedIndex = visible.indexOf(selected);
+    render();
+  }
+  selector.onchange = () => { manual = true; render(); };
+  only.onchange = () => update(position);
+  return { reports, update };
+}
+
+function range(r) {
+  return r.first === r.last ? String(r.first) : r.first + '–' + r.last;
 }
 
 function routeCard(label, rows, go) {
   const card = el('section', 'fb-hal-lane'), title = el('div', 'fb-line');
   const current = el('b', 'fb-source');
+  card.setAttribute('aria-label', label);
   title.append(el('h3', '', label), current);
   rows.sort((a, b) => a.first - b.first || a.last - b.last);
   const full = rows.some(row => row.kind === 'continuous');
@@ -170,7 +237,6 @@ function routeCard(label, rows, go) {
   summary.append(el('span', '', full ? '从 0 连跑至 511' : '无整程连跑记录'),
     el('span', '', '独立段 ' + segments.length + ' 条'), el('span', '', '去重 ' + covered.size + ' 个位置'));
   card.append(title, summary);
-  const range = r => r.first === r.last ? String(r.first) : r.first + '–' + r.last;
   if (segments.length) {
     const positions = segments.slice(0, 4).map(range).join('、');
     card.append(el('p', 'fb-footnote', '独立段位置 ' + positions + (segments.length > 4 ? ' 等' : '')));
@@ -179,35 +245,16 @@ function routeCard(label, rows, go) {
   for (const first of [127, 255, 383, 510]) {
     const verdict = edges(segments, first);
     const node = button('', () => go(first));
-    node.setAttribute('aria-label', label + ' · ' + verdict + ' · 定位到 ' + first);
+    node.setAttribute('aria-label', label + ' · ' + first + '/' + (first + 1) + ' · ' + verdict + ' · 定位到 ' + first);
     node.append(el('small', 'mono', first + ' / ' + (first + 1)), el('b', '', verdict));
-    node.classList.toggle('joined', verdict === '同一段');
+    node.classList.toggle('joined', verdict === '同一段' || verdict === '同段及分段');
     pairs.append(node);
   }
   if (segments.length) card.append(pairs);
-  if (rows.length) {
-    const reports = el('details', 'fb-hash');
-    const selector = el('select'), info = el('div');
-    selector.setAttribute('aria-label', label + ' · 记录范围');
-    for (const r of rows) selector.add(new Option(range(r) +
-      (r.kind === 'continuous' ? ' · 整程连跑' : r.first ? ' · 恢复段' : ' · 起始段')));
-    selector.onchange = () => {
-      const row = rows[selector.selectedIndex];
-      const controls = el('div', 'fb-links');
-      controls.append(button('定位 ' + row.first, () => go(row.first), 'text'));
-      if (row.first !== row.last) controls.append(button('定位 ' + row.last, () => go(row.last), 'text'));
-      info.replaceChildren(controls, el('p', '', '生成批次 ' + fmt(row.workload_batches) +
-        ' · MCU 生成帧 ' + fmt(row.mcu_frames) + ' · 恢复帧 ' + fmt(row.restore_frames)));
-      digest(info, '逐位置读回合计摘要', row.steps_sha256);
-      digest(info, 'HAL 测试 ELF', row.elf_sha256);
-      if (row.restore_sha256) digest(info, '恢复元数据', row.restore_sha256);
-      digest(info, '本次报告', row.report_sha256);
-    };
-    selector.onchange();
-    reports.append(el('summary', '', '记录范围与摘要 · ' + rows.length + ' 条'), selector, info);
-    card.append(reports);
-  }
+  const details = rows.length ? routeDetails(label, rows, go) : null;
+  if (details) card.append(details.reports);
   return { card, update(position) {
+    details?.update(position);
     const inside = covered.has(position);
     current.textContent = full ? inside ? '连跑与独立段' : '连跑' : inside ? '独立段' : '当前位置无记录';
     current.classList.toggle('absent', !full && !inside);
@@ -260,7 +307,7 @@ function halCoverage(index, item, go) {
     hashes.append(el('summary', '', '新增审核索引与 Full 参考 · SHA-256'));
     digest(hashes, '审核索引', extra.review_sha256);
     digest(hashes, '512 位置 Full 参考', extra.full_sha256);
-    slot.replaceChildren(el('p', 'fb-footnote', '下方按钮只比较独立段。点击后查看每组首个位置的宿主 C 结果。最后一组是 510 和 511，末次选词不再回送。'),
+    slot.replaceChildren(el('p', 'fb-footnote', '下方只比较独立段。同段及分段表示既有一条记录跨两步，也有相邻两段各覆盖一步。点击可定位到首个位置。末组为 510 和 511，末次选词不再回送。'),
       grid, el('p', 'fb-footnote', '管理台核对审核索引、已登记映像、逐位置摘要与批次数。生成计数不含初始化和恢复。短程与注意力子任务另计。'), hashes);
     update(position);
   }
@@ -296,6 +343,7 @@ function reader(state, activate, stats) {
   const next = button('+', () => select(state.position + 1), 'button');
   function select(position, typing = false) {
     state.position = position;
+    panel.dataset.position = String(position);
     if (long) {
       slider.value = position;
       if (!typing) input.value = position;
@@ -439,7 +487,7 @@ function provenance(index, item, mode) {
   return panel;
 }
 
-function showCase(body, index, item) {
+function showCase(body, index, item, restore) {
   const state = { item, mode: null, position: null, layer: 0 };
   const groups = $('feedback-modes');
   groups.replaceChildren();
@@ -469,8 +517,18 @@ function showCase(body, index, item) {
     entry.append(subtitle);
     groups.append(entry);
   }
-  if (item.long && index.hal_review) state.hal = halCoverage(index, item, i => activate('long', i, true));
-  activate(item.long ? 'long' : 'short');
+  if (item.long && index.hal_review) state.hal = halCoverage(index, item, i => {
+    activate('long', i);
+    const destination = $('feedback-reader');
+    destination.querySelector('input[type=range]').focus({ preventScroll: true });
+    destination.scrollIntoView({ block: 'start' });
+  });
+  const { mode, position, layer } = restore ?? {};
+  const valid = Object.hasOwn(modes, mode) && item[mode] && Number.isInteger(position) && position >= 0 &&
+    (mode === 'attention' ? item.attention.samples.some(s => s.position === position) : position < counts[mode]);
+  if (valid && mode === 'attention' && Number.isInteger(layer) && layer >= 0 && layer < 30) state.layer = layer;
+  if (valid) activate(mode, position);
+  else activate(item.long ? 'long' : 'short');
   return state.hal;
 }
 
@@ -481,9 +539,17 @@ function reviewed(record) {
     record.hardware_verified === false && record.deployable === false;
 }
 
-export async function showFeedback(api, current) {
+export async function showFeedback(api, current, reread = false) {
   const report = $('feedback-report'), connection = $('connection'), reload = $('read-feedback');
   const menu = $('feedback-nav');
+  // Retain only the requested coordinates on a same-page reread. All data,
+  // selection details and previous verdicts are discarded before the request.
+  const keyBefore = reread && $('feedback-case')?.value;
+  let restore = keyBefore ? {
+    mode: report.querySelector('#feedback-modes [aria-pressed=true]')?.dataset.mode,
+    position: Number($('feedback-reader')?.dataset.position),
+    layer: Number($('feedback-layer')?.value),
+  } : null;
   function status(text, ok = false) {
     connection.textContent = text;
     connection.classList.toggle('connected', ok);
@@ -512,7 +578,7 @@ export async function showFeedback(api, current) {
     for (const row of [...index.cases].sort((a, b) => Number(b.has_long) - Number(a.has_long))) {
       select.add(new Option(model(row), row.key));
     }
-    select.value = 'canonical-f32';
+    select.value = index.cases.some(row => row.key === keyBefore) ? keyBefore : 'canonical-f32';
     label.append(select);
     const modes = el('div');
     modes.id = 'feedback-modes';
@@ -524,6 +590,8 @@ export async function showFeedback(api, current) {
     let request = 0;
     select.onchange = async () => {
       const token = ++request, key = select.value;
+      const prior = key === keyBefore ? restore : null;
+      restore = null;
       const active = () => current() && token === request;
       status('读取中');
       body.replaceChildren();
@@ -535,7 +603,7 @@ export async function showFeedback(api, current) {
         if (!reviewed(item) || !row || item.key !== key || item.short.steps.length !== row.short_positions ||
             (row.has_long && (item.long?.steps.length !== 512 || item.attention?.samples.length !== 9)) ||
             (!row.has_long && (item.long !== null || item.attention !== null))) throw new Error();
-        const hal = showCase(body, index, item);
+        const hal = showCase(body, index, item, prior);
         if (hal) {
           let retired = false;
           const failed = () => {

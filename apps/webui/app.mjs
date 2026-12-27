@@ -526,8 +526,9 @@ function navigate() {
     const instance = generation;
     const reload = $(feedback ? '#read-feedback' : '#read-report');
     const read = feedback ? showFeedback : showSimulation;
-    reload.onclick = () => read(api, () => instance === generation);
-    reload.onclick();
+    const current = () => instance === generation;
+    reload.onclick = () => read(api, current, feedback);
+    read(api, current);
   } else {
     redraw = setInterval(requestDraw, 1000);
     connect(true);
