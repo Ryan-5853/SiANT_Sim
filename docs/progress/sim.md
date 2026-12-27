@@ -476,3 +476,12 @@ python3 -B tests/simulator/f32_rows.py --wheel "$base"/out/unicorn/unicorn-2.1.4
 - 留出集三候选分别保留原超差 7、9、6 项，另新增 2、2、1 项，各含一个 logits。每种候选都存在回退。报告同时列出以候选自身作参考的 `native_to_candidate`、反向 `candidate_to_native` 与独立 FP64 对照。额外语料的 16 路按候选本身作参考是 134 项。固定七位置的原生与有序检查点摘要须分别与已归档的 `ad690a51…` 和 `f4026273…` 一致，原验收的 `numeric_valid` 保持 false。
 - `report.json` 的 SHA-256 为 `e73754613fb1d38a891d01215e5d7ac7edaf4d730115a04177bc48c5bf00b4f2`，包含各组统计、逐项超差坐标和数值。完整复核用时 529 秒，进程峰值 1,747,624 KiB，均为宿主开销。该报告绑定 `rows.json` 的 16 个固定提示投影行。每种方法在位置 0 取第 0 层 Q 和第 12 层 down 输出行 116，在位置 6 取第 29 层 down 和词表末行。
 - [指令级测试](../../tests/simulator/f32_rows.py)在 68 个合成用例与 16 个真实行中比较独立 Python 舍入、Linux C 和模拟 Cortex-M7，61 个有效结果逐位相同，23 个拒绝分支保持目的字未写。Arm GCC 10.3.1、`-O2 -ffp-contract=off` 下，16 路的独立行栈帧 72 B，包括 64 B 局部数据和保存 r4、lr 的 8 B，最深栈写入也为 72 B。另三种单行函数无栈写入。数据只覆盖单行子程序，不含调用方、中断栈、批处理、ACC、跨 K 分段、板级周期或实测吞吐。Linux GCC 的 `p5.f32_rows` 无需模型，配置已有 `SIANT_FW_UNICORN_WHEEL` 可再运行 `p5.f32_rows_m7`。
+
+## P6 补充验证，本地 SRAM 有效区检查
+
+[有效区检查](../../src/hardware/memory.cpp)先定位第一个无效字节，再判断同批先前写入是否覆盖该字节。命中时只越过对应的子区间。实际写入仍更新载荷，只有整段有效性本来就符合目标时才跳过有效位的重复计数与填充。保留首个错误地址、对象边界、DMA 行锁、回滚和虚拟时间。
+
+- [独立标量差分](../../tests/simulator/memory.cpp)按每个字节判定可读性。Timing 和数值实例各执行 4,096 轮固定种子测试，覆盖重置、重叠、相邻、逆序、部分覆盖、区间空洞、尾字节、零长度、超长先前写区、失效与重复写入。已有 session、paired_schedule、norm_placement 和 DMA 组另覆盖未确认提交、故障回滚及重建。
+- 以 `fb9c408` 的 Release 为对照，在 Ubuntu 上固定 CPU 9。四节点 paired、resident、每节点双窗，逐次向会话输入 504、3575、282。隔离调用三次 `Session::submit` 的进程 CPU 时间总和按原版、优化版、优化版、原版的顺序测量。F32 依次为 3.046、1.200、1.227、3.041 秒，W8A8 为 1.127、0.633、0.608、1.033 秒，W4A8 为 1.174、0.662、0.643、1.191 秒。这里使用 Timing 和事件记录，独立核对每个位置的批次数、事件数、有效字节累计、DDR 字节和结束时刻。数字反映宿主在当时负载下的开销，不计入模拟设备的吞吐。
+- 另以 `p6-smollm2-paired.json` 固定 `prompt_ids=[504]`、`max_new_tokens=1`、`norm_policy="resident"` 和 `ledger="digest"`，选用原始 F32、W8A8、W4A8 对应映像。每种精度的旧新 Full、Functional、Timing 共 18 次。Timing 重放对应 Full 返回的 ID。新旧结果去除墙钟时间后相等，计划与数值文件逐字节相等。三模式的批次摘要和虚拟时刻一致，F32 为 4,171,147,424 ns，W8A8 为 1,505,306,554 ns，W4A8 为 1,357,277,644 ns。整条 CLI 还包含模型校验、解析与归档，单次 F32 Timing 进程 CPU 时间从 2.97 到 3.25 秒，不能将隔离加速比外推到整条 CLI。
+- Release 和启用 ASan、UBSan、`_GLIBCXX_ASSERTIONS` 的调试构建各 35 项通过，覆盖 P1–P7 中本轮涉及的内存、时序、会话和配置检查，未据此宣称全量硬件或完整模型验收。

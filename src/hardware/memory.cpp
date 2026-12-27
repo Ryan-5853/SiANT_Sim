@@ -1,6 +1,7 @@
 #include "siant/memory.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 
 namespace siant {
@@ -91,18 +92,22 @@ Check Memory::readable(Region r, std::span<const Region> pending) const {
     const auto it = find(r);
     for (auto prior : pending)
         if (fits(r, prior.address, prior.size)) return {};
-    if (pending.empty()) {
-        auto first = it->second.valid.begin() + (r.address - it->first);
-        auto missing = std::find(first, first + r.size, 0);
-        if (missing != first + r.size)
-            return {Status::hazard, r.address + static_cast<std::uint32_t>(missing - first)};
-        return {};
-    }
-    for (std::uint32_t i = 0; i < r.size; ++i) {
-        const auto addr = r.address + i;
-        if (it->second.valid[addr - it->first]) continue;
-        if (std::none_of(pending.begin(), pending.end(), [addr](auto p) { return contains(p, addr); }))
-            return {Status::hazard, addr};
+    // Search the byte map for actual gaps, even when an unrelated earlier
+    // instruction is pending. A pending write covers only its own subrange.
+    const auto* start = it->second.valid.data() + (r.address - it->first);
+    std::size_t offset = 0;
+    while (offset < r.size) {
+        const auto* gap = static_cast<const std::uint8_t*>(
+            std::memchr(start + offset, 0, r.size - offset));
+        if (!gap) break;
+        offset = static_cast<std::size_t>(gap - start);
+        const auto addr = r.address + static_cast<std::uint32_t>(offset);
+        const auto prior = std::find_if(pending.begin(), pending.end(),
+                                        [addr](auto p) { return contains(p, addr); });
+        if (prior == pending.end()) return {Status::hazard, addr};
+        // contains() guarantees progress. Use differences to avoid overflow
+        // when a supplied pending span extends past the end of the read.
+        offset += std::min<std::size_t>(r.size - offset, prior->size - (addr - prior->address));
     }
     return {};
 }
@@ -117,7 +122,10 @@ Check Memory::can_copy(std::uint32_t dest, Region src, std::span<const Region> p
 
 void Memory::set_valid(Region r, bool value) {
     const auto it = std::prev(objects_.upper_bound(r.address));
-    auto start = it->second.valid.begin() + (r.address - it->first);
+    auto* start = it->second.valid.data() + (r.address - it->first);
+    // Reusing an already valid tile still overwrites its payload. Only the
+    // validity map and its counter can be left untouched.
+    if (!std::memchr(start, value ? 0 : 1, r.size)) return;
     valid_bytes_ -= std::count(start, start + r.size, 1);
     if (value) valid_bytes_ += r.size;
     std::fill_n(start, r.size, value);
