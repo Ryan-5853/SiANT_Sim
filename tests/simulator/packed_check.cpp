@@ -54,12 +54,122 @@ void limits(const Layout& l) {
     rejected([&]{ packed_plan_step(l,{},0,504,gens); });
 }
 
+// A second, one-sided check for this workload. Even identical damage to
+// both programs must not legitimize a write into an active weight tile.
+// Each compressed/embedding byte is consumed exactly once, in order.
+void weight_lifetime(const Layout& l, const Program& p) {
+    struct Tile {
+        Size bytes = 0, consumed = 0;
+        const Mark* source = nullptr;
+    };
+    const std::array<Region,2> banks{l.local("W"), l.local("W_next")};
+    std::array<std::array<Tile,2>,4> active{};
+    std::array<const Mark*,8> prefetched{};
+    auto require = [](bool valid) {
+        if (!valid) throw std::invalid_argument("unbound, stale or overlapping W transfer");
+    };
+    auto locate = [&](Region r) -> Size {
+        for (Size i = 0; i < 2; ++i)
+            if (overlaps(r,banks[i])) return i;
+        return 2;
+    };
+    for (Size i = 0; i < p.batches.size(); ++i) {
+        const auto& b = p.batches[i];
+        const auto& m = p.marks.at(i);
+        auto& local = active.at(b.endpoint%128);
+        Size pending = 2;
+        for (const auto& op : b.records) {
+            const auto& a = op.a;
+            if (b.endpoint >= 128) {
+                if (op.op == Op::prefetch) prefetched.at(a[0]) = &m;
+            } else if (is_load(op.op)) {
+                auto& source = prefetched.at(a[1]);
+                require(source && source->layer == m.layer && source->stage == m.stage);
+                const auto& tensor = l.tensor(source->tensor);
+                const Size slot = locate({a[0],a[3]});
+                require((tensor.role == Role::matrix) == (slot != 2));
+                if (slot != 2) {
+                    auto& tile = local[slot];
+                    require(a[0] == banks[slot].address && a[3] && a[3] <= banks[slot].size &&
+                            pending != slot && tile.bytes == tile.consumed);
+                    tile = {a[3],0,source};
+                    if (is_async(op.op)) { require(pending == 2); pending = slot; }
+                }
+                source = nullptr;
+            } else if (op.op == Op::wait) {
+                require(pending != 2 && a[0] == 1);
+                pending = 2;
+            } else if (!is_dma(op.op)) {
+                // W and W_next are the first two allocations. Every kernel
+                // result is above them, including the extra activation scale.
+                require(a[0] >= l.local("X").address);
+                if (op.op == Op::quantize) require(a[2] >= l.local("X").address);
+                std::uint64_t n = 0;
+                if (op.op == Op::unpack4) n = std::uint64_t(a[2])*a[3]/2;
+                if ((op.op == Op::gemv && a[1] != l.local("decoded").address) ||
+                    (op.op == Op::dequantize && op.fmt == 2)) n = std::uint64_t(a[3])*a[4];
+                if (!n) continue;
+                const Size slot = locate({a[1],1});
+                require(slot < 2 && pending != slot);
+                auto& tile = local[slot];
+                require(tile.source && tile.source->layer == m.layer && tile.source->stage == m.stage &&
+                        a[1] == banks[slot].address+tile.consumed && n <= tile.bytes-tile.consumed);
+                tile.consumed += static_cast<Size>(n);
+            }
+        }
+        require(pending == 2);
+    }
+    for (const auto& row : active)
+        for (const auto& t : row) require(t.bytes == t.consumed);
+}
+
+void bad_weights(const Layout& l) {
+    const std::vector<Size> gen(8);
+    const auto raw = plan_step(l,{},0,504,gen);
+    const auto next = packed::transform(l,{},raw,gen);
+    auto fail = [&](const Program& bad) {
+        rejected([&]{ packed::equivalent(l,raw,bad,gen); });
+        rejected([&]{ weight_lifetime(l,bad); });
+    };
+    for (auto id : {"W","W_next"}) {
+        auto bad = next;
+        Size i = 0;
+        while (bad.marks.at(i).stage != "input_norm" || bad.batches[i].endpoint >= 128) ++i;
+        auto& load = bad.batches[i].records.at(0);
+        EQ(load.op,Op::load);
+        load.a[0] = l.local(id).address+32; // aligned subrange of a different allocation
+        fail(bad);
+    }
+    for (int which = 0; which < 3; ++which) {
+        auto bad = next;
+        auto it = std::ranges::find_if(bad.batches,[](const auto& b){return b.records.size()==16;});
+        CHECK(it != bad.batches.end());
+        auto& ops = it->records;
+        if (which == 0) ops[3].a[0] = ops[0].a[0]+32; // dequantize into in-flight DMA
+        if (which == 1) ops[0].a[0] = ops[1].a[1];    // overwrite unread first microtile
+        if (which == 2) ops[4].a[1] = ops[1].a[1];    // reuse old rows
+        fail(bad);
+    }
+    auto bad = next;
+    for (auto& b : bad.batches) {
+        for (auto& op : b.records) if (op.op == Op::unpack4 && op.a[2] == 90) {
+            // The prior full bank was 65088 B, but only 25920 B are valid now.
+            op.a[1] += 32;
+            fail(bad);
+            return;
+        }
+    }
+    CHECK(false);
+}
+
 void boundaries(const Layout& l) {
     std::vector<Size> gen(8);
     for (Size p : {0,127,128,255,256,383,384,511}) {
         Hardware hw;
         if (p%2) hw.data.bytes_per_second = 52'000'000;
         const auto plan = packed_plan_step(l,hw,p,49151,gen);
+        weight_lifetime(l,plan_step(l,hw,p,49151,gen));
+        weight_lifetime(l,plan);
         EQ(plan.batches.size(),8386+270*(p/128));
         Size full = 0, mcus = 0;
         std::vector<Size> q, gate, down, unpack;
@@ -205,6 +315,8 @@ void wire(std::string_view rate) {
         CHECK(std::cin >> token);
         CHECK(token && token < l.model.vocabulary);
         const auto plan = packed_plan_step(l,hw,p,token,gen);
+        weight_lifetime(l,plan_step(l,hw,p,token,gen));
+        weight_lifetime(l,plan);
         gen = plan.generations;
         Bytes requests, replies;
         for (const auto& b : plan.batches) {
@@ -279,6 +391,7 @@ int main(int argc, char** argv) {
         boundaries(l);
         corrupt(l);
         ownership(l);
+        bad_weights(l);
         loss(l);
         return 0;
     } catch (const std::exception& ex) {
