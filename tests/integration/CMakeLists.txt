@@ -233,6 +233,14 @@ add_test(NAME integration.lab_vectors
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_lab_vectors.py")
 set_tests_properties(integration.lab_vectors PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
 set(SIANT_HAL_BOARDS_DIR "" CACHE PATH "Optional directory with two verified hal-tick-rx{0,2} CubeMX runs")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS
+   AND SIANT_FW_ST_ROOT AND SIANT_H723_SUITE)
+    add_test(NAME integration.autoboot_limits
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_autoboot_limits.py"
+                --st-root "${SIANT_FW_ST_ROOT}" --suite "${SIANT_H723_SUITE}")
+    set_tests_properties(integration.autoboot_limits PROPERTIES
+        LABELS "firmware;integration;fw-build;fw-boot;model-assets" TIMEOUT 240)
+endif()
 if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_HAL_BOARDS_DIR)
     if(NOT SIANT_FW_ST_ROOT)
         message(FATAL_ERROR "SIANT_HAL_BOARDS_DIR also needs the verified SIANT_FW_ST_ROOT")
