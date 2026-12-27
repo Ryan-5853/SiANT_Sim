@@ -258,3 +258,22 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND f32_row_gcc)
         set_tests_properties(p5.f32_rows_m7 PROPERTIES LABELS "p5;offline;m7" TIMEOUT 120)
     endif()
 endif()
+
+add_executable(siant-stream-timing stream_timing.cpp)
+add_dependencies(siant-stream-timing siant-feedback-engine)
+target_link_libraries(siant-stream-timing PRIVATE siant_core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant-stream-timing PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+endif()
+add_test(NAME p6.stream_timing
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/stream_timing.py"
+            "$<TARGET_FILE:siant-stream-timing>" "$<TARGET_FILE:siant-feedback-engine>")
+set_tests_properties(p6.stream_timing PROPERTIES LABELS "p6;offline" TIMEOUT 90)
+set(SIANT_STREAM_TIMING_DIR "" CACHE PATH "Optional archived stream-only decoder Timing evidence")
+set(SIANT_STREAM_PLAN_SHA256 "" CACHE STRING "Trusted continuous/restore planner comparison digest")
+if(SIANT_STREAM_TIMING_DIR AND SIANT_STREAM_PLAN_SHA256)
+    add_test(NAME p6.stream_timing_evidence
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/experiments/stream_timing.py"
+                --check "${SIANT_STREAM_TIMING_DIR}" --plans-sha256 "${SIANT_STREAM_PLAN_SHA256}")
+    set_tests_properties(p6.stream_timing_evidence PROPERTIES LABELS "p6;model-assets" TIMEOUT 120)
+endif()
