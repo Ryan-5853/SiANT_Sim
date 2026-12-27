@@ -230,6 +230,19 @@ add_test(NAME integration.link_map
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_board_suite.py")
 set_tests_properties(integration.link_map PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
 set(SIANT_H723_SUITE "" CACHE PATH "Optional complete eight-project Linux HAL archive")
+set(SIANT_FEEDBACK_RUNS "" CACHE PATH "Optional live five-route reference archive (runs directory)")
+if(SIANT_FEEDBACK_RUNS)
+    if(NOT SIANT_H723_SUITE)
+        message(FATAL_ERROR "Archived feedback checks require the matching SIANT_H723_SUITE")
+    endif()
+    set(hal_archive "${SIANT_FEEDBACK_RUNS}/ca7983f/hal-feedback")
+    add_test(NAME integration.feedback_routes_archive
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/feedback_routes.py"
+            --native "${SIANT_FEEDBACK_RUNS}/b5ea543/feedback" --hal "${hal_archive}"
+            --suite "${SIANT_H723_SUITE}" --expect "${hal_archive}/routes.json" --negative-checks)
+    set_tests_properties(integration.feedback_routes_archive PROPERTIES
+        LABELS "p7;integration;fw-replay;model-assets" TIMEOUT 120)
+endif()
 if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_H723_SUITE)
     if(NOT SIANT_FW_ST_ROOT OR NOT SIANT_FW_UNICORN_WHEEL)
         message(FATAL_ERROR "SIANT_H723_SUITE requires SIANT_FW_ST_ROOT and SIANT_FW_UNICORN_WHEEL")

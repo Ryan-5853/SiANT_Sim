@@ -74,6 +74,8 @@ def main():
         serial = dict(result, console="native_usart3", uart_rx_stream=rx, uart_resource_sha256="0"*64,
                       uart_received=2640, uart_wraps=1, uart_replies=12)
         compare(image, serial, c, rx, counts)
+        for probes in (1, 2, 4, 3.0):
+            rejects(compare, image, dict(serial, arm_probes=probes), c, rx, counts)
         for key, value in dict(uart_rx_stream=False, drivers={"ospi": "a"*64}, physical_protocol="available",
                                hardware_verified=True, callbacks="irq", deployable=True, elf_sha256="bad").items():
             rejects(compare, dict(image, **{key: value}), serial, c, rx, counts)

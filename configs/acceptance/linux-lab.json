@@ -5,6 +5,7 @@
     "CONTEXT_GREEDY_DIR": "runs/53155b3/greedy",
     "CONTEXT_TEACHER": "runs/93ac969/teacher.json",
     "DESIGN_DIR": "runs/122044e/extended",
+    "FEEDBACK_RUNS": "runs",
     "FW_CUBE_DB": "out/st/CubeMX-6.18.1/MX/db",
     "FW_CUBE_RUN": "out/st/h723ze-suite-v3/boards/hal-tick-rx0",
     "FW_OSPI_CAPTURE": "runs/5502301/board-tiny",

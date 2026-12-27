@@ -53,10 +53,19 @@ def check_origin(suite, header, rx):
         digest(h)
 
 
+def minimum_transfers(nbytes, segments):
+    """Minimum committed 64 KiB windows compatible with this 4 KiB segment count."""
+    require(0 < segments <= nbytes <= 4096*segments, "bad directional segment count")
+    # All but the final segment of each window are full. At most 4095 bytes
+    # per commit can be unused in that final segment.
+    return max((segments+15)//16, (4096*segments-nbytes+4094)//4095)
+
+
 def check_node(node, index, rx, host):
     received = host["mcu_bytes"]["by_node"][index]
     replies = host["workload_by_endpoint"][str(index)] + 2
-    require(node["node_id"] == index and node["uart_rx_stream"] == rx and node["unset_node_rejected"] is True,
+    require(type(node["node_id"]) is type(node["uart_rx_stream"]) is int
+            and node["node_id"] == index and node["uart_rx_stream"] == rx and node["unset_node_rejected"] is True,
             "incorrect node")
     same(node["init"], INIT, "wrong HAL initialization")
     same(node["bound"], BOUND, "OSPI1 and MDMA0 binding changed")
@@ -74,6 +83,14 @@ def check_node(node, index, rx, host):
             and s[0] == s[1] == node["commits"] and s[3] + s[4] == s[7] == s[8] == node["segments"]
             and s[7] >= s[0] and not any(s[j] for j in (2, 5, 6, 9, 12, 13, 14, 15, 17, 18, 19))
             and s[10] == 1 and s[16] == 65535 and s[11] > 0, "unbalanced or failed OSPI state")
+    # Each node receives two one-record startup frames (REPORT, RESET).
+    # The successful instruction counter excludes both. Compare it with a
+    # different source even if diagnostic and hal_state were altered together.
+    require(received == 20*replies + 32*(2+s[11]) and s[11] >= s[0],
+            "HAL instruction count disagrees with MCU frame bytes")
+    rx_min = minimum_transfers(node["read_bytes"], s[3])
+    tx_min = minimum_transfers(node["write_bytes"], s[4])
+    require(rx_min + tx_min <= s[0], "too few windows for RX/TX data")
     same(node["diagnostic"], [0x5349414e, index, 3, 0, 0, s[11], 0], "diagnostic changed")
 
 
@@ -93,7 +110,8 @@ def verify(report, suite, rx):
         require(info["node_id_source"] == "test_wrap" and info["physical_protocol"] is None and
                 info["hardware_verified"] is info["deployable"] is info["startup"] is info["external_access"] is False,
                 "incorrect hardware or startup claim")
-    require(extra["cpu"] == "cortex-m7" and extra["cpu_model"] == 10 and extra["mmio"] == "synthetic"
+    require(type(extra["cpu_model"]) is type(extra["uart_rx_stream"]) is int
+            and extra["cpu"] == "cortex-m7" and extra["cpu_model"] == 10 and extra["mmio"] == "synthetic"
             and extra["control"] == "host_c" and extra["console"] == "hal_usart3" and
             extra["uart_rx_stream"] == rx and extra["uart_resource_sha256"] == header["hal19"]["uart_resource_sha256"]
             and detail["elf_sha256"] == header["elf_sha256"], "wrong model or UART")
@@ -110,8 +128,8 @@ def verify(report, suite, rx):
     for k in ("received", "replies", "wraps"):
         same(extra["uart_"+k], host["mcu_bytes"][k], "UART "+k)
     replies = host["mcu_bytes"]["replies"]
-    require(replies == extra["arm_frames"] == extra["arm_workload_batches"]+8 and
-            extra["arm_probes"] >= extra["arm_commits"], "missing frame or ticket")
+    same([extra["arm_frames"], extra["arm_workload_batches"], extra["arm_probes"]],
+         [replies, replies-8, 3*extra["arm_commits"]], "incorrect frame or external ticket count")
 
 
 def match_native(report, native):
@@ -151,6 +169,23 @@ def negative_checks(report, suite, rx):
         except ValueError:
             continue
         raise AssertionError(f"accepted altered HAL field {path}")
+    for name in ("extra probe", "missing probe", "joint counters", "direction"):
+        changed = deepcopy(report)
+        extra = changed["hal"]["extra"]
+        n = extra["hal19"]["nodes"][0]
+        if name == "joint counters":
+            n["hal_state"][11] += 1
+            n["diagnostic"][5] += 1
+        elif name == "direction":
+            n["hal_state"][3] += n["hal_state"][4]
+            n["hal_state"][4] = 0
+        else:
+            extra["arm_probes"] += 1 if name == "extra probe" else -1
+        try:
+            verify(changed, suite, rx)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted altered HAL accounting: {name}")
 
 
 def main():

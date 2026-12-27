@@ -172,7 +172,10 @@ def run(args):
         required = {"integration.board_suite", "integration.cubemx_bind", "integration.arm_replay",
                     "integration.cluster_replay_assets", "p5.reference_decoder", "p6.row_image",
                     "p5.channel_images", "p6.qwen_quant_weights", "p6.design_report", "webui.offline",
-                    "firmware.routes", "integration.pin_review_suite"}
+                    "firmware.routes", "integration.pin_review_suite",
+                    "integration.feedback_routes_archive", "integration.feedback_arm",
+                    "integration.feedback_hal_rx0", "integration.feedback_hal_rx2",
+                    "integration.feedback_512_guards", "integration.feedback_512_prefix"}
         require(required <= names, f"missing lab tests {sorted(required-names)}")
     xml = output/"ctest.xml"
     step("ctest", [*cli, "--output-on-failure", "--no-tests=error", "--output-junit", xml,

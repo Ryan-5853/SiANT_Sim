@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from check_hal_feedback import match_native, verify
+from check_hal_feedback import match_native, negative_checks, verify
 from feedback_matrix import collect, same
 from siant_image import checked_open, read_json, require
 
@@ -15,7 +15,7 @@ def read_record(path):
     return read_json(data), sha256(data).hexdigest()
 
 
-def compare(native, hal, suite, *, tiny_only=False):
+def compare(native, hal, suite, *, tiny_only=False, negatives=False):
     result = collect(native, tiny_only)
     headers = {}
     hal_inputs = {}
@@ -29,6 +29,8 @@ def compare(native, hal, suite, *, tiny_only=False):
                 path = hal/f"{stem}-rx{rx}.json"
                 record, hal_inputs[path.name] = read_record(path)
                 verify(record, suite, rx)
+                if negatives:
+                    negative_checks(record, suite, rx)
                 match_native(record, baseline)
                 header = record["hal"]["image"]
                 same(header, headers.setdefault(str(rx), header), "HAL rebuild changed")
@@ -60,9 +62,14 @@ def main():
     p.add_argument("--hal", type=Path, required=True, help="check_hal_feedback.py results for both streams")
     p.add_argument("--suite", type=Path, required=True, help="the original Linux HAL suite")
     p.add_argument("--tiny-only", action="store_true")
-    p.add_argument("--output", type=Path)
+    results = p.add_mutually_exclusive_group()
+    results.add_argument("--output", type=Path)
+    results.add_argument("--expect", type=Path, help="compare the complete recomputed table with an archive")
+    p.add_argument("--negative-checks", action="store_true", help="exercise count and binding errors on every HAL report")
     args = p.parse_args()
-    result = compare(args.native, args.hal, args.suite, tiny_only=args.tiny_only)
+    result = compare(args.native, args.hal, args.suite, tiny_only=args.tiny_only, negatives=args.negative_checks)
+    if args.expect:
+        same(result, read_record(args.expect)[0], "archived feedback routes differ")
     if args.output:
         with args.output.open("x", encoding="utf-8") as out:
             json.dump(result, out, indent=2, allow_nan=False)

@@ -78,11 +78,13 @@ def compare(info, result, c, rx, counts):
     for actual, expected in (("arm_commits", "dma_commits"), ("arm_segments", "dma_segments"),
                              ("arm_read_bytes", "load_bytes"), ("arm_write_bytes", "store_bytes")):
         require(type(result[actual]) is int and result[actual] == c[expected], "transfer mismatch at "+actual)
+    # On successful clustered transfers the external peer is probed during
+    # preflight, port start and OSPI acquisition (once each, not per segment).
     mcu_work = sum(c["workload_by_endpoint"][str(i)] for i in range(4))
     require(all(type(result[k]) is int for k in ("arm_frames", "arm_workload_batches", "arm_probes")) and
             result["arm_frames"] == mcu_work+8 == counts["replies"] and
             result["arm_workload_batches"] == mcu_work and
-            result["arm_probes"] >= result["arm_commits"], "incomplete ARM coverage")
+            result["arm_probes"] == 3*result["arm_commits"], "incomplete ARM coverage")
     if rx is None:
         require("console" not in result and not any(k.startswith("uart_") for k in result),
                 "unexpected UART counters")
