@@ -64,13 +64,14 @@ def origin(folder, stamp, ctx, backend, name):
     return cfg, doc, dict(common, **ROLE, runtime_sha256=doc["runtime_sha256"])
 
 
-def cumulative(info, end, ctx, base, origin_doc, suite, checks, previous):
+def cumulative(info, end, ctx, base, origin_doc, suite, digest, previous):
     full, old, short, images = ctx
     decode = acc.decoding(old, short, 0, end)
     seq = {k: v["frames"] for k, v in decode.items()}
     phases = dict(startup=acc.startup(), decode=decode)
     counts = acc.observations(phases)
-    fields = dict(batches=sum(seq.values()), sequences=seq, steps=end, checkpoints_sha256=checks.hexdigest())
+    acc.check_sha(digest)
+    fields = dict(batches=sum(seq.values()), sequences=seq, steps=end, checkpoints_sha256=digest)
     for k in ("requests_sha256", "replies_sha256"):
         acc.check_sha(info[k])
         fields[k] = info[k]
@@ -88,7 +89,7 @@ def cumulative(info, end, ctx, base, origin_doc, suite, checks, previous):
         # Only replies are directly comparable across the two encodings.
         equal(info["replies_sha256"], old["replies_sha256"], "prior 512-position replies")
         equal(seq, old["workload_by_endpoint"], "prior 512-position endpoints")
-        equal(checks.hexdigest(), full["checkpoints_sha256"], "prior 512-position Full")
+        equal(digest, full["checkpoints_sha256"], "prior 512-position Full")
         for k in counts:
             equal(counts[k], old[k], "prior 512-position "+k)
     return mmio
@@ -102,6 +103,27 @@ def limits(cfg, end):
             "prefix must end at a complete snapshot")
     # Even the final snapshot alone does not certify a clean session exit.
     return end, False
+
+
+def snapshot(snap, base, ctx, i, count, first_kv, final, meta, emitted, digest):
+    full, old = ctx[:2]
+    last = i+count
+    acc.check_sha(digest)
+    expected = dict(base, schema="siant-fw-steady-snapshot-v1", session_complete=False, stream="snapshot",
+                    past=i, count=count, steps=old["steps"][i:last], input_id=full["input_ids"][i],
+                    input_ids=full["input_ids"][i:last], generated_ids=emitted, ddr_bytes=old["ddr_bytes"],
+                    initial_kv_sha256=first_kv, final_kv_sha256=final, next_metadata_sha256=meta,
+                    layout_sha256=old["layout_sha256"], rope_sha256=review.ROPE,
+                    checkpoints_sha256=digest, traffic=snap["traffic"], cumulative=snap["cumulative"])
+    equal(snap, expected, f"snapshot ending at {last-1}")
+
+
+def closed_report(report, base, origin_doc, cfg, full, end, tokens, steps, rows, stats, first_kv, digest):
+    acc.check_sha(digest)
+    equal(report, dict(base, **origin_doc, schema="siant-fw-steady-v1", interval=cfg["interval"], positions=end,
+                       input_ids=full["input_ids"][:end], generated_ids=tokens, steps=steps, session_complete=True,
+                       full_context=end == ref.LIMIT, snapshots=rows, cumulative=stats,
+                       final_kv_sha256=first_kv, checkpoints_sha256=digest), "final session record")
 
 
 def inspect(folder, stamp, raw, name, backend, ctx, suite=None, stop=None):
@@ -127,14 +149,8 @@ def inspect(folder, stamp, raw, name, backend, ctx, suite=None, stop=None):
         final = review.kv_digest(raw, last)
         traffic, stats = snap["traffic"], snap["cumulative"]
         acc.confirmation(traffic, old, short, i, count, steady=True)
-        previous = cumulative(stats, last, ctx, base, origin_doc, suite, checks, previous)
-        expected = dict(base, schema="siant-fw-steady-snapshot-v1", session_complete=False, stream="snapshot",
-                        past=i, count=count, steps=old["steps"][i:last], input_id=full["input_ids"][i],
-                        input_ids=full["input_ids"][i:last], generated_ids=emitted, ddr_bytes=old["ddr_bytes"],
-                        initial_kv_sha256=first_kv, final_kv_sha256=final, next_metadata_sha256=meta,
-                        layout_sha256=old["layout_sha256"], rope_sha256=review.ROPE,
-                        checkpoints_sha256=ref.digest(actual), traffic=traffic, cumulative=stats)
-        equal(snap, expected, f"snapshot ending at {last-1}")
+        previous = cumulative(stats, last, ctx, base, origin_doc, suite, checks.hexdigest(), previous)
+        snapshot(snap, base, ctx, i, count, first_kv, final, meta, emitted, ref.digest(actual))
         first_kv = final
         tokens.extend(emitted)
         steps.extend(snap["steps"])
@@ -156,10 +172,7 @@ def inspect(folder, stamp, raw, name, backend, ctx, suite=None, stop=None):
                 require(actual == ref.kv_rows(raw, end, which), "terminal "+key)
         require({item.name for item in folder.iterdir()} == files, "missing or extra session artifacts")
         report = acc.read_document(folder/"report.json")
-        equal(report, dict(base, **origin_doc, schema="siant-fw-steady-v1", interval=cfg["interval"], positions=end,
-                           input_ids=full["input_ids"][:end], generated_ids=tokens, steps=steps, session_complete=True,
-                           full_context=end == ref.LIMIT, snapshots=rows, cumulative=stats,
-                           final_kv_sha256=first_kv, checkpoints_sha256=checks.hexdigest()), "final session record")
+        closed_report(report, base, origin_doc, cfg, full, end, tokens, steps, rows, stats, first_kv, checks.hexdigest())
         final_digest = ref.digest((folder/"report.json").read_bytes())
     summary = dict(backend=backend, positions=end, generated=len(tokens), snapshots=rows, restores=0,
                    interval=cfg["interval"], name=name, schedule=old["schedule"], mmio=cfg["mmio"],

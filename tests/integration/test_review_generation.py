@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import review_generation as review
 import generation_wire as wire
 import generation_lab as lab
+import generation_evidence as evidence
 
 
 def stamp(n):
@@ -91,6 +92,76 @@ class TestInventory(unittest.TestCase):
                 review.publish(out, {"sample": 8})
             self.assertEqual(first, sha256(out.read_bytes()).hexdigest())
             self.assertEqual(review.acc.read_document(out), {"sample": 7})
+
+
+class PortableReports(unittest.TestCase):
+    def test_kv_and_binary_identity(self):
+        book = evidence.Reports(None, None)
+        name = "canonical-w4a8"
+        full = dict(input_ids=[504]*512, image_sha256=stamp(2), steps=[dict(sha256=stamp(3))]*512)
+        empty = dict.fromkeys(evidence.ref.MATRICES, evidence.live.EMPTY)
+        next_kv = dict.fromkeys(evidence.ref.MATRICES, stamp(4))
+        doc = dict(checkpoints_sha256=stamp(3), initial_kv_sha256=empty, final_kv_sha256=next_kv,
+                   next_metadata_sha256=evidence.metadata(name, full, 1, next_kv))
+        info = book.check_block(doc, name, full, 0, 1)
+        self.assertEqual(info["input_sha256"], evidence.metadata(name, full, 0, empty))
+        for edit in (dict(checkpoints_sha256=stamp(1)), dict(final_kv_sha256=empty),
+                     dict(initial_kv_sha256=next_kv), dict(next_metadata_sha256=None)):
+            with self.assertRaises(ValueError):
+                book.check_block(dict(doc, **edit), name, full, 0, 1)
+        last = dict(doc, initial_kv_sha256=next_kv, next_metadata_sha256=None)
+        self.assertIsNone(book.check_block(last, name, full, 511, 1)["next_sha256"])
+        with self.assertRaises(ValueError):
+            evidence.metadata(name, full, 0, next_kv)
+        with self.assertRaises(ValueError):
+            evidence.metadata(name, full, 1, {"keys.bin": stamp(3)})
+        with self.assertRaisesRegex(ValueError, "one-step"):
+            evidence.Reports(None, None).check_block(dict(doc, checkpoints_sha256=stamp(8)), name, full, 0, 1)
+
+    def test_plan_receipt(self):
+        name = "canonical-w4a8"
+        old = dict(schedule="paired", image_sha256=stamp(1), layout_sha256=stamp(2), input_ids=[504, 3575])
+        page = dict(past=0, count=2, traffic={}, sequences={}, requests_sha256=stamp(3), replies_sha256=stamp(4))
+        expected = dict(image_sha256=stamp(1), layout_sha256=stamp(2), pages=[page],
+                        inputs_sha256=evidence.ref.digest(evidence.ref.encode([504, 3575])))
+        receipt = wire.Replay(Path("/local"))
+        receipt.planners["resume"] = stamp(5)
+        receipt.traces[name+"/paired/resume/0/2/0"] = expected
+        raw = receipt.receipt({})
+        pin = raw["review_sha256"]
+        with self.assertRaises(ValueError):
+            evidence.Receipts(raw, stamp(1))
+        proof = evidence.Receipts(raw, pin)
+        with self.assertRaisesRegex(ValueError, "extra wire"):
+            proof.finish()
+        self.assertEqual(proof.match(old, name, 0, 2), [page])
+        proof.finish()
+        with self.assertRaisesRegex(ValueError, "wire inputs"):
+            proof.match(dict(old, input_ids=[504, 999]), name, 0, 2)
+        page.update(count=1)
+        with self.assertRaisesRegex(ValueError, "boundaries"):
+            proof.match(old, name, 0, 2)
+
+    def test_only_copy_requested_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"session").mkdir()
+            destination = root/"portable"
+            book = evidence.Reports(None, root, destination)
+            document = dict(role="c", hardware_verified=False)
+            path = root/"session/report.json"
+            pin = review.publish(path, document)
+            (root/"session/weights.bin").write_bytes(b"unrelated")
+            for _ in range(2):
+                self.assertEqual(book.read("sessions", "session", "report.json"), (document, pin))
+            self.assertEqual(book.files, {"sessions/session/report.json": pin})
+            self.assertEqual([f.name for f in destination.rglob("*") if f.is_file()], ["report.json"])
+            path.write_bytes(evidence.ref.encode(dict(document, role="M7")))
+            with self.assertRaisesRegex(ValueError, "inconsistent"):
+                book.read("sessions", "session", "report.json")
+            (root/"other").symlink_to(root/"session", target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "direct report"):
+                book.read("sessions", "other", "report.json")
 
 
 class ReconstructedTraffic(unittest.TestCase):
