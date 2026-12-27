@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { hasEntry, inChild, inDirectory, readBytes } from './report-files.mjs';
+import { loadHalReview } from './hal-review.mjs';
 
 // Reviewed 0aaad35 release, also distributed as evidence/runs. These three
 // manifests pin every report used here. A different release needs a new review.
@@ -265,6 +266,8 @@ export function openFeedback(path) {
       native_f32: nativeTrace(root, cases.get('canonical-f32')),
       sha256: { ...source, full: long.reference_sha256 }, attention_format: attention.format,
       totals: { tiny: short.tiny, smollm2: short.smollm2, long: long.totals, attention: attention.totals } };
-    return { cases, index };
+    const extra = loadHalReview(root, cases, long.reference_sha256);
+    if (!extra) return { cases, index };
+    return { cases, index: { ...index, hal_review: extra.index }, segments: extra.groups };
   });
 }

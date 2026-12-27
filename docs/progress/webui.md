@@ -528,7 +528,19 @@ SIANT_WEBUI_FEEDBACK="$PWD/runs/0aaad35/deliverables/SiANT-Linux-0aaad35/evidenc
   node --test --test-concurrency=1 tests/webui/feedback*.test.mjs
 ```
 
-未指定测试资产时只运行缺省和错误输入测试。真实归档测试还核对全部模型、两种调度及篡改反例，并由 Chromium 检查 1440、820、390、320 像素布局、切换和键盘操作。截图写入 `tests/webui/test-results/feedback-*.png`。
+未指定测试资产时运行缺省、错误输入和独立的合成分段测试。真实归档测试还核对全部模型、两种调度及篡改反例，并由 Chromium 检查 1440、820、390、320 像素布局、切换和键盘操作。截图写入 `tests/webui/test-results/feedback-*.png`。
+
+### M7 HAL 整程与独立段
+
+同一个 `--feedback` 根目录可另含 `d9387a0/review.json`。缺少该文件时原索引、模型快照及核查页保持原样。文件存在时，服务要求它与 `apps/manager/hal-review.mjs` 中的 `reviewSha256` 匹配，且逐项通过核对。此值为 `null` 时尚无批准的正式汇总，任何候选文件都会被拒绝。审核完成后仅由维护者在源码锁定正式文件的 SHA-256。服务没有运行时换摘要或上传入口。
+
+审核索引上限 8 MiB、3,072 条记录、每个模型 512 条。服务复核固定版本、Full 摘要、模型、HAL ELF、逐位置摘要和同调度宿主 C 的批次合计。每条独立段含 1 到 16 个位置和恢复元数据摘要。工作批次与 MCU 生成帧均不含启动与恢复，恢复帧另列。页面显示的是索引中已审核的记录及相关摘要，未在浏览器运行 M7 或重算模型张量。
+
+- 只有一次 `continuous` 运行覆盖 0 到 511，才显示整程连跑。起点为 0 的独立段也单列。同一路线各段按位置去重，即使去重后覆盖全部位置，也不据此认定连跑。
+- 在核查页选择长程模型和位置，可分别查看流水、配对调度在 RX0、RX2 的覆盖范围，展开记录可查看摘要及跳转到首尾位置。127/128、255/256、383/384、510/511 分别标出同段、分段或缺项，末位无下一次输入。原有九位置注意力抽查仍单列，不能当作完整解码记录。
+- 额外索引为 `hal_review`。`GET /api/v1/feedback/{key}/segments` 仅适用于长程模型，带原档案及新增档案标识、Full 与审核摘要，以及 `hardware_verified=false`、`deployable=false`、`timed=false`。浏览器核对响应摘要、模型及范围，丢弃换模或断线前的迟到响应。全部结果仅限 M7 软件模型的功能核查。
+
+单独执行 `node --test --test-concurrency=1 tests/webui/feedback-hal.test.mjs` 可用合成数据检查边界、摘要、重叠去重和迟到响应。测试不在归档中写入文件，`feedback-synthetic-hal-*.png` 仅供检查布局与交互。
 
 ## 模拟故障注入与复现
 

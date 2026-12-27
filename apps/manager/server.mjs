@@ -106,6 +106,8 @@ export function createManager({
       if (path.startsWith('/api/v1/feedback/')) {
         const key = path.slice('/api/v1/feedback/'.length);
         if (archive.cases.has(key)) return json(res, archive.cases.get(key));
+        const section = /^([a-z0-9-]{1,48})\/segments$/.exec(key);
+        if (section && archive.segments?.has(section[1])) return json(res, archive.segments.get(section[1]));
         throw new Problem(404, 'NO_FEEDBACK', '没有此项生成记录');
       }
       if (path === '/api/v1/simulation' || path.startsWith('/api/v1/simulation/')) {

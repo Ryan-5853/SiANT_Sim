@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync,
   unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -29,7 +30,7 @@ async function listen(t, feedback) {
 test('feedback is optional and has no query, upload or filesystem interface', async t => {
   const url = await listen(t);
   assert.deepEqual(await (await fetch(url)).json(), { available: false });
-  for (const part of ['/canonical-f32', '/constructor', '/runs%2fexample', '/__proto__']) {
+  for (const part of ['/canonical-f32', '/canonical-f32/segments', '/constructor', '/runs%2fexample', '/__proto__']) {
     assert.equal((await fetch(url + part)).status, 404);
   }
   assert.equal((await fetch(url + '?path=example')).status, 400);
@@ -84,6 +85,22 @@ if (archive) {
       const item = JSON.parse(raw);
       assert.equal(item.key, key);
       assert.equal(item.archive, index.archive);
+      const response = await fetch(url + '/' + key + '/segments');
+      if (!index.hal_review || !has_long) assert.equal(response.status, 404);
+      else {
+        assert.equal(response.status, 200);
+        const group = await response.json();
+        assert.equal(group.key, key);
+        assert.equal(group.archive, 'd9387a0');
+        assert.equal(group.base_archive, item.archive);
+        assert.equal(group.image_sha256, item.image_sha256);
+        assert.equal(group.review_sha256, index.hal_review.review_sha256);
+        assert.equal(group.full_sha256, index.sha256.full);
+        for (const field of ['hardware_verified', 'timed', 'deployable']) assert.equal(group[field], false);
+        assert.deepEqual(index.hal_review.records[key], {
+          count: group.runs.length, sha256: createHash('sha256').update(JSON.stringify(group)).digest('hex'),
+        });
+      }
       for (const field of ['hardware_verified', 'timed', 'deployable']) assert.equal(item[field], false);
       const { short, long, attention } = item;
       for (const run of short.schedules) {
@@ -159,11 +176,20 @@ if (archive) {
         }
       }
     }
-    assert.deepEqual(openFeedback(root).index, { ...reference.index, native_f32: null });
-    if (reference.index.native_f32) {
-      copy('89faa13/trace.json');
-      assert.deepEqual(openFeedback(root).index, reference.index);
-    }
+    const { hal_review, ...prior } = reference.index;
+    assert.deepEqual(openFeedback(root).index, { ...prior, native_f32: null });
+    if (prior.native_f32) copy('89faa13/trace.json');
+    const supplemental = 'd9387a0/review.json', reviewFile = join(root, supplemental);
+    mkdirSync(dirname(reviewFile));
+    assert.deepEqual(openFeedback(root).index, prior);
+    writeFileSync(reviewFile, '{}');
+    assert.throws(() => openFeedback(root), /review\.json SHA-256/);
+    unlinkSync(reviewFile);
+    symlinkSync(join(root, long, 'summary.json'), reviewFile);
+    assert.throws(() => openFeedback(root), /文件类型与大小/);
+    unlinkSync(reviewFile);
+    if (hal_review) copy(supplemental);
+    assert.deepEqual(openFeedback(root).index, reference.index);
     const prefix = attention + '/canonical-f32/';
     const route = prefix + 'hal-pipeline-rx2' + (shared ? '.template' : '') + '.json';
     for (const name of [native + '/tiny-zero-f32-paired.json', hal + '/canonical-f32-pipeline-rx2.json',

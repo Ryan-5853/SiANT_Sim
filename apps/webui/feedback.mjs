@@ -47,7 +47,7 @@ function comparison(mode, data) {
   group.id = 'feedback-stats';
   const att = mode === 'attention';
   const heading = el('div', 'fb-line');
-  heading.append(el('h2', '', '调度对照'), el('b', 'fb-agree', '两种调度读回一致'));
+  heading.append(el('h2', '', mode === 'long' ? '宿主 C 调度对照' : '调度对照'), el('b', 'fb-agree', '两种调度读回一致'));
   group.tabIndex = -1;
   group.append(heading, el('div', 'fb-bars'));
   const fields = [
@@ -148,6 +148,131 @@ function attention(slot, run, i, state) {
       sample.dense_f64_max_abs.toPrecision(5) + '，仅用于分析舍入。'));
 }
 
+// An independent restoration never proves continuity with its neighbour.
+// Each boundary test must be witnessed by a single run of this exact route.
+function edges(segments, first) {
+  if (segments.some(row => row.first <= first && row.last > first)) return '同一段';
+  const left = segments.some(row => row.last === first);
+  const right = segments.some(row => row.first === first + 1);
+  return left && right ? '分属两段' : left ? '仅 ' + first : right ? '仅 ' + (first + 1) : '无独立段';
+}
+
+function routeCard(label, rows, go) {
+  const card = el('section', 'fb-hal-lane'), title = el('div', 'fb-line');
+  const current = el('b', 'fb-source');
+  title.append(el('h3', '', label), current);
+  rows.sort((a, b) => a.first - b.first || a.last - b.last);
+  const full = rows.some(row => row.kind === 'continuous');
+  const segments = rows.filter(row => row.kind === 'segment');
+  const covered = new Set();
+  for (const row of segments) for (let i = row.first; i <= row.last; i++) covered.add(i);
+  const summary = el('p', 'fb-hal-summary');
+  summary.append(el('span', '', full ? '从 0 连跑至 511' : '无整程连跑记录'),
+    el('span', '', '独立段 ' + segments.length + ' 条'), el('span', '', '去重 ' + covered.size + ' 个位置'));
+  card.append(title, summary);
+  const range = r => r.first === r.last ? String(r.first) : r.first + '–' + r.last;
+  if (segments.length) {
+    const positions = segments.slice(0, 4).map(range).join('、');
+    card.append(el('p', 'fb-footnote', '独立段位置 ' + positions + (segments.length > 4 ? ' 等' : '')));
+  }
+  const pairs = el('div', 'fb-hal-pairs');
+  for (const first of [127, 255, 383, 510]) {
+    const verdict = edges(segments, first);
+    const node = button('', () => go(first));
+    node.setAttribute('aria-label', label + ' · ' + verdict + ' · 定位到 ' + first);
+    node.append(el('small', 'mono', first + ' / ' + (first + 1)), el('b', '', verdict));
+    node.classList.toggle('joined', verdict === '同一段');
+    pairs.append(node);
+  }
+  if (segments.length) card.append(pairs);
+  if (rows.length) {
+    const reports = el('details', 'fb-hash');
+    const selector = el('select'), info = el('div');
+    selector.setAttribute('aria-label', label + ' · 记录范围');
+    for (const r of rows) selector.add(new Option(range(r) +
+      (r.kind === 'continuous' ? ' · 整程连跑' : r.first ? ' · 恢复段' : ' · 起始段')));
+    selector.onchange = () => {
+      const row = rows[selector.selectedIndex];
+      const controls = el('div', 'fb-links');
+      controls.append(button('定位 ' + row.first, () => go(row.first), 'text'));
+      if (row.first !== row.last) controls.append(button('定位 ' + row.last, () => go(row.last), 'text'));
+      info.replaceChildren(controls, el('p', '', '生成批次 ' + fmt(row.workload_batches) +
+        ' · MCU 生成帧 ' + fmt(row.mcu_frames) + ' · 恢复帧 ' + fmt(row.restore_frames)));
+      digest(info, '逐位置读回合计摘要', row.steps_sha256);
+      digest(info, 'HAL 测试 ELF', row.elf_sha256);
+      if (row.restore_sha256) digest(info, '恢复元数据', row.restore_sha256);
+      digest(info, '本次报告', row.report_sha256);
+    };
+    selector.onchange();
+    reports.append(el('summary', '', '记录范围与摘要 · ' + rows.length + ' 条'), selector, info);
+    card.append(reports);
+  }
+  return { card, update(position) {
+    const inside = covered.has(position);
+    current.textContent = full ? inside ? '连跑与独立段' : '连跑' : inside ? '独立段' : '当前位置无记录';
+    current.classList.toggle('absent', !full && !inside);
+    return full || inside;
+  } };
+}
+
+function halCoverage(index, item, go) {
+  const panel = el('section', 'panel fb-card');
+  panel.id = 'feedback-hal';
+  panel.tabIndex = -1;
+  const title = el('div', 'fb-line'), point = el('b', 'fb-source');
+  title.append(el('h2', '', 'M7 HAL · 完整解码覆盖'), point);
+  const slot = el('div');
+  const link = button('正在读取 M7 完整解码记录…', () => {
+    panel.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: 'start' });
+  }, 'text');
+  panel.append(title, el('p', '', item.key + ' · d9387a0 · M7 软件模型，未验实板。独立段从指定位置开始，已有 KV 由快照恢复。相邻两段不算连跑。'), slot);
+  slot.append(el('p', '', '正在核对审核索引…'));
+  let lanes, position = 511;
+  function update(n) {
+    position = n;
+    if (!lanes) return;
+    const count = lanes.filter(lane => lane.update(n)).length;
+    point.textContent = '位置 ' + n + ' · ' + count + '/4 路有记录';
+    link.textContent = 'M7 完整解码 · 当前位置 ' + count + '/4 路 ↓';
+  }
+  function load(data, responseHash) {
+    const extra = index.hal_review;
+    if (extra.schema !== 'siant-hal-segments-review-v1' || extra.revision !== 'd9387a005d8565e5448cb9ccab3fb05f0cec44b8' ||
+        extra.archive !== 'd9387a0' || extra.base_archive !== index.archive ||
+        extra.full_sha256 !== index.sha256.full || !/^[a-f0-9]{64}$/.test(extra.review_sha256) ||
+        extra.simulated !== true || extra.complete !== true || extra.timed !== false ||
+        extra.deployable !== false || extra.hardware_verified !== false ||
+        !['schema','revision','base_archive','archive','full_sha256','review_sha256','simulated',
+          'complete','timed','deployable','hardware_verified'].every(k => data[k] === extra[k]) ||
+        data.key !== item.key || data.image_sha256 !== item.image_sha256 ||
+        !Array.isArray(data.runs) || data.runs.length !== extra.records[item.key].count ||
+        responseHash !== extra.records[item.key].sha256) throw new Error();
+    const grid = el('div', 'fb-hal-grid');
+    lanes = [];
+    for (const [i, schedule] of ['pipeline','paired'].entries()) for (const rx of [0,2]) {
+      const rows = data.runs.filter(r => r.schedule === schedule && r.rx === rx);
+      const lane = routeCard(names[i] + ' · RX' + rx, rows, go);
+      grid.append(lane.card);
+      lanes.push(lane);
+    }
+    const hashes = el('details', 'fb-hash');
+    hashes.append(el('summary', '', '新增审核索引与 Full 参考 · SHA-256'));
+    digest(hashes, '审核索引', extra.review_sha256);
+    digest(hashes, '512 位置 Full 参考', extra.full_sha256);
+    slot.replaceChildren(el('p', 'fb-footnote', '下方按钮只比较独立段。点击后查看每组首个位置的宿主 C 结果。最后一组是 510 和 511，末次选词不再回送。'),
+      grid, el('p', 'fb-footnote', '管理台核对审核索引、已登记映像、逐位置摘要与批次数。生成计数不含初始化和恢复。短程与注意力子任务另计。'), hashes);
+    update(position);
+  }
+  function fail() {
+    lanes = null;
+    point.textContent = '未核验';
+    link.textContent = 'M7 完整解码记录未核验 ↓';
+    slot.replaceChildren(el('p', 'fb-caution', '未能读取相符的 HAL 审核记录，请重读归档。'));
+  }
+  return { panel, link, update, load, fail };
+}
+
 function reader(state, activate, stats) {
   const { mode, item } = state, data = item[mode];
   const sparse = mode === 'attention', long = mode === 'long';
@@ -160,7 +285,7 @@ function reader(state, activate, stats) {
   const title = el('div', 'fb-line');
   title.append(el('h2', '', sparse ? '注意力分块' : '逐步选词'), el('b', 'fb-source', long ? '仅宿主 C' : 'M7 功能模拟'));
   const note = sparse ? '仅抽查 9 个位置的注意力子任务，未运行其余解码算子。' :
-    long ? '四个宿主 C 节点连续生成 508 个词元。M7 完整解码器只核对前 7 个位置。' :
+    long ? '四个宿主 C 节点连续生成 508 个词元。0aaad35 版 M7 短程仅核对前 7 个位置。' :
     '直连、原生串口与 HAL 串口共 5 路，每路 ' + data.positions + ' 个位置。';
   panel.append(title, el('p', '', note));
   const jump = button('', () => {
@@ -193,6 +318,10 @@ function reader(state, activate, stats) {
     if (!long) add('long', '对照宿主 C');
     if (mode !== 'short' && position < item.short.positions) add('short', '对照 M7 短程');
     if (!sparse && samples.includes(position)) add('attention', '查看 M7 注意力');
+    if (long && state.hal) {
+      state.hal.update(position);
+      links.append(state.hal.link);
+    }
     if (!links.childElementCount) links.append(el('small', '', '这个位置没有单独的 M7 抽查记录。'));
   }
   if (long) {
@@ -322,7 +451,8 @@ function showCase(body, index, item) {
     const workspace = el('div', 'fb-workbench');
     const stats = comparison(mode, item[mode]);
     workspace.append(reader(state, activate, stats), stats);
-    body.replaceChildren(workspace, provenance(index, item, mode));
+    const extra = state.hal && mode === 'long' ? [state.hal.panel] : [];
+    body.replaceChildren(workspace, ...extra, provenance(index, item, mode));
     if (moveFocus) {
       groups.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
       $('feedback-reader').scrollIntoView({ block: 'nearest' });
@@ -339,7 +469,9 @@ function showCase(body, index, item) {
     entry.append(subtitle);
     groups.append(entry);
   }
+  if (item.long && index.hal_review) state.hal = halCoverage(index, item, i => activate('long', i, true));
   activate(item.long ? 'long' : 'short');
+  return state.hal;
 }
 
 // Fail closed when a service has been replaced by an older or incompatible
@@ -403,7 +535,30 @@ export async function showFeedback(api, current) {
         if (!reviewed(item) || !row || item.key !== key || item.short.steps.length !== row.short_positions ||
             (row.has_long && (item.long?.steps.length !== 512 || item.attention?.samples.length !== 9)) ||
             (!row.has_long && (item.long !== null || item.attention !== null))) throw new Error();
-        showCase(body, index, item);
+        const hal = showCase(body, index, item);
+        if (hal) {
+          let retired = false;
+          const failed = () => {
+            if (retired || !active()) return;
+            retired = true;
+            hal.fail();
+            status('补充记录未核验');
+            menu.hidden = false;
+          };
+          window.addEventListener('offline', failed, { once: true });
+          try {
+            const data = await api('/feedback/' + key + '/segments');
+            if (!active() || retired) return;
+            const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(data)));
+            if (!active() || retired) return;
+            hal.load(data, [...new Uint8Array(hash)].map(v => v.toString(16).padStart(2, '0')).join(''));
+          } catch {
+            failed();
+            return;
+          } finally {
+            window.removeEventListener('offline', failed);
+          }
+        }
         status('读取成功', true);
         menu.hidden = false;
       } catch {
