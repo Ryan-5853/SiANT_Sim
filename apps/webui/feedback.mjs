@@ -331,6 +331,112 @@ function halCoverage(index, item, go) {
   return { panel, link, update, load, fail, endpoint: 'segments' };
 }
 
+// The experiment changes one service at a time on one immutable input.
+// No positional controls or throughput selection may retarget this table.
+function boardSensitivity(source, item, timing) {
+  const marker = source.sensitivity, data = timing.sensitivity;
+  if (item.key !== 'canonical-w4a8' || marker === undefined) {
+    if (data !== undefined) throw new Error();
+    return null;
+  }
+  const point = timing.runs.find(row => row.schedule === 'paired' && row.data_Bps === 52000000);
+  const host = item.long.schedules.find(row => row.schedule === 'paired');
+  const hex = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
+  if (marker.archive !== '0fbcf98' || marker.schema !== 'siant-board-sensitivity-1' || data.precision !== 'w4a8' ||
+      marker.key !== item.key || !hex(marker.summary_sha256) ||
+      !['schema','key','archive','summary_sha256'].every(k => marker[k] === data[k]) ||
+      data.nodes !== 4 || data.schedule !== 'paired' || data.data_Bps !== point.data_Bps ||
+      data.mode !== 'timing' || data.numeric !== false || data.norm_policy !== 'stream' ||
+      data.measured_hardware !== false || data.hardware_verified !== false ||
+      data.deployable !== false || data.simulated !== true || data.positions !== 512 ||
+      data.service_ratio?.join('/') !== '5/4' || data.only_named_parameter_changes !== true ||
+      data.firmware_sha256 !== host.report_sha256 ||
+      data.timing_summary_sha256 !== source.timing_summary_sha256 || data.image_sha256 !== item.image_sha256 ||
+      data.reference_sha256 !== point.result_sha256 || data.request_sha256 !== point.request_sha256 ||
+      data.reply_sha256 !== point.reply_sha256 || data.totals.frames !== host.workload_batches ||
+      data.totals.mcu_frames + 8 !== host.mcu_frames || data.totals.mcu_request_bytes + 416 !== host.received ||
+      data.totals.reply_bytes !== data.totals.frames * 52 ||
+      !['load_bytes','store_bytes','dma_segments','dma_commits'].every(k => data.totals[k] === host[k]) ||
+      !Array.isArray(data.cases) || data.cases.length !== 6) throw new Error();
+
+  const info = {
+    command: ['命令口', '3 → 2.4 Mbaud', '分开记录四路 UART 的串行收发时间、处理等待和帧间空隙。'],
+    payload: ['数据口', '52 → 41.6 MB/s', '按多种长度分测读写，分离每字节成本、固定开销和换向。'],
+    ddr: ['共享 DDR', '320 → 256 MB/s', '含主控每位置读取的 196,608 B。需要共享服务的实测记录。'],
+    gemv: ['I8 GEMV', '2 → 2.5 周期/MAC', '仅改算术项。保持缓冲与访存条件一致，派发固定为 52 周期。'],
+    setup: ['DMA 启动', '2 → 2.5 μs', '每次提交计一次固定开销，不能按 4 KiB 分段重复计算。'],
+  };
+  const [base, ...rows] = data.cases;
+  const windows = [[5,127],[128,255],[256,383],[384,511]];
+  const positive = n => Number.isSafeInteger(n) && n > 0;
+  const sum = values => values.reduce((a,b) => a + b, 0);
+  if (base.name !== 'baseline' || base.ttft_ns !== point.ttft_ns ||
+      base.steady_ns !== point.sim_time_ns - point.ttft_ns ||
+      !windows.every(([a,b], i) => base.blocks_ns[i] === sum(point.elapsed_ns.slice(a, b + 1))) ||
+      Object.keys(info).some(name => !rows.some(row => row.name === name)) ||
+      data.cases.some(row => !hex(row.sha256) || !positive(row.ttft_ns) || !positive(row.steady_ns) ||
+        row.blocks_ns.length !== 4 || !row.blocks_ns.every(positive) || row.steady_ns !== sum(row.blocks_ns)) ||
+      rows.some((r, i) => i && r.steady_ns > rows[i - 1].steady_ns)) throw new Error();
+
+  const panel = el('details', 'fb-sensitivity');
+  panel.id = 'feedback-sensitivity';
+  const title = el('summary', '', '接板优先测什么');
+  title.append(el('small', '', '仅基础 W4A8 · 配对 · 52 MB/s'));
+  const name = row => row === base ? '基准' : info[row.name][0];
+  const guide = el('p', 'fb-priority');
+  guide.append('先测 ', el('strong', '', name(rows[0])), '，再测 ',
+    el('strong', '', name(rows[1])), '。');
+  panel.append(title, guide, el('p', 'fb-footnote',
+    '四节点流式 Timing，前 5 步至首词，稳态取后 507 步。每次仅一项单位服务时间增加 25%，对传输项等价于速率下降 20%。按稳态延迟增幅排序，未实测，影响不能相加。'));
+  const ranks = table(['单项变化','首词 s','词元/s','延迟增幅'], data.cases.map(row => [
+    name(row), (row.ttft_ns / 1e9).toFixed(3), (507e9 / row.steady_ns).toFixed(3),
+    row === base ? '—' : delta(base.steady_ns, row.steady_ns),
+  ]));
+  ranks.setAttribute('aria-label', '首词用时、稳态吞吐与平均延迟增幅');
+  const select = el('select');
+  select.setAttribute('aria-label', '选择单项服务时间变化');
+  for (const row of rows) select.add(new Option(name(row) + ' · ' + info[row.name][1], row.name));
+  const changes = el('div');
+  changes.setAttribute('aria-live', 'polite');
+  const witness = el('details', 'fb-hash');
+  const { totals } = data;
+  witness.append(el('summary', '', '共用工作量与来源 · SHA-256'),
+    el('p', '', '每组 ' + fmt(totals.frames) + ' 个逻辑批次，含控制端口，不含 16 个初始化批次。' +
+      '其中 MCU 命令帧 ' + fmt(totals.mcu_frames) + ' 个。'),
+    el('p', '', '请求 ' + fmt(totals.request_bytes) + ' B，应答 ' + fmt(totals.reply_bytes) +
+      ' B。数据读入 ' + fmt(totals.load_bytes) + ' B，写回 ' + fmt(totals.store_bytes) +
+      ' B。共 ' + fmt(totals.macs) + ' 次乘加，' + fmt(totals.dma_commits) +
+      ' 次 DMA 提交。逐步核对输入和帧摘要，排队与换向可能不同。'));
+  const selected = el('div');
+  witness.append(selected);
+  for (const [title, field] of [['实验汇总','summary'],['实验条件','experiment'],['旧时序汇总','timing_summary'],
+    ['52 MB/s 配对基准','reference'],['宿主 C','firmware'],['逻辑请求','request'],['逻辑应答','reply']]) {
+    digest(witness, title, data[field + '_sha256']);
+  }
+  select.onchange = () => {
+    const row = rows[select.selectedIndex];
+    for (const [i, tr] of [...ranks.tBodies[0].rows].entries()) tr.classList.toggle('chosen', data.cases[i] === row);
+    const trend = table(['位置','基准','变化后','增时'], windows.map(([a,b], i) => {
+      const count = b - a + 1;
+      const ms = n => (n / count / 1e6).toFixed(2);
+      return [a + '–' + b, ms(base.blocks_ns[i]), ms(row.blocks_ns[i]),
+        ms(row.blocks_ns[i] - base.blocks_ns[i])];
+    }));
+    trend.createCaption().textContent = name(row) + ' · 分段平均耗时（ms/步）';
+    const change = el('div', 'fb-change');
+    const increase = (row.steady_ns - base.steady_ns) / 507e6;
+    change.append(el('span', '', '首词 ' + delta(base.ttft_ns, row.ttft_ns)),
+      el('span', '', '稳态每步 ' + (increase > 0 ? '+' : '') + increase.toFixed(2) + ' ms'));
+    changes.replaceChildren(el('p', 'fb-footnote', info[row.name][2]), change, trend);
+    selected.replaceChildren();
+    digest(selected, '本次基准重放', base.sha256);
+    digest(selected, name(row) + '变化', row.sha256);
+  };
+  panel.append(ranks, select, changes, witness);
+  select.onchange();
+  return panel;
+}
+
 // Independent timing replay of the recorded IDs. The Host scores and the
 // earlier resident-normalization counters never enter these calculations.
 function streamTiming(index, item) {
@@ -400,7 +506,9 @@ function streamTiming(index, item) {
       update(position);
     };
     details.append(el('summary', '', '纳秒读数与来源 · SHA-256'), selector, values, sourceInfo);
+    const sensitivity = boardSensitivity(source, item, data);
     slot.replaceChildren(grid, note, details);
+    if (sensitivity) slot.append(sensitivity);
     runs = data.runs;
     selector.onchange();
   }

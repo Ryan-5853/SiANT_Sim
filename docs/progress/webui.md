@@ -586,6 +586,17 @@ SIANT_WEBUI_FEEDBACK="$PWD/runs/0aaad35/deliverables/SiANT-Linux-0aaad35/evidenc
 
 `node --test --test-concurrency=1 tests/webui/feedback-timing.test.mjs` 使用内存合成样例覆盖乱序、重复与缺项、数值边界、跨速率一致性、位置选择、窄屏、迟到和断线。`feedback-synthetic-timing-*.png` 仅用于界面检查。
 
+### 接板前的单因素时序对照
+
+选择基础 W4A8 的长程生成，展开 Timing 区内的“接板优先测什么”。仅使用四节点、配对调度、流式归一化、52 MB/s 假设的原始记录。切换上方的位置或查看另一行耗时，不会改变这组实验。先读首词耗时与稳态吞吐，再按 Tab 进入选择框，用方向键比较五个服务项。稳态延迟按每步平均值计算，四段分别覆盖 5–127、128–255、256–383、384–511，第 0–4 步仅计入首词。
+
+每次只增加一项单位服务时间 25%。命令口串行时间、数据口有效载荷和共享 DDR 的传输速率相应下降 20%，例如 52 MB/s 变为 41.6 MB/s。I8 GEMV 只调整每次乘加的周期数。DMA 只调整每次提交的固定开销。排序提示首次接板时优先记录的项目，不能直接推算实板速度、参数误差或多项同时改变的结果。
+
+- 共享工作量包含 MCU 与交换控制的逻辑请求和应答，排除 16 个初始化批次。MCU 命令帧数另列，和右边宿主 C 的应答帧相差 8 个启动帧。每组使用相同输入与工作量，实际排队次序、换向数可能随服务改变。
+- 在 `--feedback` 目录下可选放置 `0fbcf98` 的十份原始文件。`apps/manager/board-sensitivity.mjs` 中 `sensitivitySha256` 仅登记 `summary.json` 原始字节的固定 SHA-256，未登记时拒绝候选。`experiment.json` 绑定单因素设置、旧流式时序汇总、`reference.json`、`firmware.json` 与既有宿主 C。还要求 `baseline.json`、`command.json`、`payload.json`、`ddr.json`、`gemv.json`、`setup.json` 均与汇总一致。
+- 服务核对每步、每 16 个位置及整程的帧摘要，复查字节数、传输与计算成本、首词、稳态、分段和延迟排序。只读核查未重放原始帧，未执行硬件测试。`stream_timing.sensitivity` 标记可用性，只有 `GET /api/v1/feedback/canonical-w4a8/timing` 附带 `sensitivity` 汇总，并按原模型响应整体校验。缺少整个单因素归档时仍可查看原 Timing，也可仅加载生成记录。存在部分文件、损坏或缺少对应 Timing 时拒绝加载。
+- `node --test tests/webui/feedback-timing.test.mjs` 包含临时合成样例、重新计算摘要后的语义冲突、键盘切换和 320 像素布局。`feedback-synthetic-sensitivity-*.png` 只记录合成界面。指定 `SIANT_WEBUI_FEEDBACK` 时，`tests/webui/feedback.test.mjs` 还会检查已登记归档的响应和文件损坏。
+
 ## 模拟故障注入与复现
 
 以下故障仅在测试进程或独立浏览器上下文注入。没有新增 HTTP、WebSocket、启动参数或页面注入入口。测试使用临时回环端口、模拟调试适配器、独立内存或临时任务库。无需运行 CubeMX、连接设备或执行板级写入。原预检页中可选的第二颗 UID 不符、写入超时、自检失败三种模拟场景仍然可用。

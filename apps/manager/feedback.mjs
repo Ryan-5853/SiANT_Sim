@@ -3,6 +3,7 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { hasEntry, inChild, inDirectory, readBytes } from './report-files.mjs';
 import { loadHalReview } from './hal-review.mjs';
 import { loadStreamTiming } from './stream-timing.mjs';
+import { attachBoardSensitivity } from './board-sensitivity.mjs';
 import { loadNativeLong } from './native-f32.mjs';
 
 // Reviewed 0aaad35 release, also distributed as evidence/runs. These three
@@ -272,6 +273,7 @@ export function openFeedback(path) {
     const result = { cases, index };
     const hal = loadHalReview(root, cases, long.reference_sha256);
     const timing = loadStreamTiming(root, cases, long.reference_sha256);
+    attachBoardSensitivity(root, cases, timing);
     const native = loadNativeLong(root, cases.get('canonical-f32'), long.canonicalF32, long.reference_sha256);
     if (native) {
       index.native_long = native.index;

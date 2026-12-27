@@ -128,6 +128,20 @@ if (archive) {
           count: 4, sha256: createHash('sha256').update(JSON.stringify(group)).digest('hex'),
         });
         assert.equal(group.runs.length, 4);
+        if (key === 'canonical-w4a8' && index.stream_timing.sensitivity) {
+          const view = group.sensitivity;
+          assert.equal(view.summary_sha256, index.stream_timing.sensitivity.summary_sha256);
+          assert.equal(view.reference_sha256, group.runs[3].result_sha256);
+          assert.equal(view.firmware_sha256, item.long.schedules[1].report_sha256);
+          assert.equal(view.totals.frames, 5115392);
+          assert.equal(view.totals.request_bytes, 481122304);
+          assert.equal(view.totals.reply_bytes, 266000384);
+          assert.equal(view.cases[0].ttft_ns, group.runs[3].ttft_ns);
+          assert.equal(view.cases[0].steady_ns, sum(group.runs[3].elapsed_ns.slice(5)));
+          assert.deepEqual(view.cases.map(row => row.name), ['baseline','command','payload','ddr','gemv','setup']);
+          assert.equal(view.measured_hardware, false);
+          assert.equal(view.numeric, false);
+        } else assert.equal(group.sensitivity, undefined);
         for (const [i, row] of group.runs.entries()) {
           assert.equal(row.elapsed_ns.length, 512);
           assert.equal(row.schedule, i % 2 ? 'paired' : 'pipeline');
@@ -259,6 +273,21 @@ if (archive) {
     symlinkSync(join(root, long, 'summary.json'), nativeFile);
     assert.throws(() => openFeedback(root), /文件类型与大小/);
     unlinkSync(nativeFile);
+    const board = '0fbcf98', boardFile = join(root, board, 'summary.json');
+    mkdirSync(dirname(boardFile));
+    assert.deepEqual(openFeedback(root).index, prior);
+    writeFileSync(boardFile, '{}');
+    assert.throws(() => openFeedback(root), /summary\.json SHA-256/);
+    unlinkSync(boardFile);
+    symlinkSync(join(root, long, 'summary.json'), boardFile);
+    assert.throws(() => openFeedback(root), /文件类型与大小/);
+    unlinkSync(boardFile);
+    if (stream_timing?.sensitivity) {
+      for (const name of ['summary','reference','experiment','firmware','baseline','command','payload','ddr','gemv','setup']) {
+        copy(board + '/' + name + '.json');
+      }
+      assert.throws(() => openFeedback(root), /流式 Timing/);
+    }
     if (native_long) copy(nativeLong);
     if (stream_timing) copy(comparison);
     if (hal_review) copy(supplemental);
@@ -267,7 +296,8 @@ if (archive) {
     const route = prefix + 'hal-pipeline-rx2' + (shared ? '.template' : '') + '.json';
     for (const name of [native + '/tiny-zero-f32-paired.json', hal + '/canonical-f32-pipeline-rx2.json',
       long + '/canonical-f32-pipeline.json', long + '/full512.json', prefix + 'oracle.json', route,
-      ...(shared ? [prefix + 'actual-heads.f32'] : [])]) {
+      ...(shared ? [prefix + 'actual-heads.f32'] : []),
+      ...(stream_timing?.sensitivity ? [board + '/reference.json', board + '/command.json'] : [])]) {
       const file = join(root, name), bytes = readFileSync(file);
       bytes[Math.floor(bytes.length / 2)] ^= 1;
       writeFileSync(file, bytes);

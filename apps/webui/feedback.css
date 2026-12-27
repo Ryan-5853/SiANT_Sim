@@ -173,3 +173,25 @@
   .fb-native { padding: 10px 8px; }
   .fb-native th, .fb-native td { padding: 4px 1px; }
 }
+
+@container (min-width: 916px) {
+  .fb-workbench:has(#feedback-sensitivity[open]) #feedback-stats {
+    position: sticky; top: 74px; align-self: start;
+  }
+}
+.fb-sensitivity, .fb-sensitivity summary { scroll-margin-top: 68px; }
+.fb-sensitivity > summary { padding-block: 3px; }
+.fb-sensitivity > summary small { display: block; font-size: 12px; color: var(--muted); margin: 3px 0 0 16px; }
+.fb-sensitivity .fb-priority { margin-top: 8px; font-size: 13px; }
+.fb-sensitivity .fb-priority strong { color: var(--primary); white-space: nowrap; }
+.fb-sensitivity .fb-change { display: flex; flex-wrap: wrap; gap: 4px 9px; justify-content: space-between;
+  font-size: 12px; font-weight: 600; margin-top: 6px; color: #155b50; }
+.fb-sensitivity caption { text-align: left; font-size: 12px; color: var(--dim); margin-bottom: 3px; }
+.fb-sensitivity tr.chosen { background: #dff4ed; }
+.fb-sensitivity tr.chosen th, .fb-sensitivity tr.chosen td { font-weight: 650; color: #135b50; }
+.fb-sensitivity tbody tr:not(.chosen) th, .fb-sensitivity tbody tr:not(.chosen) td { color: var(--dim); font-weight: 500; }
+.fb-sensitivity .fb-hash p { margin-top: 8px; overflow-wrap: anywhere; }
+.fb-sensitivity select { font-size: 12px; width: 100%; background: white; }
+@media (max-width: 380px) {
+  .fb-sensitivity select { padding-inline: 5px; }
+}

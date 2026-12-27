@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { sensitivityFixture } from './feedback-sensitivity-fixture.mjs';
 import { verifyStreamTiming } from '../../apps/manager/stream-timing.mjs';
 import { open, capture } from './browser-harness.mjs';
 import { fixture, firstKey, otherKey, indexFor, sha } from './feedback-fixture.mjs';
@@ -187,4 +188,149 @@ test('synthetic timing follows the selected position, survives independent HAL f
     await ready();
     assert.equal(await panel.count(), 0);
     assert.equal(await other.locator('.fb-hal-lane').count(), 4);
+  });
+
+test('board sensitivity binds the W4 paired 52 MB/s stream, all six cases, sources and intervals', t => {
+  const { group, verify, write, files, hash } = sensitivityFixture(t, syntheticTiming);
+  const verified = verify();
+  assert.equal(verified.cases[1].name, 'command');
+  assert.equal(verified.cases[2].parameters.data_Bps, 41600000);
+  assert.deepEqual(verified.cases[0].blocks_ns, [123e9,128e9,128e9,128e9]);
+  assert.equal(verified.totals.mcu_frames, 5 * 512);
+  assert.equal(verified.totals.frames, 9 * 512);
+  assert.ok(JSON.stringify(verified).length < 8192);
+  assert.throws(() => verify(null), /summary.json SHA-256/);
+  assert.throws(() => verify(undefined, null), /Timing/);
+  for (const edit of [
+    r => r.key = 'canonical-f32', r => r.timing_summary_sha256 = sha('unrelated'),
+    r => r.runs[3].data_Bps = 64000000, r => r.runs[3].schedule = 'pipeline',
+    r => r.runs[3].request_sha256 = sha('other frame'), r => r.runs[3].elapsed_ns[511]++,
+  ]) {
+    const changed = structuredClone(group);
+    edit(changed);
+    assert.throws(() => verify(undefined, changed), /单因素/);
+  }
+  for (const name of Object.keys(files)) {
+    write(name, { synthetic: 'unbound' });
+    assert.throws(() => verify(), /SHA-256/);
+    write(name, files[name]);
+  }
+  // Rehash the mutated source as well: consistency cannot rest on the pin alone.
+  for (const [name, edit] of [
+    ['summary', r => r.numeric = true], ['summary', r => r.measured_hardware = true],
+    ['summary', r => r.matched_pages--], ['summary', r => r.frames_per_case++],
+    ['summary', r => r.cases.command.intervals.block_0.first = 0],
+    ['summary', r => r.cases.baseline.edges_ns[511]++],
+    ['summary', r => r.latency_rankings.steady.reverse()],
+    ['experiment', r => r.norm_policy = 'resident'],
+    ['experiment', r => r.parameters.payload.data_Bps = 39000000],
+    ['experiment', r => r.parameters.setup.baud = 2400000],
+    ['baseline', r => r.steps[511].request_bytes++],
+    ['command', r => r.steps[128].reply_sha256 = sha('other reply')],
+    ['ddr', r => r.steps[255].host_read_ns = 614700],
+    ['gemv', r => r.steps[383].gemv_cycles++],
+    ['payload', r => r.pages[31].request_sha256 = sha('other page')],
+    ['setup', r => r.steps[510].start_ns++],
+    ['setup', r => r.steps[511].dma_busy_ns++],
+    ['baseline', r => r.steps[0].numeric = true],
+  ]) {
+    const changed = structuredClone(files[name]);
+    edit(changed);
+    const summary = name === 'summary' ? changed : structuredClone(files.summary);
+    if (name === 'experiment') summary.experiment_sha256 = hash(changed);
+    else if (name !== 'summary') summary.sha256[name] = hash(changed);
+    write(name, changed);
+    write('summary', summary);
+    assert.throws(() => verify(hash(summary)), /单因素/);
+    write(name, files[name]);
+    write('summary', files.summary);
+  }
+});
+
+test('board planning is keyboard accessible only on the verified W4 paired stream and retires on reread',
+  { timeout: 30000 }, async t => {
+    const { page } = await open(t, 1440, 960, undefined, '', { tickMs: 0 });
+    const { verify, cases, full, key, group, groups, index, hash } = sensitivityFixture(t, syntheticTiming);
+    const panel = page.locator('#feedback-sensitivity');
+    const list = indexFor(cases, full);
+    const report = verify();
+    const { archive, schema, summary_sha256 } = report;
+    let include = true, broken = false;
+    const assembled = () => {
+      const row = structuredClone(group);
+      if (include) row.sensitivity = { ...report, measured_hardware: broken };
+      return row;
+    };
+    await page.route('**/api/v1/feedback**', route => {
+      const [id, endpoint] = new URL(route.request().url()).pathname.split('/').slice(4);
+      if (!id) {
+        const stream_timing = structuredClone(index);
+        if (include) stream_timing.sensitivity = { archive, key, schema, summary_sha256 };
+        stream_timing.records[key].sha256 = hash(assembled());
+        return route.fulfill({ json: { ...list, stream_timing } });
+      }
+      if (!endpoint) return route.fulfill({ json: cases.get(id) });
+      return route.fulfill({ json: id === key ? assembled() : groups.get(id) });
+    });
+    const ready = () => page.locator('#connection.connected').waitFor();
+    const model = page.locator('#feedback-case');
+    const reread = page.locator('#read-feedback');
+    await page.click('#open-feedback');
+    await model.waitFor();
+    await ready();
+    assert.equal(await panel.count(), 0);
+    await model.selectOption(key);
+    await ready();
+    const heading = panel.locator(':scope > summary');
+    await heading.press('Enter');
+    assert.match(await panel.innerText(), /仅基础 W4A8 · 配对 · 52 MB\/s/);
+    assert.match(await panel.innerText(), /服务时间增加 25%.*下降 20%.*未实测/);
+    const selector = panel.locator('select');
+    assert.equal(await selector.inputValue(), 'command');
+    assert.deepEqual(await panel.locator('tr.chosen td').allInnerTexts(), ['5.600','0.893','+12.00%']);
+    await page.keyboard.press('Tab');
+    assert.ok(await selector.evaluate(s => document.activeElement === s));
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await selector.inputValue(), 'payload');
+    assert.match(await panel.innerText(), /固定开销和换向/);
+    assert.deepEqual(await panel.locator('table').last().locator('tbody th').allInnerTexts(),
+      ['5–127','128–255','256–383','384–511']);
+    await page.keyboard.press('End');
+    assert.match(await panel.innerText(), /0.50 ms/);
+    await page.keyboard.press('Home');
+    await panel.locator('.fb-hash summary').press('Enter');
+    assert.match(await panel.innerText(), /4,608 个逻辑批次/);
+    assert.equal(await panel.locator('code').nth(1).innerText(), report.cases[1].sha256);
+    await panel.locator('.fb-hash summary').press('Enter');
+    await panel.evaluate(section => {
+      const banner = document.createElement('p');
+      banner.className = 'fb-caution';
+      banner.textContent = '合成界面测试 · 以下均为测试数字';
+      section.querySelector('summary').after(banner);
+    });
+    for (const width of [1440,390,320]) {
+      await page.setViewportSize({ width, height: width === 1440 ? 960 : 844 });
+      await panel.evaluate(el => el.scrollIntoView({ block: 'start' }));
+      assert.ok((await heading.boundingBox()).y >= 52);
+      assert.ok(await panel.evaluate(n => n.scrollWidth <= n.clientWidth));
+      await capture(page, 'feedback-synthetic-sensitivity-' + width);
+    }
+    await page.locator('#feedback-modes [data-mode=short]').click();
+    assert.equal(await panel.count(), 0);
+    await page.locator('#feedback-modes [data-mode=long]').click();
+    await panel.waitFor();
+    await model.selectOption(otherKey);
+    await ready();
+    assert.equal(await panel.count(), 0);
+    await model.selectOption(key);
+    await ready();
+    broken = true;
+    await reread.press('Enter');
+    await page.getByText('补充记录未核验').waitFor();
+    assert.equal(await panel.count(), 0);
+    include = false;
+    await reread.press('Enter');
+    await ready();
+    assert.equal(await panel.count(), 0);
+    assert.equal(await page.locator('#feedback-timing tbody tr').count(), 4);
   });
