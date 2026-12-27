@@ -322,6 +322,9 @@ endif()
 # The fixed 512-position firmware experiment is opt-in. Normal Linux tests check
 # controller boundaries without an image, CubeMX, a driver, or a target device.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME integration.resume_reference
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/test_resume_reference.py")
+    set_tests_properties(integration.resume_reference PROPERTIES LABELS "p7;fw-replay;integration" TIMEOUT 30)
     add_test(NAME integration.feedback_512_guards
         COMMAND "${Python3_EXECUTABLE}" -B "${suite}/test_firmware_512.py" --source "${PROJECT_SOURCE_DIR}")
     set_tests_properties(integration.feedback_512_guards PROPERTIES
