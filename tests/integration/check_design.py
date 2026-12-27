@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/"tools/experiments"))
 from design_sweep import (BASE, GROUPS, aggregate, cases, inputs, ledger, require, small, summarize)
-from context_limit import coverage
+from context_limit import coverage, generation
 
 
 def rejects(fn, *args):
@@ -23,7 +23,41 @@ def rejects(fn, *args):
     raise AssertionError("accepted corrupted evidence")
 
 
+def greedy_contracts():
+    def evidence(tokens, eos=False):
+        inputs = [2, 5]+tokens[:-1]
+        steps = [dict(input_id=t, phase="prefill" if i < 2 else "decode", end_ns=i+1)
+                 for i, t in enumerate(inputs)]
+        return dict(mode="full", past=len(inputs), positions=steps, input_ids=inputs,
+                    generated_ids=tokens, replayed_ids=[], stop_reason="eos" if eos else "max_new_tokens",
+                    token_times_ns=list(range(2, len(steps)+1)), ttft_ns=2, sim_time_ns=len(steps))
+
+    prompt = [2, 5]
+    for tokens in ([0], [6, 0], [7, 8, 0], [7, 8, 9]):
+        full = evidence(tokens, tokens[-1] == 0)
+        require(generation(full, prompt, 3) == tokens, "greedy stop")
+        timing = dict(full, mode="timing", generated_ids=[], replayed_ids=tokens)
+        require(generation(timing, prompt, 3, tokens) == tokens, "Timing replay")
+        rejects(generation, timing, prompt, 3, tokens+[8])
+        rejects(generation, full, prompt, 3, tokens)
+    generation(evidence([1]*511), prompt, 511)
+    rejects(generation, evidence([1]*512), prompt, 512)
+    for ids in ([], [1], [1, 0, 1], [1, 1, 0], [2, -1, 1], [True, 2, 3], [1, 2, 49152], [1]*4):
+        rejects(generation, evidence(ids), prompt, 3)
+    ok = evidence([7, 8, 9])
+    for field, value in (("stop_reason", "eos"), ("past", 5), ("input_ids", [2, 5, 8, 9]),
+                         ("replayed_ids", [1]), ("token_times_ns", [1, 2, 3]), ("ttft_ns", 3),
+                         ("sim_time_ns", 5)):
+        rejects(generation, dict(ok, **{field: value}), prompt, 3)
+    for field, value in (("phase", "prefill"), ("input_id", 8), ("end_ns", 1)):
+        bad = copy.deepcopy(ok)
+        bad["positions"][2][field] = value
+        rejects(generation, bad, prompt, 3)
+    print("greedy feedback, EOS, emission times, context limit and replay verified")
+
+
 def contracts():
+    greedy_contracts()
     all_rows = list(cases("extended"))
     for scope, expected in (("smoke", 2), ("core", 21), ("extended", 43)):
         chosen = list(cases(scope))

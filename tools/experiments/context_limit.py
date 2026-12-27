@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the entire decoder context using a deterministic forced token sequence and a Timing replay."""
+"""Check bounded SmolLM2 prefixes or greedy generation against CPU and Timing."""
 import argparse
 import hashlib
 import json
@@ -45,6 +45,35 @@ def coverage(summary, length):
             len(bytes.fromhex(summary["batches_sha256"])) == 32, "incomplete coverage")
 
 
+def generation(summary, prompt, limit, replay=None):
+    """The first sample is drawn at the final prompt step. Never feed back the last sample."""
+    fresh, repeated = summary["generated_ids"], summary["replayed_ids"]
+    require(type(fresh) is list and type(repeated) is list, "expected sample arrays")
+    if replay is None:
+        require(summary["mode"] == "full" and not repeated, "unexpected replay")
+        ids = fresh
+    else:
+        require(summary["mode"] == "timing" and not fresh and repeated == replay, "replay tokens")
+        ids = repeated
+    require(0 < len(ids) <= limit and all(type(i) is int and 0 <= i < 49152 for i in ids)
+            and 0 not in ids[:-1], "invalid generated token, count or interior EOS")
+    if ids[-1] == 0:
+        require(summary["stop_reason"] == "eos", "missing EOS stop")
+    else:
+        require(len(ids) == limit and summary["stop_reason"] == "max_new_tokens", "premature stop")
+    stream = prompt+ids[:-1]
+    steps = summary["positions"]
+    require(stream == summary["input_ids"] == [s["input_id"] for s in steps] and
+            len(stream) == summary["past"] <= CONTEXT, "incorrect autoregressive feedback")
+    require([s["phase"] for s in steps] == ["prefill"]*len(prompt)+["decode"]*(len(ids)-1),
+            "incorrect prefill/decode split")
+    times = [s["end_ns"] for s in steps[len(prompt)-1:]]
+    require(summary["token_times_ns"] == times and summary["ttft_ns"] == times[0] and
+            times[-1] == summary["sim_time_ns"] and all(a < b for a, b in zip([0]+times, times)),
+            "token emission times")
+    return ids
+
+
 def run(args):
     out = args.output
     manifest = args.images/args.precision/"manifest.json"
@@ -56,9 +85,15 @@ def run(args):
         ROOT/"configs/hardware/lab-4.json", out), model=os.path.relpath(manifest, out),
         prompt_ids=prompt, forced_ids=forced, ledger="digest", schedule="pipeline",
         windows_per_node=2, norm_policy="resident", kv_block=128, max_new_tokens=0)
+    # Reject one extra position before any batch starts, including the case
+    # where the budget overflows but the model might have reached EOS early.
+    if args.greedy:
+        ex.update(id=f"greedy-{args.precision}-{args.positions}", forced_ids=[],
+                  max_new_tokens=args.positions-len(prompt)+1, eos_id=0)
+        bad = dict(ex, max_new_tokens=CONTEXT-len(prompt)+2)
+    else:
+        bad = dict(ex, forced_ids=forced+[1]*(CONTEXT-args.positions+1))
     out.mkdir(parents=True)
-    # One extra forced input must be rejected before the simulated device advances.
-    bad = dict(ex, forced_ids=forced+[1]*(CONTEXT-args.positions+1))
     path = out/"overflow.json"
     path.write_text(canonical(bad)+"\n", encoding="utf-8")
     negative = subprocess.run([args.simulator, "--experiment", path, "--output", out/"overflow"],
@@ -68,25 +103,37 @@ def run(args):
             not (out/"overflow/batches.jsonl").exists(), f"expected 513-position rejection: {message}")
     (out/"overflow.log").write_text(message, encoding="utf-8")
     results = {}
+    replay = []
     for mode in ("full", "timing"):
         spec = out/(mode+".json")
-        spec.write_text(canonical(dict(ex, mode=mode))+"\n", encoding="utf-8")
+        spec.write_text(canonical(dict(ex, mode=mode, replay_ids=replay))+"\n", encoding="utf-8")
         subprocess.run([args.simulator, "--experiment", spec, "--output", out/mode], check=True, timeout=10800)
         s = read_json((out/mode/"summary.json").read_bytes())
         require(s["mode"] == mode and s["executed_numeric"] is (mode == "full") and
-                s["input_ids"] == prompt+forced and s["numeric_valid"] is None, "mode or input mismatch")
-        coverage(s, args.positions)
+                s["numeric_valid"] is None, "mode or numeric state mismatch")
+        if args.greedy:
+            ids = generation(s, prompt, ex["max_new_tokens"], None if mode == "full" else replay)
+            length = len(prompt)+len(ids)-1
+        else:
+            require(s["input_ids"] == prompt+forced and not s["generated_ids"] and not s["replayed_ids"],
+                    "forced inputs changed")
+            length = args.positions
+        coverage(s, length)
         results[mode] = s
         print(mode, s["batch_count"], s["batches_sha256"], "logical bytes", s["batches_bytes"], flush=True)
         if mode == "full":
             subprocess.run([sys.executable, "-B", ROOT/"tools/reference/smollm2_cpu.py",
                             "--run", out/mode, "--model", manifest], check=True, timeout=7200)
             check = read_json((out/mode/"reference-check.json").read_bytes())
-            require(check["elements"] == args.positions*147072 and check["numeric_valid"] and
+            require(check["elements"] == length*147072 and check["numeric_valid"] and
                     check["differing_binary32"] == 0, "whole context numerical mismatch")
+            if args.greedy:
+                require(check["generated_ids"] == ids and check["input_ids"] == s["input_ids"],
+                        "ordered CPU sample sequence mismatch")
+                replay = ids
     a, b = results["full"], results["timing"]
     for key in [*COUNTERS, "batches_sha256", "batches_bytes", "positions", "nodes", "norm_read_bytes",
-                "norm_reused_bytes", "kv_valid_range", "input_ids"]:
+                "norm_reused_bytes", "kv_valid_range", "input_ids", "token_times_ns", "stop_reason"]:
         require(a[key] == b[key], f"Timing mismatch: {key}")
     report = dict(schema_version=1, revision=REVISION, image_sha256=model["image"]["sha256"],
                   corpus_sha256=corpus_sha, precision=args.precision, prompt_ids=prompt,
@@ -94,6 +141,11 @@ def run(args):
                   measured_hardware=False, overflow_position_rejected=513, timing_identical=True,
                   validation_sha256=check["validation_sha256"], frame_replayable=False,
                   **{k: a[k] for k in [*COUNTERS, "batches_bytes", "batches_sha256", "kv_valid_range"]})
+    if args.greedy:
+        report.update(sampling="greedy", eos_id=0, position_limit=args.positions,
+                      max_new_tokens=ex["max_new_tokens"], stop_reason=a["stop_reason"],
+                      generated_ids=replay, generated_count=len(replay), filled_context=a["past"] == CONTEXT,
+                      reference_sha256=hashlib.sha256((out/"full/reference-check.json").read_bytes()).hexdigest())
     (out/"context-report.json").write_text(json.dumps(report, indent=2, allow_nan=False)+"\n", encoding="utf-8")
     print("full and timing trajectories match,", check["elements"], "binary32 values checked")
 
@@ -105,4 +157,6 @@ if __name__ == "__main__":
     parser.add_argument("--precision", choices=("w8a8", "w4a8", "f32"), default="w8a8")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--positions", type=int, default=CONTEXT, help="6 to 512 positions")
+    parser.add_argument("--greedy", action="store_true",
+                        help="sample from the five-token prompt until EOS or the position limit")
     run(parser.parse_args())
