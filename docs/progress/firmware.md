@@ -947,3 +947,27 @@ Linux v3 定向验收通过新增 CTest 1/1，覆盖两路共 6 个场景。隔�
 | RX2 | `43eef7afd33f30384674d753dc798b1056aa7d839bf076483f93b15e898bd152` |
 
 使用上节同版本控制器和引擎在 Linux 临时集成副本核对 tiny-dense W4A8、paired、RX2。提示词 `[2,5,7]`，实际输入 `[2,5,7,7,18]`，输出 `[7,18,18]`。四节点分别完成 305、185、122、122 次串口应答，回绕 17、12、9、9 次。提交数分别为 511、331、220、220。检查点 SHA-256 为 `f2edec30a325ba8e3853c3ebc4557bc47d8a8fba2845d842dc0ef9f353c22720`。复建后完整 JSON 逐字节一致。与上节原生 RX2 核对 55 个共有字段，54 个逐项相同，只有 `console` 标识分别为 `hal_usart3` 和 `native_usart3`。两者 `transport_sha256` 均为 `7714fc2798a422f3dc52cb9369fd11b1d550ed5daf7ec62bfed6877bbe95e42d`。本项不含 SmolLM2 实跑或全量矩阵。
+
+### 从已承诺的 KV 前缀验证完整位置
+
+在 Linux 可信构建中启用 `SIANT_TEST_FIRMWARE=ON`，构建目标 `siant-fw-resume-plan` 和 `siant-fw-replay`。新增的 `firmware.resume` 不需要权重、CubeMX 或实物。单独配置固件子目录时没有 `siant_core`，会跳过该目标。
+
+```sh
+cmake -S . -B build/prefix -G Ninja -DCMAKE_BUILD_TYPE=Release -DSIANT_TEST_FIRMWARE=ON
+cmake --build build/prefix --target siant-fw-resume-plan siant-fw-replay --parallel 2
+ctest --test-dir build/prefix --output-on-failure -R '^firmware\.resume$'
+python3 -I -B -S tests/firmware/port/resume_hal19.py \
+  --planner build/prefix/bin/siant-fw-resume-plan --manifest "$manifest" \
+  --mode c --driver build/prefix/tests/firmware/libsiant-fw-replay.so \
+  --schedule paired --input "$seed" --metadata-sha256 "$(cat "$seed.sha256")" \
+  --steps 2 --output "$result"
+```
+
+- `manifest` 指向六种固定转换之一的 SmolLM2 清单。仅允许本次可信构建的 Linux x86-64 规划器和 C 库。ELF 类型检查与 SHA-256 记录不能给未知二进制授信。四 M7 将上述 `--mode c --driver ...` 换为 `--mode hal --st-root "$st" --suite "$suite" --wheel "$wheel" --rx 2`，RX 仅 0 或 2。依赖及硬件边界与上节相同。
+- `seed` 目录只含 `metadata.json`、`keys.bin` 和 `values.bin`。两者均为小端二进制 F32，形状 [30 层, 3 个 KV 头, past, 64]，C 连续顺序，仅含位置 [0,past)。元数据和输出 JSON 使用 `json.dumps(doc, sort_keys=True, indent=2, allow_nan=False)+"\n"` 的 ASCII 字节。元数据恰好给出 `schema="siant-kv-prefix-v1"`、`name`（如 `canonical-w4a8`）、`past`、`input_id`、`image_sha256`（weights.bin）、`sha256`（两文件名到散列）。从可信独立来源提供原始元数据文件摘要。摘要只能约束输入一致性，前缀的历史来源和首个 ID 须另行核对。
+- 每段 1 至 16 步，`0 ≤ past < past + steps ≤ 512`。允许 `paired` 或 `pipeline`，每节点双窗口、128 行注意力块和流式归一化权重。C++ 规划器只接收当前 ID，使用 `plan_step` 输出原始请求，不载入模型数据或运行数值参考端。沙箱内无预期输出、后续贪心 ID 或原档路径。控制器核对固定的 5 个提示词。位置 4 起从实际读回的 49,152 项 logits 取最高分，平分取较小 ID，选到 EOS=0 即失败。
+- 八个端点 REPORT、RESET 后，仅在只读 DDR 区加载权重、RoPE 和历史。两个 KV 缓存仍为无效。每头每块按 PREFETCH、LOAD、RESERVE、STORE、FLUSH 经真实窗口与固件命令提交，最后一块按实际长度。用完整读回、首个未写位置不可见、每位置全部 KV 行及注意力块覆盖、当前步激活可见性、CRC、序号、窗口代次和 DMA 对账共同核对。四 M7 保留原 USART3、19 位孔径和 24 位命令地址，端点 128 至 131 及 DDR 由宿主 C 模型提供。中断与寄存器为合成 MMIO。每步看门狗上限 600 秒，整个隔离会话上限为步数乘 600 秒，原有单次调用守护保持不变。
+- `result` 必须为不存在的路径且父目录已存在。成功才原子发布 `report.json` 和 `checkpoints.bin`，每位置实际 333 个检查点共 588,288 B，逐层按 q、q_rope、三组 K/V、heads、h、x，最后全量 logits。未到 512 行另发布 `next/`，把提交后读回的新 KV 行追加到各头，核对完整 DDR 摘要后输出下一 ID。报告 `steps` 与旧 host.steps 同字段，`traffic` 单列启动、恢复、执行三段，`observations` 记录实际链路计数。独立对照须比较检查点本身，不能仅凭 `ok` 推断数值正确。
+- 同进程批量接口为 `with resume_hal19.prepared(planner=..., manifest=..., schedule=..., mode=..., ...) as run`，然后 `report = run(input_dir, metadata_sha256, steps, output_dir)`。所有路径用 `Path`。仅复用固定且逐次复核的只读构建产物。每次独立创建 Bubblewrap 命名空间、进程和节点，分段衔接只验证 KV 与输入词元的连续性，实际设备状态、UART 环和序列号不跨段继承。
+
+以 `0aaad35` 的 Linux 环境定向执行 `firmware.resume` 通过，6 个单元用例含真实 C 端 129 行恢复、错误首块和代次、越界、陈旧激活、篡改元数据、带符号零和拒绝覆盖。另用 canonical W4A8 在 C 后端验证位置 0、127→128、255→256、383→384、510→511，逐步与已有 512 位 C 档的 `host.steps` 和检查点摘要一致。127→128 的 pipeline 和 paired 结果逐字节相同。分别运行 127、128 并用前段 `next` 接续，也与一次运行两步的检查点及后续 KV 一致。

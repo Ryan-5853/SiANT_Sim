@@ -246,3 +246,17 @@ if(SIANT_FW_ST_ROOT)
     endif()
   endif()
 endif()
+
+# The standalone C firmware test build has no simulator libraries. Build the
+# plan-only C++ adapter when this directory belongs to the main test build.
+if(TARGET siant_core)
+  add_executable(siant-fw-resume-plan resume_plan.cpp)
+  target_link_libraries(siant-fw-resume-plan PRIVATE siant_core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant-fw-resume-plan PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+  endif()
+  add_test(NAME firmware.resume
+           COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_resume.py"
+                   "$<TARGET_FILE:siant-fw-resume-plan>" "$<TARGET_FILE:siant-fw-replay>")
+  set_tests_properties(firmware.resume PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay" TIMEOUT 90)
+endif()
