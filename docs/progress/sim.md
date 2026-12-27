@@ -368,3 +368,16 @@ P3、Tiny 和 decoder 支持在硬件 JSON 中设置 `host.dispatch_ns`，取值
 - `p3.arbitration` 在四节点、八窗口上按逆序提交四组 PREFETCH、RESERVE、异步加载与 STORE、FLUSH。将换向设为 0、超时缩至 1 ns、允许重发 3 次用于故障注入。旧实现在 15,200 ns 已收到有效应答，却又启动未发出的重试，重复解除依赖，34,960 ns 误报 WINDOW。修复后第 14 批只发送一次，第 16 批等待第 15 批完成并排空后才于 1,175,202 ns 发出，1,179,763 ns 按预算超时，未提交的 DDR 区仍不可读。
 - 同一计划将 Host 派发设为 400 ns、换向设为 521 ns、超时设为 2 ms。正常完成用时 781,714 ns，各批丢失首份应答后用时 8,702,522 ns。两轮各批只派发一次，均逐字节读回四段 2,048 B 输出。已取消的计时器不延长观测区间。
 - Linux Release 重点回归 53/53 通过，Debug 开启 ASan 与 UBSan 后选测 12/12 通过。与修复前独立构建对照，默认无重发的 P3、Tiny Dense、SmolLM2 W8A8 paired 两位置 [504,3575] 分别仍为 104,242,505、254,050,815、3,010,942,758 ns。逐帧内容或批次摘要、时序、节点指标、已有数值文件及轨迹保持一致。
+
+### 仲裁组合回归
+
+启用 `BUILD_TESTING` 后，单独构建并运行 `p3.arbitration_grid` 即可覆盖 4,968 组确定性计划。下例从仓库根目录执行，假定构建目录已配置为 `build/release`。
+
+```sh
+cmake --build build/release --target siant-arbitration-grid-test --parallel 2
+ctest --test-dir build/release --no-tests=error -R '^p3\.arbitration_grid$' -V
+```
+
+- [组合测试](../../tests/simulator/arbitration_grid.cpp) 覆盖 1、2、4 节点，2 档换向时间，4 档 Host 派发时间，23 个超时边界，0、1、3 次重发上限和 3 种丢包策略。`drop_every` 为 0 表示不丢包，1 或 2 表示丢弃每批或每个偶数批次的首份应答。失败时打印六项复现参数。
+- 按帧、指令和传输事件分别核对字节数、重复执行、最晚完成时刻和已提交输出。独立计算每条物理链路和 CPU 的服务时间，检查同一资源的区间互斥。要求 1,826 组成功、3,142 组按预算超时，并单独检查上文第 16 批的同刻取消场景。
+- Linux Release 相关回归 13/13，Debug 启用 ASan 和 UBSan 后 9/9。两种构建均得到 45,959 帧请求、38,281 帧应答、3,556 次重复应答、3,102 次运行中合并、21,452 次 Host 派发与 24,804 次传输启动。将相同测试链接到修复前的仿真库，能定位第 16 批在 34,960 ns 的 WINDOW 误报。
