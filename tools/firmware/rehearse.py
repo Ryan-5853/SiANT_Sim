@@ -1,6 +1,7 @@
 """Offline audit of a built bundle and optional synthetic flash + host-C self-test."""
 from hashlib import sha256
 from pathlib import Path
+import re
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
@@ -39,6 +40,52 @@ def snapshot(source, expected, artifacts, image):
         (artifacts / name).write_bytes(raw)
 
 
+# Absolute assembly source paths change these DWARF extents between build roots.
+# Keep all other records, including the object names, ordering and duplicate rows.
+DWARF_EXTENTS = re.compile(rb"^( ?\.debug_(?:line(?:_str)?|str))\n?[ \t]+"
+                           rb"0x[0-9a-f]+[ \t]+0x[0-9a-f]+(?=[ \t]|$)", re.M)
+
+
+def same_linked_elf(actual, trusted):
+    """Compare two already inspected GNU ARM ELF32s without running tools on input."""
+    # DWARF can change the section table offset, but not the other ELF header
+    # fields, program headers (including permissions) or their order.
+    table = struct.Struct("<10I")
+    start, = struct.unpack_from("<I", actual, 32)
+    reference, = struct.unpack_from("<I", trusted, 32)
+    phoff, = struct.unpack_from("<I", trusted, 28)
+    stride, programs, _, count, names = struct.unpack_from("<5H", trusted, 42)
+    phend = phoff + programs * stride
+    if (actual[:32] != trusted[:32] or actual[36:phend] != trusted[36:phend] or
+            start + count * table.size != len(actual) or reference + count * table.size != len(trusted)):
+        return False
+
+    # Resolve names only from the trusted table. Compare the full non-debug
+    # payloads, including .symtab, .strtab, .shstrtab and .ARM.attributes.
+    strings = table.unpack_from(trusted, reference + names * table.size)[4]
+    ranges = []
+    for i in range(count):
+        src = table.unpack_from(actual, start + i * table.size)
+        ref = table.unpack_from(trusted, reference + i * table.size)
+        name, kind, flags, _, offset, size, _, _, alignment, _ = src
+        if src[:4] != ref[:4] or src[6:] != ref[6:]:
+            return False
+        if (flags & 2 or kind in (0, 8)) and src != ref:  # ALLOC, NULL or NOBITS
+            return False
+        if kind in (0, 8):
+            continue
+        if offset < phend or offset + size > start or offset % max(alignment, 1):
+            return False
+        if size:
+            ranges.append((offset, offset + size))
+        if kind == 1 and not (flags & 2) and trusted.startswith(b".debug_", strings + name):
+            continue
+        if size != ref[5] or actual[offset:offset + size] != trusted[ref[4]:ref[4] + size]:
+            return False
+    ranges.sort()
+    return all(end <= begin for (_, end), (begin, _) in zip(ranges, ranges[1:]))
+
+
 def inspect_bundle(tmp, target, source, *, ram=False):
     """Rebuild a trusted reference for measurement only. No deployment action."""
     report = check(target)
@@ -68,6 +115,13 @@ def inspect_bundle(tmp, target, source, *, ram=False):
     for ext in ("bin", "hex"):
         name = image + "." + ext
         require(actual["sha256"][name] == reference["sha256"][name], name, "独立重建摘要不符")
+    rebuilt = project.parent / "artifacts"
+    name = image + ".map"
+    require(DWARF_EXTENTS.sub(rb"\1", (artifacts / name).read_bytes()) ==
+            DWARF_EXTENTS.sub(rb"\1", (rebuilt / name).read_bytes()), name, "独立重建的链接映射不符")
+    name = image + ".elf"
+    require(same_linked_elf((artifacts / name).read_bytes(), (rebuilt / name).read_bytes()),
+            name, "独立重建的 ELF 装载属性、节或符号表不符")
     payload = (artifacts / (image + ".bin")).read_bytes()
     flash = report["resources"]["flash"]
     erase = affected_sectors(flash, [dict(base=actual["bin_base"], bytes=len(payload))])

@@ -1,8 +1,11 @@
 """Exercise real bundle snapshots. All erase, write and startup effects are synthetic."""
+from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -71,6 +74,67 @@ class Rehearse(unittest.TestCase):
         path.symlink_to(self.source / "artifacts/siant-command.bin")
         self.assertEqual(self.invoke(source=folder, status=2)["error"]["code"], "INPUT")
         self.assertEqual(self.invoke("--fault", "EXEC", status=2)["error"]["code"], "UNSUPPORTED")
+
+    def changed_bundle(self, source, case, filename, data):
+        # Simulate inconsistent linker output with internally consistent hashes.
+        folder = self.work / case
+        shutil.copytree(source, folder)
+        (folder / "artifacts" / filename).write_bytes(data)
+        for key, path in (("sha256", folder / "artifacts/build.json"),
+                          ("artifact_sha256", folder / "capabilities.json")):
+            report = json.loads(path.read_bytes())
+            report[key][filename] = sha256(data).hexdigest()
+            path.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        return folder
+
+    def test_rechecks_linker_records_despite_matching_bundle_digests(self):
+        folder = self.source / "artifacts"
+        linkmap = (folder / "siant-command.map").read_bytes()
+        duplicate = linkmap + b"                0x0000000020018024                siant_diagnostic\n"
+        bad = self.changed_bundle(self.source, "extra-symbol", "siant-command.map", duplicate)
+        r = self.invoke(action="audit-build", source=bad, status=4)
+        self.assertEqual((r["error"]["code"], r["error"]["field"]), ("BUNDLE", "siant-command.map"))
+
+        # Vary only metadata in copies of this test's ELF. Flash bytes stay identical.
+        raw = (folder / "siant-command.elf").read_bytes()
+        phoff, shoff = struct.unpack_from("<II", raw, 28)
+        phnum, _, shnum = struct.unpack_from("<3H", raw, 44)
+        load = next(i for i in range(phoff, phoff + 32 * phnum, 32)
+                    if struct.unpack_from("<I", raw, i)[0] == 1)
+        sections = [struct.unpack_from("<10I", raw, shoff + i * 40) for i in range(shnum)]
+        text = next(i for i, row in enumerate(sections) if row[2] & 4)
+        sym = next(row for row in sections if row[1] == 2)
+        strings = sections[sym[6]][4]
+        request = next(i for i in range(sym[4], sym[4] + sym[5], 16)
+                       if raw.startswith(b"fw_request\x00", strings + struct.unpack_from("<I", raw, i)[0]))
+        for case, at, flag in (("load-permission", load + 24, 2),
+                               ("section-permission", shoff + 40 * text + 8, 1),
+                               ("runtime-address", request + 4, 2)):
+            with self.subTest(case=case):
+                changed = bytearray(raw)
+                changed[at] ^= flag
+                bad = self.changed_bundle(self.source, case, "siant-command.elf", changed)
+                r = self.invoke(action="audit-build", source=bad, status=4)
+                self.assertEqual((r["error"]["code"], r["error"]["field"]), ("BUNDLE", "siant-command.elf"))
+
+    def test_selftest_relocation_and_duplicate_section(self):
+        directory = self.work / "a-different-build-path"
+        directory.mkdir()
+        bundle = directory / "selftest"
+        subprocess.run([CLI, "build-selftest", "--target", TARGET, "--output", bundle], check=True,
+                       stdout=subprocess.DEVNULL, timeout=60)
+        usage = [sys.executable, "-B", CLI.parent / "memory_usage.py", "--target", TARGET, "--selftest", "--input"]
+        report = json.loads(subprocess.check_output([*usage, bundle], timeout=60))
+        self.assertTrue(report["independently_rebuilt"])
+        self.assertFalse(report["hardware_verified"] or report["deployable"])
+        name = "siant-selftest.map"
+        raw = (bundle / "artifacts" / name).read_bytes()
+        extra = next(line for line in raw.splitlines() if line.startswith(b".diagnostic "))
+        bad = self.changed_bundle(bundle, "extra-section", name, raw + extra + b"\n")
+        check = subprocess.run([*usage, bad], capture_output=True, timeout=60)
+        self.assertEqual(check.returncode, 4, check.stdout or check.stderr)
+        error = json.loads(check.stderr)["error"]
+        self.assertEqual((error["code"], error["field"]), ("BUNDLE", name))
 
     def test_rejects_target_substitution_and_checks_other_node(self):
         folder = self.work / "configs"

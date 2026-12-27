@@ -1000,3 +1000,23 @@ python3 -I -B -S tests/firmware/port/steady_hal19.py \
 - 独立运行相同配置的 `--mmio audit` 与 `--mmio pages`，用 `python3 -I -B -S tests/firmware/port/check_steady_mmio.py --audit "$audit" --pages "$pages"` 只读比对。两份结果都须完整。它核对当前测试入口源码、运行物清单、部署限制、各快照与累计状态，逐字节比较检查点和 KV，并比较四节点按序访问摘要及所有页摘要。此项验证两种观察方式之间的一致性，模型参考另行核验。散列绑定已提供的文件，不能证明文件的作者或采集过程。
 - 固定 `d9387a0`、RX2、canonical W4A8、paired、从空缓存执行位置 0，对照通过。四节点各 1,100,678、965,354、965,366、884,706 次外设事务，共 3,916,104 次。真实读回 588,288 B，SHA-256 为 `c3b1863def65ebc67567f4c50d19c22a7b2bd9d8b1797f0ed165f4354ef3e84c`。另在临时副本上修改资格、时钟、IRQ、访问摘要、执行计数、MDMA、访问总量、宽度、KV、检查点、孔径或路径标识，12 例全部拒绝。
 - 较早的连续 C 原型在加入可选 MMIO 参数前启动，控制器 SHA-256 前缀为 `9b01c952`。canonical W4A8 paired 完成 512 步，共 5,115,392 个工作批次，32 次分段取证，逐位置与原 512 位 C 记录相符，全部检查点 SHA-256 为 `861bb22051ea2c24e220409e641ab4d1b48fd1e779926935f90fa008165b22e5`。正式复验需按相应版本的运行物清单核对，不将此原型归为 `d9387a0` 的执行记录。
+
+### 原生链接记录的独立复核
+
+在 `4b291b8` 的临时命令工程副本中，追加第二个不同地址的 `siant_diagnostic` 并同步副本的两份摘要，原 `audit-build` 仍返回预检通过。旧逻辑核验了加载字节和部分符号的首条匹配，无法排除冲突记录。测试中的 BIN、HEX 始终保持原样。
+
+本次改动仅影响离线工具 `rehearse.inspect_bundle` 和调用它的 `audit-build`、`rehearse`、`review.py`、`memory_usage.py`。按同一工具链从已知模板独立重建命令或 RAM 自检工程。输入目录里的脚本和构建指令均不执行，原始 ELF、MAP 等摘要仍单独核验并保留。
+
+- 对照 GNU 链接映射的记录、顺序、对象名和重复行。不同绝对路径会改变汇编调试数据长度，只归一化 `.debug_line`、`.debug_line_str` 和 `.debug_str` 行的地址与长度。
+- 对照 GNU ARM ELF32 的 ELF 头、程序头、装载权限、分配节、ARM 属性和完整符号及字符串表。非装载 DWARF 内容不作跨目录等值判断，允许由此产生的文件偏移变化。该结果不证明调试行号、源路径或构建日志来自相同目录。
+- Linux 跨目录重建和原有故障测试通过。额外五个副本的摘要都与各自内容匹配，重复映射段、冲突符号地址、程序段权限、代码节权限及 `fw_request` 符号地址变化均被预检拒绝。未改变固件构建身份、部署资格或 Host 放行条件。
+
+复核命令如下。第二条使用已锁定的 Unicorn wheel。
+
+```sh
+python3 -B tests/firmware/test_rehearse.py -v
+python3 -B tests/firmware/test_review.py --wheel "$wheel" ReviewTests -v
+python3 -B tests/firmware/test_build.py OfflineBuild.test_relocatable_rebuild \
+    OfflineBuild.test_other_board_layout OfflineBuild.test_corruption \
+    OfflineBuild.test_ram_loop_build_relocation_and_profile_isolation -v
+```
