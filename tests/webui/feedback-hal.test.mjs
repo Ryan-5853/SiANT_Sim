@@ -33,6 +33,35 @@ test('synthetic HAL review binds archive, routes, per-step bytes, frame scope an
   assert.throws(() => verify({ ...doc, runs: [{ ...doc.runs[1], restore_sha256: null }] }), /位置与运行方式/);
 });
 
+test('HAL MMIO is optional per legacy route, uniform within each run type and bound to the model digest', () => {
+  const { doc, verify, add } = fixture();
+  const legacy = verify();
+  assert.ok(legacy.groups.get(firstKey).runs.every(r => !Object.hasOwn(r, 'mmio')));
+  add(0, 0, 0, 'pipeline', 'segment', otherKey);
+  for (const row of doc.runs) {
+    if (row.key === otherKey) row.mmio = 'hooks';
+    else if (row.kind === 'continuous') row.mmio = 'audit';
+    else if (row.schedule === 'paired') row.mmio = 'hooks';
+    else if (row.rx === 0) row.mmio = 'pages';
+  }
+  const { groups, index } = verify();
+  const record = groups.get(firstKey);
+  assert.deepEqual(record.runs.map(r => r.mmio), doc.runs.filter(r => r.key === firstKey).map(r => r.mmio));
+  assert.equal(index.records[firstKey].sha256, sha(JSON.stringify(record)));
+  assert.equal(groups.get(otherKey).runs[0].mmio, 'hooks');
+  const tagged = structuredClone(record);
+  tagged.runs[0].mmio = 'hooks';
+  assert.notEqual(index.records[firstKey].sha256, sha(JSON.stringify(tagged)));
+  const [a, b] = doc.runs.slice(1, 3);
+  for (const mmio of ['other', 'PAGES', null, false, ['pages'], 'hooks', 'audit', undefined]) {
+    const changed = { ...b, mmio };
+    for (const runs of [[a, changed], [changed, a]]) {
+      assert.throws(() => verify({ ...doc, runs }), /MMIO/);
+    }
+  }
+  assert.throws(() => verify({ ...doc, runs: [{ ...a, mmio: 'unknown' }] }), /MMIO/);
+});
+
 // All three responses are synthetic and intercepted inside this one test.
 // Production has no endpoint to inject or select a review pin.
 test('synthetic HAL view distinguishes adjacent segments, missing coverage and delayed responses',
@@ -77,6 +106,7 @@ test('synthetic HAL view distinguishes adjacent segments, missing coverage and d
     await lanes.first().locator('summary').click();
     await lanes.first().locator('select').selectOption({ label: '127–128 · 恢复段' });
     assert.match(await lanes.first().innerText(), /恢复帧 900/);
+    assert.match(await lanes.first().innerText(), /外设访问 MMIO · 未记录/);
     await lanes.first().locator('summary').click();
     await lanes.first().locator('.fb-hal-pairs button').last().click();
     assert.equal(await position.inputValue(), '510');
@@ -139,6 +169,9 @@ test('synthetic full HAL coverage filters overlapping records and never reuses a
       }
     }
     assert.equal(doc.runs.length, 217);
+    for (const row of doc.runs) {
+      row.mmio = row.kind === 'continuous' ? 'hooks' : row.rx === 2 ? 'pages' : 'audit';
+    }
     doc.runs.reverse();
     let extra = verify(), hold;
     const original = extra.groups.get(key);
@@ -174,6 +207,15 @@ test('synthetic full HAL coverage filters overlapping records and never reuses a
     assert.deepEqual(await options(), ['0–511 · 整程连跑','496–511 · 恢复段','510–511 · 恢复段']);
     assert.equal(await select.inputValue(), '510–511 · 恢复段');
     assert.match(await page.locator('.fb-point').innerText(), /不再回送/);
+    assert.match(await lane.innerText(), /pages（外设页模拟）/);
+    await page.keyboard.press('Tab');
+    assert.ok(await focus(select));
+    await page.keyboard.press('Home');
+    assert.equal(await select.inputValue(), '0–511 · 整程连跑');
+    assert.match(await lane.innerText(), /hooks（常规访问钩子）/);
+    await page.keyboard.press('End');
+    assert.match(await lane.innerText(), /pages（外设页模拟）/);
+    await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Space');
     assert.equal((await options()).length, 38);
     await page.keyboard.press('Tab');
@@ -193,7 +235,19 @@ test('synthetic full HAL coverage filters overlapping records and never reuses a
     await page.keyboard.press('ArrowRight');
     assert.equal(await position.inputValue(), '128');
     assert.deepEqual(await options(), ['0–511 · 整程连跑','127–128 · 恢复段','128–143 · 恢复段']);
+    const audit = panel.locator('.fb-hal-lane').nth(2);
+    await audit.locator('summary').press('Enter');
+    assert.match(await audit.innerText(), /audit（访问钩子并记录外设轨迹）/);
     await page.setViewportSize({ width: 320, height: 812 });
+    await audit.evaluate(node => {
+      const note = document.createElement('p');
+      note.className = 'fb-caution';
+      note.textContent = '合成界面测试 · 本图不代表实验结果';
+      node.prepend(note);
+      node.scrollIntoView({ block: 'start' });
+      window.scrollBy(0, -68); // Keep the synthetic-data notice below the fixed page header.
+    });
+    await capture(page, 'feedback-synthetic-hal-mmio-320');
     assert.ok(await panel.evaluate(n => n.scrollWidth <= n.clientWidth));
     await reread.press('Enter');
     await ready();
@@ -217,6 +271,7 @@ test('synthetic full HAL coverage filters overlapping records and never reuses a
     await summary.press('Space');
     assert.equal(await lane.locator('code').count(), 0);
     assert.match(await lane.innerText(), /位置 128 无记录/);
+    assert.doesNotMatch(await lane.innerText(), /MMIO/);
     await position.fill('32');
     assert.deepEqual(await options(), ['32–47 · 恢复段']);
     const record = smaller.groups.get(key).runs.find(row => row.first === 32);

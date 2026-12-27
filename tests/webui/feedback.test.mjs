@@ -84,6 +84,8 @@ if (archive) {
     assert.equal(index.totals.attention.checked_f32, 3732480);
     assert.equal(index.totals.smollm2.routes, 60);
     assert.equal(index.totals.tiny.routes, 60);
+    const halRows = index.hal_review ?
+      JSON.parse(readFileSync(join(archive, 'd9387a0/review.json'), 'utf8')).runs : [];
     let paths = 0, positions = 0, probes = 0;
     for (const { key, has_long } of index.cases) {
       const raw = await (await fetch(url + '/' + key)).text();
@@ -130,6 +132,7 @@ if (archive) {
         assert.equal(group.base_archive, item.archive);
         assert.equal(group.image_sha256, item.image_sha256);
         assert.equal(group.review_sha256, index.hal_review.review_sha256);
+        assert.deepEqual(group.runs.map(r => r.mmio), halRows.filter(r => r.key === key).map(r => r.mmio));
         assert.equal(group.full_sha256, index.sha256.full);
         for (const field of ['hardware_verified', 'timed', 'deployable']) assert.equal(group[field], false);
         assert.deepEqual(index.hal_review.records[key], {

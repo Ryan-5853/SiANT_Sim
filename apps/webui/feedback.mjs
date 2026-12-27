@@ -158,6 +158,10 @@ function edges(segments, first) {
   return left && right ? '分属两段' : left ? '仅 ' + first : right ? '仅 ' + (first + 1) : '无独立段';
 }
 
+const mmioModes = new Map([
+  ['hooks', '常规访问钩子'], ['pages', '外设页模拟'], ['audit', '访问钩子并记录外设轨迹'],
+]);
+
 function routeDetails(label, rows, go) {
   const reports = el('details', 'fb-hash'), selector = el('select'), info = el('div');
   const tag = el('summary', '', '记录范围与摘要 · ' + rows.length + ' 条');
@@ -187,7 +191,8 @@ function routeDetails(label, rows, go) {
     const counts = el('p', 'fb-hal-summary');
     counts.append(el('span', '', '生成批次 ' + fmt(row.workload_batches)),
       el('span', '', 'MCU 生成帧 ' + fmt(row.mcu_frames)), el('span', '', '恢复帧 ' + fmt(row.restore_frames)));
-    info.append(controls, counts);
+    const access = row.mmio === undefined ? '未记录' : row.mmio + '（' + mmioModes.get(row.mmio) + '）';
+    info.append(controls, el('p', 'fb-footnote', '外设访问 MMIO · ' + access), counts);
     digest(info, '逐位置读回合计摘要', row.steps_sha256);
     digest(info, 'HAL 测试 ELF', row.elf_sha256);
     if (row.restore_sha256) digest(info, '恢复元数据', row.restore_sha256);
@@ -228,6 +233,12 @@ function routeCard(label, rows, go) {
   const current = el('b', 'fb-source');
   card.setAttribute('aria-label', label);
   title.append(el('h3', '', label), current);
+  const methods = new Map();
+  for (const row of rows) {
+    if ((row.mmio !== undefined && !mmioModes.has(row.mmio)) ||
+        (methods.has(row.kind) && methods.get(row.kind) !== row.mmio)) throw new Error();
+    methods.set(row.kind, row.mmio);
+  }
   rows.sort((a, b) => a.first - b.first || a.last - b.last);
   const full = rows.some(row => row.kind === 'continuous');
   const segments = rows.filter(row => row.kind === 'segment');
@@ -273,7 +284,7 @@ function halCoverage(index, item, go) {
     panel.focus({ preventScroll: true });
     panel.scrollIntoView({ block: 'start' });
   }, 'text');
-  panel.append(title, el('p', '', item.key + ' · d9387a0 · M7 软件模型，未验实板。独立段从指定位置开始，已有 KV 由快照恢复。相邻两段不算连跑。'), slot);
+  panel.append(title, el('p', '', item.key + ' · d9387a0 · Linux 上的四节点 M7 软件模型，未验实板。独立段从指定位置开始，已有 KV 由快照恢复。相邻两段不算连跑。'), slot);
   slot.append(el('p', '', '正在核对审核索引…'));
   let lanes, position = 511;
   function update(n) {

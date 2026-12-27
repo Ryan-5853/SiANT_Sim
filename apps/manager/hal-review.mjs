@@ -29,10 +29,10 @@ export function verifyHalReview(bytes, pin, cases, full) {
   for (const [key, item] of cases) if (item.long) {
     groups.set(key, { ...scope, key, image_sha256: item.image_sha256, runs: [] });
   }
-  const seen = new Set();
+  const seen = new Set(), methods = new Map();
   for (const row of data.runs) {
     const { key, schedule, rx, image_sha256, elf_sha256, kind, first, last, restore_frames,
-      report_sha256, steps_sha256, restore_sha256, workload_batches, mcu_frames } = row;
+      report_sha256, steps_sha256, restore_sha256, workload_batches, mcu_frames, mmio } = row;
     const group = groups.get(key);
     check(group && group.runs.length < 512 && image_sha256 === group.image_sha256 &&
       ['pipeline','paired'].includes(schedule) && [0,2].includes(rx), '模型与通路');
@@ -45,7 +45,13 @@ export function verifyHalReview(bytes, pin, cases, full) {
     check(Number.isInteger(first) && Number.isInteger(last) && first >= 0 && first <= last && last < 512 &&
       (segment ? last - first < 16 && digest(restore_sha256) :
         kind === 'continuous' && first === 0 && last === 511 && restore_sha256 === null), '位置与运行方式');
-    const id = [key, schedule, rx, kind, first, last].join('/');
+    // A legacy route may lack MMIO information throughout. Never infer it
+    // from another segment, a continuous run, or the shared HAL ELF.
+    const route = [key, schedule, rx, kind].join('/');
+    check((mmio === undefined || ['hooks', 'pages', 'audit'].includes(mmio)) &&
+      (!methods.has(route) || methods.get(route) === mmio), 'MMIO 外设访问方式');
+    methods.set(route, mmio);
+    const id = [route, first, last].join('/');
     check(!seen.has(id), '重复区间');
     seen.add(id);
     const hash = createHash('sha256');
@@ -59,7 +65,7 @@ export function verifyHalReview(bytes, pin, cases, full) {
       mcu_frames > 0 && mcu_frames <= batches, '逐位置读回与计数');
     // Never forward unrelated source fields (e.g. a future local path).
     group.runs.push({ schedule, rx, kind, first, last, elf_sha256, report_sha256, steps_sha256,
-      restore_sha256, restore_frames, workload_batches, mcu_frames });
+      restore_sha256, restore_frames, workload_batches, mcu_frames, ...(mmio === undefined ? {} : { mmio }) });
   }
   // The two HTTP requests can straddle a service restart. Bind the exact
   // per-model JSON returned by the manager to this index as well.
