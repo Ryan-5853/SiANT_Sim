@@ -62,6 +62,12 @@ test('FW1 and FW3 via HTTP freeze 5 command artifacts; retries with an identical
   for (const item of result.items) {
     assert.equal(item.writes, 1);
     const steps = Object.fromEntries(item.steps.map(s => [s.phase, s.evidence]));
+    assert.equal(steps.preflight.identity_pending, true);
+    assert.deepEqual(steps.preflight.affected_sectors, [0]);
+    assert.equal(steps.identity.probe, 'DEMO-PROBE');
+    assert.equal(steps.identity.flash_bytes, catalog.resources.flash.device_bytes);
+    assert.deepEqual(steps.writing.affected_sectors, steps.preflight.affected_sectors);
+    assert.equal(steps.writing.bytes_written, item.artifact.image_bytes);
     assert.equal(steps.verify.readback_sha256, item.artifact.image_sha256);
     assert.equal(steps.startup.running_build, 'cmd.043');
     assert.equal(steps.self_test.source_hex, 'a5'.repeat(32));

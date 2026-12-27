@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { Problem } from '../cluster.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -58,23 +59,38 @@ export class Firmware {
   }
 }
 
+function incompatible() {
+  return new Problem(409, 'INCOMPATIBLE', '模拟制品与板型、节点、应用分区或保留扇区不兼容');
+}
+
+// The H723 mock fixture is one contiguous load at the application origin.
+// Match h723.layout and verify.affected_sectors, including the last erased
+// sector. Multi-load ELF layouts cannot use this text-fixture contract.
+export function validateFlash(artifact) {
+  const flash = artifact?.flash;
+  if (artifact?.format !== 'siant-mock-text-v1' || !flash || flash.origin !== 0x08000000 ||
+      flash.sector_bytes !== 131072 || flash.device_bytes !== 524288 ||
+      !Number.isSafeInteger(flash.bytes) || flash.bytes <= 0 || flash.bytes > flash.device_bytes ||
+      flash.bytes % flash.sector_bytes !== 0 || !Array.isArray(flash.reserved_sectors) ||
+      !Number.isSafeInteger(artifact.image_bytes) || artifact.image_bytes <= 0 ||
+      artifact.image_bytes > flash.bytes) throw incompatible();
+  const app = flash.bytes / flash.sector_bytes, total = flash.device_bytes / flash.sector_bytes;
+  const reserved = flash.reserved_sectors;
+  if (reserved.length > total - app || new Set(reserved).size !== reserved.length ||
+      reserved.some(n => !Number.isInteger(n) || n < app || n >= total)) throw incompatible();
+  const count = Math.ceil(artifact.image_bytes / flash.sector_bytes);
+  const sectors = Array.from({ length: count }, (_, n) => n);
+  if (!isDeepStrictEqual(artifact.affected_sectors, sectors)) throw incompatible();
+}
+
 export function validateArtifact(item, artifact, catalog) {
-  const flash = catalog.resources.flash;
-  const sectorCount = flash.bytes / flash.sector_bytes;
-  if (!artifact || artifact.target_id !== item.target_id || artifact.node_id !== item.node_id ||
+  validateFlash(artifact);
+  if (artifact.target_id !== item.target_id || artifact.node_id !== item.node_id ||
       artifact.part !== item.part || artifact.part !== catalog.part ||
       artifact.board_revision !== item.board_revision || artifact.board_revision !== catalog.capabilities.revision ||
       artifact.board_id !== catalog.capabilities.board_id || artifact.profile !== 'command' ||
       artifact.build_id !== catalog.build_id || artifact.simulated !== true || artifact.deployable !== false ||
-      !/^[0-9a-f]{64}$/.test(artifact.image_sha256) || !/^[0-9a-f]{64}$/.test(artifact.input_sha256) ||
-      !Number.isSafeInteger(artifact.image_bytes) || artifact.image_bytes <= 0 ||
-      !Number.isSafeInteger(flash.bytes) || !Number.isSafeInteger(flash.device_bytes) ||
-      flash.bytes > flash.device_bytes || artifact.image_bytes > flash.bytes ||
-      artifact.format !== 'siant-mock-text-v1' || !artifact.flash ||
-      Object.keys(flash).some(key => JSON.stringify(artifact.flash[key]) !== JSON.stringify(flash[key])) ||
-      !Array.isArray(artifact.affected_sectors) || !artifact.affected_sectors.length ||
-      artifact.affected_sectors.some(n => !Number.isInteger(n) || n < 0 || n >= sectorCount ||
-        flash.reserved_sectors.includes(n))) {
-    throw new Problem(409, 'INCOMPATIBLE', '模拟制品与板型、节点、应用分区或保留扇区不兼容');
-  }
+      typeof artifact.image_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(artifact.image_sha256) ||
+      typeof artifact.input_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(artifact.input_sha256) ||
+      !isDeepStrictEqual(artifact.flash, catalog.resources.flash)) throw incompatible();
 }

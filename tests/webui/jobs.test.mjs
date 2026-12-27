@@ -15,6 +15,8 @@ import { focusedJob } from '../../apps/webui/jobs.mjs';
 class Probe {
   calls = [];
   revision = 'demo-report';
+  size = 350;
+  sectors = [0];
   flash = { origin: 0x08000000, bytes: 524288, device_bytes: 524288, sector_bytes: 131072, reserved_sectors: [] };
 
   catalog() {
@@ -35,16 +37,19 @@ class Probe {
     const artifact = {
       simulated: true, deployable: false, part: item.part, node_id: item.node_id, target_id: item.target_id,
       profile: 'command', board_id: 'h723-lab', board_revision: 'A', build_id: 'cmd.043',
-      image_sha256: String(item.node_id).repeat(64), flash: this.flash, affected_sectors: [0],
-      image_bytes: 350, input_sha256: 'a'.repeat(64), format: 'siant-mock-text-v1',
+      image_sha256: String(item.node_id).repeat(64), flash: this.flash, affected_sectors: [...this.sectors],
+      image_bytes: this.size, input_sha256: 'a'.repeat(64), format: 'siant-mock-text-v1',
     };
     const evidence = {
       phase, code, ok: code === 'OK', node_id: item.node_id, target_id: item.target_id,
       image_sha256: artifact.image_sha256, build_id: artifact.build_id, generation: Number(item.generation ?? 0),
       simulated: true, hardware_verified: false,
     };
+    if (phase === 'preflight') Object.assign(evidence, {
+      identity_pending: true, affected_sectors: [...artifact.affected_sectors],
+    });
     if (phase === 'identity') Object.assign(evidence, {
-      expected_uid: item.expected_uid, actual_uid: item.actual_uid, part: item.part,
+      probe: 'DEMO-PROBE', expected_uid: item.expected_uid, actual_uid: item.actual_uid, part: item.part,
       board_revision: item.board_revision, flash_bytes: this.flash.device_bytes, partition: '00', matches: 1, boost: false,
     });
     if (phase === 'writing') Object.assign(evidence, { write_started: true, write_completed: true,
@@ -382,6 +387,68 @@ test('a cancelled retry cannot put a previously failed node back in service', t 
   assert.equal(cluster.get('sim-b').maintenance, false);
 });
 
+test('Flash coverage follows a continuous text image through every sector boundary', t => {
+  const sector = 131072;
+  for (const [size, sectors] of [[1,[0]], [sector,[0]], [sector + 1,[0,1]],
+    [2 * sector,[0,1]], [4 * sector,[0,1,2,3]]]) {
+    const { queue, preview, request, finish, firmware } = rig(t);
+    Object.assign(firmware, { size, sectors });
+    const id = queue.submit(request(preview({ target_ids: ['sim-a'] }))).job_id;
+    finish();
+    const item = queue.get(id).items[0];
+    assert.equal(item.phase, 'passed');
+    assert.deepEqual(item.preflight.affected_sectors, sectors);
+    assert.deepEqual(item.steps.find(s => s.phase === 'writing').evidence.affected_sectors, sectors);
+  }
+  for (const [size, sectors] of [[1,[]], [1,[1]], [1,[0,0]], [sector,[0,1]], [sector + 1,[0]],
+    [sector + 1,[1,0]], [sector + 1,[0,2]], [sector + 1,[0,'1']], [sector + 1,[0,1,1]]]) {
+    const { preview, firmware, router } = rig(t);
+    Object.assign(firmware, { size, sectors });
+    assert.throws(() => preview({ target_ids: ['sim-a'] }), { code: 'INCOMPATIBLE' });
+    assert.deepEqual(firmware.calls, [['preflight','sim-a']]);
+    assert.equal(router.adapter.history.length, 0);
+  }
+  for (const invalid of [{ origin: 0x08020000 }, { sector_bytes: 0 }, { sector_bytes: sector / 2 },
+    { bytes: sector + 1 }, { device_bytes: 1048576 }, { bytes: sector, reserved_sectors: [1,1] },
+    { bytes: sector, reserved_sectors: [4] }, { bytes: sector, reserved_sectors: ['1'] },
+    { bytes: 2 * sector, reserved_sectors: [1] }]) {
+    const { preview, firmware } = rig(t);
+    Object.assign(firmware.flash, invalid);
+    assert.throws(() => preview({ target_ids: ['sim-a'] }), { code: 'INCOMPATIBLE' });
+  }
+});
+
+test('inconsistent preflight evidence cannot issue a plan or release a quarantined route', t => {
+  const { queue, router, preview, request, finish, firmware, cluster } = rig(t);
+  const stage = firmware.stage.bind(firmware);
+  let patch;
+  firmware.stage = (...args) => {
+    const result = stage(...args);
+    if (args[0] === 'preflight') Object.assign(result.evidence, patch);
+    return result;
+  };
+  for (const invalid of [{ affected_sectors: [1] }, { identity_pending: false }, { generation: 1 },
+    { target_id: 'sim-e' }, { build_id: 'wrong' }]) {
+    patch = invalid;
+    assert.throws(() => preview({ target_ids: ['sim-a'] }), { code: 'COMMAND_EVIDENCE' });
+  }
+  patch = {};
+  const job = queue.submit(request(preview({ target_ids: ['sim-a','sim-b'], scenario: 'wrong_uid' })));
+  finish();
+  const data = { confirmed: true, plan_digest: job.plan_digest };
+  const fault = router.status().fault;
+  const calls = firmware.calls.length;
+  patch = { affected_sectors: [2] };
+  assert.throws(() => queue.review(job.job_id, data), { code: 'COMMAND_EVIDENCE' });
+  assert.deepEqual(firmware.calls.slice(calls), [['preflight','sim-b']]);
+  assert.deepEqual(router.status().fault, fault);
+  assert.equal(cluster.host.submit('sim-b'), null);
+  patch = {};
+  queue.review(job.job_id, data);
+  assert.equal(router.status().fault, null);
+  assert.equal(queue.get(job.job_id).items[1].writes, 0);
+});
+
 test('reserved sectors shrink the application without changing the device identity', t => {
   const { queue, firmware, request, preview, finish, cluster } = rig(t);
   const target = { target_ids: ['sim-a'] };
@@ -432,6 +499,12 @@ test('a successful flag cannot override contradictory readback, identity or pool
   for (const [phase, corrupt] of [
     ['verify', e => e.readback_sha256 = 'b'.repeat(64)],
     ['identity', e => e.actual_uid = 'DEMO-UID-OTHER'],
+    ['identity', e => e.probe = 'DEMO-OTHER'],
+    ['identity', (_, a) => a.affected_sectors = [1]],
+    ['identity', e => e.generation = String(e.generation)],
+    ['writing', e => e.affected_sectors = [0,1]],
+    ['writing', (_, a) => a.affected_sectors = [2]],
+    ['writing', e => e.bytes_written++],
     ['writing', e => e.write_completed = false],
     ['reset', e => e.reset_completed = false],
     ['startup', e => e.running_build = 'old'],
@@ -443,7 +516,7 @@ test('a successful flag cannot override contradictory readback, identity or pool
     const original = firmware.stage.bind(firmware);
     firmware.stage = (...args) => {
       const result = original(...args);
-      if (args[0] === phase) corrupt(result.evidence);
+      if (args[0] === phase) corrupt(result.evidence, result.artifact);
       return result;
     };
     const id = queue.submit(request(preview({ target_ids: ['sim-a'] }))).job_id;
@@ -541,6 +614,57 @@ test('Host admission rejects expired, replaced or invalid observations and incom
     assert.equal(kit.cluster.get('sim-a').maintenance, true);
     assert.equal(kit.queue.get(kit.id).items[0].writes, 1);
     assert.equal(kit.router.adapter.history.length, 1);
+  }
+});
+
+test('restart rejects stale preflight sectors before draining the Host or selecting a route', t => {
+  const { queue, firmware, preview, request, journal } = rig(t);
+  const id = queue.submit(request(preview({ target_ids: ['sim-a'] }))).job_id;
+  const [job] = journal.history();
+  job.items[0].preflight.affected_sectors = [2];
+  job.items[0].steps[0].evidence.affected_sectors = [2];
+  journal.save(job);
+  const cluster = new Cluster(), router = new Arbiter(cluster, undefined, journal);
+  const resumed = new Queue(cluster, router, { journal, firmware });
+  resumed.tick();
+  const item = resumed.get(id).items[0];
+  assert.equal(item.phase, 'failed');
+  assert.equal(item.error, 'COMMAND_EVIDENCE');
+  assert.equal(item.writes, 0);
+  assert.deepEqual(firmware.calls, [['preflight','sim-a']]);
+  assert.equal(router.adapter.history.length, 0);
+  assert.equal(cluster.get('sim-a').maintenance, false);
+});
+
+test('restart restores only coherent command receipts in journal order without changing audit or invoking tools', t => {
+  const { queue, preview, request, journal, cluster, finish } = rig(t);
+  const target = { target_ids: ['sim-a'] };
+  for (const key of ['history-1','history-2']) {
+    cluster.observe('sim-a', 'diagnostic', { self_check: '模拟自检失败' });
+    queue.submit(request(preview(target), key));
+    finish();
+  }
+  const history = journal.history();
+  assert.deepEqual(history.map(job => job.items[0].phase), ['passed','passed']);
+  const offline = { catalog: () => assert.fail('read catalog'), stage: () => assert.fail('ran firmware') };
+  for (const [index, phase] of [[-1], [0,'writing'], [1,'writing'], [1,'identity'], [1,'preflight']]) {
+    const records = structuredClone(history);
+    if (phase) {
+      const item = records[index].items[0];
+      const receipt = item.steps.find(s => s.phase === phase).evidence;
+      if (phase === 'identity') receipt.probe = 'DEMO-OTHER';
+      else receipt.affected_sectors = [1];
+    }
+    for (const record of records) journal.save(record);
+    const current = new Cluster(), router = new Arbiter(current, undefined, journal);
+    const resumed = new Queue(current, router, { journal, firmware: offline });
+    const restored = current.get('sim-a');
+    assert.equal(restored.maintenance, index === 1);
+    assert.equal(versionState(restored, current.clock()), index === 1 ? 'unknown' : 'verified');
+    assert.equal(!!current.host.submit('sim-a'), index !== 1);
+    assert.equal(router.adapter.history.length, 0);
+    assert.deepEqual(journal.history(), records);
+    assert.equal(resumed.get(history[1].job_id).items[0].phase, 'passed');
   }
 });
 

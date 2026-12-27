@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Problem } from '../cluster.mjs';
-import { Firmware, digest, validateArtifact } from './firmware.mjs';
+import { Firmware, digest } from './firmware.mjs';
 import { Journal } from './journal.mjs';
-import { checkCommand, checkHandoff, checkStage, pendingProof } from './admission.mjs';
+import { checkCommand, checkHandoff, checkHistory, checkPreflight, checkResult, pendingProof } from './admission.mjs';
 
 const phases = ['identity', 'writing', 'verify', 'reset', 'startup', 'self_test'];
 const DRAIN_MS = 15000;
@@ -178,7 +178,24 @@ export class Queue {
       if (item.phase === 'review' || item.phase === 'awaiting_host' || item.failed_maintenance) {
         this.cluster.maintenance(item.target_id, true);
       }
-      if (item.phase === 'passed') this.cluster.maintenance(item.target_id, false);
+      if (item.phase === 'passed' || item.phase === 'awaiting_host') {
+        try {
+          this.#checkMapping(item);
+          checkHistory(job, item);
+        } catch (error) {
+          if (!(error instanceof Problem)) throw error;
+          // Preserve the journal. Discard any earlier diagnostic claim for
+          // this target until a later coherent receipt supersedes this one.
+          this.cluster.invalidateExecution(item.target_id);
+          this.cluster.maintenance(item.target_id, true);
+          const fields = this.cluster.get(item.target_id).fields;
+          for (const key of ['last_written','running_build','running_image_sha256','running_input_sha256','self_check']) {
+            delete fields[key];
+          }
+          continue;
+        }
+        if (item.phase === 'passed') this.cluster.maintenance(item.target_id, false);
+      }
       for (const [key, field] of Object.entries(item.diagnostics ?? {})) {
         this.cluster.observe(item.target_id, 'diagnostic', { [key]: field.value }, field.at_ms, false);
       }
@@ -285,12 +302,10 @@ export class Queue {
         throw conflict('INCOMPATIBLE', '目标身份、映射或功能集不兼容');
       }
       const result = this.firmware.stage('preflight', item, null);
-      if (!result.ok) throw conflict('PREFLIGHT_FAILED', result.code);
-      validateArtifact(item, result.artifact, catalog);
-      return {
-        ...item, ...eligibility(target, result.artifact, this.cluster.clock()),
-        artifact: result.artifact, preflight: result.evidence,
-      };
+      if (result.ok !== true || result.code !== 'OK') throw conflict('PREFLIGHT_FAILED', result.code);
+      const planned = structuredClone({ ...item, artifact: result.artifact, preflight: result.evidence });
+      checkPreflight(planned, catalog);
+      return { ...planned, ...eligibility(target, result.artifact, this.cluster.clock()) };
     });
     const plan = {
       mode: 'mock', inventory_revision: this.cluster.revision, firmware_revision: catalog.firmware_revision,
@@ -330,10 +345,12 @@ export class Queue {
     }
     samePlan(plan, data, retryOf);
     if (this.router.status().fault) throw conflict('QUARANTINED', '共享组已隔离');
-    if (plan.firmware_revision !== this.catalog().firmware_revision) {
+    const catalog = this.catalog();
+    if (plan.firmware_revision !== catalog.firmware_revision) {
       throw conflict('FIRMWARE_CHANGED', '固件配置发生变化，请重新预检');
     }
     for (const item of plan.items) {
+      checkPreflight(item, catalog);
       this.#checkAwaiting(item.target_id);
       const target = this.#checkMapping(item);
       const observed = eligibility(target, item.artifact, this.cluster.clock());
@@ -448,14 +465,16 @@ export class Queue {
         this.#stop(job, 'cancelled');
         return true;
       }
+      const catalog = this.catalog();
+      if (job.firmware_revision !== catalog.firmware_revision) {
+        throw conflict('FIRMWARE_CHANGED', '执行前固件配置发生变化');
+      }
+      checkPreflight(item, catalog);
       if (item.phase === 'queued' && eligibility(target, item.artifact, this.cluster.clock()).skip) {
         item.phase = 'skipped';
         this.#step(item, 'preflight', 'ALREADY_CURRENT');
         if (!this.#current(job)) job.status = 'completed';
         return true;
-      }
-      if (job.firmware_revision !== this.catalog().firmware_revision) {
-        throw conflict('FIRMWARE_CHANGED', '执行前固件配置发生变化');
       }
       item.was_maintenance ??= target.maintenance;
       const transfer = this.cluster.maintenance(item.target_id, true);
@@ -498,9 +517,11 @@ export class Queue {
       ? 'SELF_TEST_FAILED' : second && job.scenario === 'write_timeout' && item.phase === 'writing'
         ? 'WRITE_TIMEOUT' : null;
     const previous = item.phase === 'identity' ? item.preflight : item.steps.at(-1).evidence;
-    const result = this.firmware.stage(item.phase, item, previous, fault);
-    if (result.ok) checkStage(item, item.phase, result.evidence);
-    this.#step(item, item.phase, result.code, result.evidence);
+    // The executor must not be able to change the frozen plan or an
+    // earlier receipt through a reference to the current job.
+    const result = this.firmware.stage(item.phase, structuredClone(item), structuredClone(previous), fault);
+    if (result.ok) checkResult(item, item.phase, result);
+    this.#step(item, item.phase, result.code, structuredClone(result.evidence));
     if (!result.ok) {
       if (item.phase === 'self_test') this.#diagnose(item, { self_check: '模拟自检失败' });
       if (item.phase === 'writing') this.#unknownWrite(item);
@@ -601,10 +622,16 @@ export class Queue {
     }
     const item = job.items.find(row => row.phase === 'review');
     const target = this.#checkMapping(item);
+    const catalog = this.catalog();
+    if (job.firmware_revision !== catalog.firmware_revision) {
+      throw conflict('FIRMWARE_CHANGED', '模拟固件配置已改变，保持隔离');
+    }
+    checkPreflight(item, catalog);
     const preflight = this.firmware.stage('preflight', mapping(target), null);
-    if (!preflight.ok || digest(preflight.artifact) !== digest(item.artifact)) {
+    if (!preflight.ok || !preflight.artifact || digest(preflight.artifact) !== digest(item.artifact)) {
       throw conflict('FIRMWARE_CHANGED', '模拟镜像摘要不符，保持隔离');
     }
+    checkResult(item, 'preflight', preflight);
     if (!this.cluster.host.ready(item.target_id)) {
       throw conflict('HOST_PENDING', '模拟 Host 尚未确认排空，保持隔离');
     }
@@ -613,11 +640,12 @@ export class Queue {
       this.router.reserve(job.job_id, item.target_id);
       this.#held = this.router.hold(job.job_id, item.target_id);
       const identity = this.firmware.stage('identity', {
-        ...mapping(target), artifact: item.artifact, actual_uid: target.expected_uid, generation: this.#held.generation,
+        ...mapping(target), artifact: structuredClone(item.artifact),
+        actual_uid: target.expected_uid, generation: this.#held.generation,
       }, preflight.evidence);
       if (!identity.ok) throw conflict('REVIEW_FAILED', '身份复核失败');
-      checkStage({ ...item, generation: this.#held.generation, actual_uid: target.expected_uid },
-        'identity', identity.evidence);
+      checkResult({ ...item, generation: this.#held.generation, actual_uid: target.expected_uid },
+        'identity', identity);
       this.#step(item, 'review', 'IDENTITY_RECHECKED', {
         actual_uid: target.expected_uid, generation: this.#held.generation, image_sha256: item.artifact.image_sha256,
       });
