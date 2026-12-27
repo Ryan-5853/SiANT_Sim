@@ -18,6 +18,15 @@ set_tests_properties(integration.cluster PROPERTIES LABELS "p3;integration" TIME
 
 # Replay the exact W4A8 workload while varying one service time at a time.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(SIANT_LINK_TRACE_DIR "" CACHE PATH "Optional synthetic link service trace")
+    if(SIANT_LINK_TRACE_DIR)
+        add_test(NAME integration.link_trace_archive
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/calibration/trace_audit.py"
+                    --check "${SIANT_LINK_TRACE_DIR}"
+                    --sha256 "cf5343a161e774a02fcfa8ecb046e5ac5c0708fded61d71d3fcd1349634629a6")
+        set_tests_properties(integration.link_trace_archive PROPERTIES
+            LABELS "p7;integration;model-assets" TIMEOUT 60)
+    endif()
     set(sim_tests "${PROJECT_SOURCE_DIR}/tests/simulator")
     add_executable(siant-board-sensitivity "${sim_tests}/board_sensitivity.cpp")
     target_link_libraries(siant-board-sensitivity PRIVATE siant_core)
@@ -413,6 +422,33 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 --view-sha256 "4bb19551c3552e601a6f1d90fb9b2e3c1e4c6b79e9ed950592a55e9b1727493a")
         set_tests_properties(integration.stream_archive PROPERTIES
             LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 240)
+    endif()
+    add_test(NAME integration.packed_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_packed_host.py")
+    set_tests_properties(integration.packed_guards PROPERTIES LABELS "p6;p7;fw-replay;integration" TIMEOUT 30)
+    set(SIANT_PACKED_DIR "" CACHE PATH "Optional W4A8 paired packed load experiment")
+    if(SIANT_PACKED_DIR)
+        if(NOT SIANT_FEEDBACK_RUNS)
+            message(FATAL_ERROR "The packed archive requires SIANT_FEEDBACK_RUNS for the reference clock and C runs")
+        endif()
+        set(pack_args --runs "${SIANT_FEEDBACK_RUNS}" --bundle "${SIANT_PACKED_DIR}"
+            --sha256 "0d6397d1424b0190ee9a921fa608ec44c7addab1f8d256b4a7dedf0942e3947f")
+        set(pack_image "")
+        if(SIANT_MODEL_DIR)
+            set(pack_image --weights "${SIANT_MODEL_DIR}/w4a8/weights.bin")
+        endif()
+        add_test(NAME integration.packed_archive
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_packed_bundle.py"
+                    ${pack_args} ${pack_image} --negative)
+        set_tests_properties(integration.packed_archive PROPERTIES
+            LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 240)
+        if(SIANT_MODEL_DIR AND TARGET siant-packed-check AND TARGET siant-fw-replay)
+            add_test(NAME integration.packed_replay
+                COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/replay_packed_bundle.py" ${pack_args}
+                        --build "${CMAKE_BINARY_DIR}" --manifest "${SIANT_MODEL_DIR}/w4a8/manifest.json")
+            set_tests_properties(integration.packed_replay PROPERTIES
+                LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 900 RUN_SERIAL TRUE)
+        endif()
     endif()
     add_test(NAME integration.generation_review
         COMMAND "${Python3_EXECUTABLE}" -I -B -S "${suite}/test_review_generation.py")
