@@ -308,3 +308,15 @@ add_test(NAME p6.packed_load
             --check "$<TARGET_FILE:siant-packed-check>" --engine "$<TARGET_FILE:siant-packed-run>"
             --feedback "$<TARGET_FILE:siant-packed-feedback>")
 set_tests_properties(p6.packed_load PROPERTIES LABELS "p6;offline" TIMEOUT 240)
+
+# Optional short Timing reconstruction for the two paired frame streams.
+add_executable(siant-paired-path EXCLUDE_FROM_ALL packed_path.cpp)
+target_link_libraries(siant-paired-path PRIVATE siant_core)
+add_executable(siant-packed-path EXCLUDE_FROM_ALL packed_path.cpp)
+target_link_libraries(siant-packed-path PRIVATE siant-packed-session siant-packed-plan)
+add_dependencies(siant-packed-path siant-paired-path)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    foreach(target IN ITEMS siant-paired-path siant-packed-path)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+    endforeach()
+endif()

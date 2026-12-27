@@ -48,7 +48,17 @@ def framing():
 
 
 def controls(args):
+    from packed_path import FIELDS, difference, verify as account
     framing()
+    sample = dict.fromkeys(FIELDS, 0)
+    sample.update(compute_ns=3, wait_ns=2, overlap_ns=3, async_ns=5, dma_ns=5, elapsed_ns=5)
+    account(sample)
+    reject(lambda: account(sample | {"elapsed_ns": 10}))  # counted the same DMA twice
+    reject(lambda: account(sample | {"wait_ns": 3, "elapsed_ns": 6}))
+    reject(lambda: account(sample | {"batches": 1}))
+    a = dict(total=sample, phases={"qkv":sample}, host_read_ns=1)
+    b = dict(a, total=sample | {"uart_ns": 1, "elapsed_ns": 6})
+    reject(lambda: difference([a,a],[a,b]))
     # Verify all steady intervals, including the first after each cache boundary.
     def synthetic(packed_case):
         end, rows = 0, []
