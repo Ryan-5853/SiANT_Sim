@@ -245,3 +245,16 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME p3.arbitration_grid COMMAND siant-arbitration-grid-test)
 set_tests_properties(p3.arbitration_grid PROPERTIES LABELS p3 TIMEOUT 300)
+
+# Standalone numerical controls. No experimental reducer is linked into siant_core.
+find_program(f32_row_gcc NAMES gcc NO_CACHE)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND f32_row_gcc)
+    add_test(NAME p5.f32_rows COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/f32_rows.py")
+    set_tests_properties(p5.f32_rows PROPERTIES LABELS "p5;offline" TIMEOUT 60)
+    if(SIANT_FW_UNICORN_WHEEL)
+        add_test(NAME p5.f32_rows_m7
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/f32_rows.py"
+                    --wheel "${SIANT_FW_UNICORN_WHEEL}")
+        set_tests_properties(p5.f32_rows_m7 PROPERTIES LABELS "p5;offline;m7" TIMEOUT 120)
+    endif()
+endif()

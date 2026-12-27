@@ -445,3 +445,34 @@ work=$(mktemp -d "$build/feedback.XXXXXX")
 - 在空工作目录先写完并关闭 `layout.json`。标准输出的首行 `ready` 给出本地对象、词表大小和 logits 的 DDR 起始偏移，随后是 REPORT、RESET、分块 W 命令和 `seeded`。命令行沿用 `command`、`expected`、`label`。引擎不创建 `replay.jsonl`。
 - 输入每行以 LF 结束，首位必须 `prefill ID`。进入 `decode ID` 后禁止返回 prefill。每位置写出真实事务及所有 R 检查点后才发送 `position`，其中计数从会话开始累计。各阶段标记立即刷新。`stop` 可在任一已完成边界退出，包括零位置，返回 `done`。非法参数、越界、截断行及未收到 stop 的 EOF 均以非零码退出，诊断仅写入标准错误。
 - 上例只验证接口，两位置产生 1,474 条命令、1,384 个工作批次，写入初值 23,936 B，读回检查点 3,584 B。[交互测试](../../tests/simulator/feedback_check.py) 在两种 Tiny、三种精度、两种调度的 12 组组合中逐位置逐字节对照固定导出，另验证非法输入和 16/17 位置边界。Release 的新旧两项 CTest 均通过。另外对照重构前可执行文件，Tiny 的两种模型、三种精度、五种旧调度和三种归一化策略共 90 组，两位置固定输入下控制台输出、布局和重放文件全部逐字节一致。本轮仅验证生成侧，未运行实模推理或实板。
+
+## P5 补充实验，保持原生 Transformers 与 v0.1 顺序不变
+
+原生 eager 与现有 v0.1 在固定七个位置仍有 **20 / 1,029,504** 项超差。独立的[归约对照](../../tools/reference/smollm2_reductions.py)只在实验用 CPU 候选中替换 211 个逐位置线性投影的求和顺序。官方图、权重、输入、原有算子和阈值均未变。每条语料独立建 KV，完整比较所有层 q、q_rope、k、v、heads、h、x 和 logits。这里的顺序沿用数值定位报告，K 与 V 各自连续。
+
+Linux x86-64 离线复现使用已有的 [framework-requirements.txt](../../tools/reference/framework-requirements.txt) 环境、锁定 F32 映像和固件线已核验的 Unicorn 2.1.4 wheel。输出路径应尚未创建。
+
+```sh
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+base=/home/ryan/SiANT_Sim
+output=runs/f32-reductions-0aaad35-01
+"$base/build/model-oracle/bin/python" -B tools/reference/smollm2_reductions.py \
+    --source "$base/out/models/sources/smollm2-135m-93efa2f097d5" \
+    --model "$base/out/models/93efa2f097d5/f32/manifest.json" --output "$output" --holdout
+python3 -B tests/simulator/f32_rows.py --wheel "$base"/out/unicorn/unicorn-2.1.4*.whl \
+    --report "$output" --output "$output/arm.json"
+```
+
+逐坐标固定原门槛 `1e-4 + 1e-3 × abs(原顺序值)`，绝对误差取候选与未修改 eager 之差。冻结三种候选后，另取原短语料剩余 7 句和 channel-balance 的 24 句 holdout，不以留出集调参。下表每格是超差元素数，最右列另以独立全前缀 FP64 为参考。C 有序对照和独立有序 CPU 全 390 位置逐位一致，四种方法逐位置首选词均与原生一致。
+
+| 语料 | 位置 | 元素 | 有序 v0.1 | 16 路 F32 | Neumaier F32 | 双精度点积 | eager 对 FP64 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 固定 | 7 | 1,029,504 | 20 | 0 | 0 | 0 | 0 |
+| 额外 | 75 | 11,030,400 | 472 | 133 | 37 | 72 | 61 |
+| 留出 | 308 | 45,298,176 | 489 | 9 | 11 | 7 | 7 |
+
+- [C11 内核](../../tools/reference/f32_reductions.c)以完整连续行计算。16 路按列号模 16 分组，最后 8、4、2、1 折半归约。Neumaier 以 F32 乘积、部分和与补偿量求值。双精度点积仅在线性层把两个操作数转为 F64 后相乘求和，最终舍入至 F32。三者均不符合 v0.1 固定升序的点积定义，未进入生产调度、命令接口、成本表或板端程序。
+- 留出集三候选分别保留原超差 7、9、6 项，另新增 2、2、1 项，各含一个 logits。每种候选都存在回退。报告同时列出以候选自身作参考的 `native_to_candidate`、反向 `candidate_to_native` 与独立 FP64 对照。额外语料的 16 路按候选本身作参考是 134 项。固定七位置的原生与有序检查点摘要须分别与已归档的 `ad690a51…` 和 `f4026273…` 一致，原验收的 `numeric_valid` 保持 false。
+- `report.json` 的 SHA-256 为 `e73754613fb1d38a891d01215e5d7ac7edaf4d730115a04177bc48c5bf00b4f2`，包含各组统计、逐项超差坐标和数值。完整复核用时 529 秒，进程峰值 1,747,624 KiB，均为宿主开销。该报告绑定 `rows.json` 的 16 个固定提示投影行。每种方法在位置 0 取第 0 层 Q 和第 12 层 down 输出行 116，在位置 6 取第 29 层 down 和词表末行。
+- [指令级测试](../../tests/simulator/f32_rows.py)在 68 个合成用例与 16 个真实行中比较独立 Python 舍入、Linux C 和模拟 Cortex-M7，61 个有效结果逐位相同，23 个拒绝分支保持目的字未写。Arm GCC 10.3.1、`-O2 -ffp-contract=off` 下，16 路的独立行栈帧 72 B，包括 64 B 局部数据和保存 r4、lr 的 8 B，最深栈写入也为 72 B。另三种单行函数无栈写入。数据只覆盖单行子程序，不含调用方、中断栈、批处理、ACC、跨 K 分段、板级周期或实测吞吐。Linux GCC 的 `p5.f32_rows` 无需模型，配置已有 `SIANT_FW_UNICORN_WHEEL` 可再运行 `p5.f32_rows_m7`。
