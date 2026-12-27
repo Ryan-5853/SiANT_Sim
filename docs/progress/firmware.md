@@ -971,3 +971,22 @@ python3 -I -B -S tests/firmware/port/resume_hal19.py \
 - 同进程批量接口为 `with resume_hal19.prepared(planner=..., manifest=..., schedule=..., mode=..., ...) as run`，然后 `report = run(input_dir, metadata_sha256, steps, output_dir)`。所有路径用 `Path`。仅复用固定且逐次复核的只读构建产物。每次独立创建 Bubblewrap 命名空间、进程和节点，分段衔接只验证 KV 与输入词元的连续性，实际设备状态、UART 环和序列号不跨段继承。
 
 以 `0aaad35` 的 Linux 环境定向执行 `firmware.resume` 通过，6 个单元用例含真实 C 端 129 行恢复、错误首块和代次、越界、陈旧激活、篡改元数据、带符号零和拒绝覆盖。另用 canonical W4A8 在 C 后端验证位置 0、127→128、255→256、383→384、510→511，逐步与已有 512 位 C 档的 `host.steps` 和检查点摘要一致。127→128 的 pipeline 和 paired 结果逐字节相同。分别运行 127、128 并用前段 `next` 接续，也与一次运行两步的检查点及后续 KV 一致。
+
+### 从空缓存开始的持续运行
+
+分段验收还在 Linux 的原始 HAL19 RX2 路径上复核了 canonical W4A8 paired 127→128。两位置的 1,176,576 B、下一份前缀三文件、请求与回复摘要、分段流量均与 C 端逐字节匹配。USART3 共 6,572 帧、1,159,024 接收字节、565 次接收环回绕。窗口提交 11,310 次，MDMA 分段 52,994 个。检查点 SHA-256 为 `4ea86ab82e175392a3b43df146d93cfe2c72096ea90d61433df3e19bdf4408bf`。
+
+独立的持续运行器不接受任何历史 KV 或起始位置。从位置 0 建立一次全体端点会话，只允许固定提示词和实际读回的贪心反馈。`positions` 可为 1 至 512，`interval` 仅 8 或 16。每次取证不清空 DDR，不重启四节点、UART 环、窗口代次或序号。每位置有原有 600 秒看门狗，隔离会话上限为 600 秒乘位置数，保留各次 M7 调用和 HAL 中断的原有限制。
+
+```sh
+cmake --build build/prefix --target siant-fw-steady-plan siant-fw-replay --parallel 2
+python3 -I -B -S tests/firmware/port/steady_hal19.py \
+  --planner build/prefix/bin/siant-fw-steady-plan --manifest "$manifest" \
+  --mode hal --st-root "$st" --suite "$suite" --wheel "$wheel" --rx 2 \
+  --mmio pages --schedule paired --positions 1 --interval 16 --output "$result"
+```
+
+- 宿主 C 运行将 `--mode hal` 到 `--mmio pages` 的板卡选项替换为 `--mode c --driver build/prefix/tests/firmware/libsiant-fw-replay.so`。可选 `--profile` 把各类帧的宿主墙钟耗时写到 stderr，仅供排查离线执行开销。所有测试继续要求可信、新构建的 Linux 二进制，沿用上节的镜像锁。
+- 输出目录必须不存在。启动前写入 `origin.json` 标识实际阶段文件和镜像，`through-015` 表示完成零基第 15 个位置。各快照含本组真实 `checkpoints.bin`、`report.json`、未到容量时的累计 `next/`。每次都从已提交的整个 DDR 前缀重新取摘要，与检查点中提取的累计 KV 核对。512 位终态另存 `terminal/keys.bin` 和 `terminal/values.bin`，末词不回送。中途异常只保留已完成的快照。只有收齐全部快照、规划器与沙箱干净退出后，才发布根 `report.json`。`session_complete` 指请求的范围完成，`full_context` 仅表示到达 512 位。`reference_compared=false` 明确需要在外部对照，不能把运行器自身的成功标记当成独立数值验收。
+- HAL 的 `--mmio hooks` 为原始模型，`audit` 给原模型增加按序外设观察，`pages` 使用固定 14 个 4 KiB 外设页的 Unicorn MMIO 映射。只把对应地址的原读写回调分派给外设区，保持原始 M7 ELF、RAM、命令、DMA、错误和时限不变。后两者在每个快照的 `cumulative.mmio` 中提供读写宽度计数、页状态和逐次访问摘要。访问摘要依次拼接小端 `<IBBI` 的地址、Unicorn 访问种类、宽度及值。普通内存访问不计入外设摘要。原始脚本和板卡归档入口不使用此选项。
+- `firmware.steady` 用例覆盖非法位置范围和提示词、禁止恢复、缺失终止行、跨位置单调序号和代次、错误快照和拒绝覆盖。配置 `SIANT_H723_SUITE`、`SIANT_FW_ST_ROOT`、`SIANT_FW_UNICORN_WHEEL` 后，`firmware.steady_mmio` 额外验证两路 HAL。每路比较两种模型的四节点状态、41,028 次外设访问及页内容摘要。覆盖全 8 窗口和最末字节、128 DMA 段、重复命令、接收环回绕、HAL tick 从 0xfffffffe 跨零、1/2/4 字节读写、页外异常和无租约命令拒绝。Linux 定向 CTest 以上两项及 `firmware.resume`、`firmware.runtime` 共 4/4 通过。真实计时、抢占顺序、片外协议和物理启动仍待硬件核验。

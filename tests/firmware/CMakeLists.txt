@@ -259,4 +259,20 @@ if(TARGET siant_core)
            COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_resume.py"
                    "$<TARGET_FILE:siant-fw-resume-plan>" "$<TARGET_FILE:siant-fw-replay>")
   set_tests_properties(firmware.resume PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay" TIMEOUT 90)
+  add_executable(siant-fw-steady-plan steady_plan.cpp)
+  target_link_libraries(siant-fw-steady-plan PRIVATE siant_core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant-fw-steady-plan PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+  endif()
+  add_test(NAME firmware.steady
+           COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_steady.py"
+                   "$<TARGET_FILE:siant-fw-steady-plan>")
+  set_tests_properties(firmware.steady PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay" TIMEOUT 90)
+  if(SIANT_FW_ST_ROOT AND SIANT_FW_UNICORN_WHEEL AND SIANT_H723_SUITE)
+    add_test(NAME firmware.steady_mmio
+             COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_steady_mmio.py"
+                     "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" "${SIANT_H723_SUITE}")
+    set_tests_properties(firmware.steady_mmio PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay;fw-build"
+                         TIMEOUT 300)
+  endif()
 endif()
