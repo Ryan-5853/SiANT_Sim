@@ -1020,3 +1020,33 @@ python3 -B tests/firmware/test_build.py OfflineBuild.test_relocatable_rebuild \
     OfflineBuild.test_other_board_layout OfflineBuild.test_corruption \
     OfflineBuild.test_ram_loop_build_relocation_and_profile_isolation -v
 ```
+
+### CubeMX 复位向量到 HAL19 窗口读回
+
+`firmware.ospi_reset19` 在 Linux 的两个独立隔离测试中分别验证 RX0 和 RX2，每路一颗 Cortex-M7。原有 OSPI 绑定工程保留 `no_grant`，原有 HAL19 无向量 ELF、四节点解码口、归档及生成工程均不改动。这里的命令与数据流量只经过 CPU 模型、合成 MMIO 和 C 对端，不能根据这些记录放行 Host、估计实物性能或执行烧录。
+
+#### 装载与移交
+
+1. 按 Linux 6.18.1 和 H7 1.13.1 套件复核并重建已生成的 H723ZE 工程。重用未修改的启动汇编、`main`、系统初始化、IRQ、MSP、ST HAL 对象以及原 HAL19 测试对象。独立的 `reset19.ld` 在 `0x08000000` 保留 179 项向量，复位代码、其余程序及 `.data` 装载源放在 `0x08080000` 及以上的模型专用地址，超出本型号 512 KiB Flash。临时链接结果仅供模型执行，结果目录只有两个 JSON。
+2. 从实际向量取 MSP 和入口，在 Unicorn 中执行生成的 `Reset_Handler`、`ExitRun0Mode`、`SystemInit`、拷贝和清零循环、newlib 初始化及原 `main`。在 `__libc_init_array` 入口核对逐字读写、指令 PC 和内存内容。每路五次启动各复制 30 个 32 位字并清零 1,244 个字。确认生成工程已到达成功空循环，再由模型显式调用测试入口 `hal_prepare` 和 `hal_service`，保留 SP、HAL 句柄和寄存器。原生成代码不会自行跳转到测试入口。
+3. 使用同一 CPU、SRAM 和 C 控制端执行四次复位。模型恢复 CPU 上下文与合成外设复位值，保留全部 SRAM、DDR 及对端租约。分别校验启动汇编清除的控制状态和固件绑定清除的 45,056 B 有效位图。宿主按帧重建 262,144 B AXI 池、98,304 B DTCM 池、位图、RX 环和 TX 缓冲，核对四次复位前所有字节的摘要。旧结果仍在本地内存，未重新初始化的读取返回 HAZARD。
+
+#### 实测边界
+
+- 每路 83 条 MCU 与控制端记录，实际串口路径接收 3,273 B，完成 53 次应答。另一次在 TX DMA 已启动且尚余 52 B 时复位，一次在 MDMA 传输中断开。RX0、RX2 的接收环回绕各经真实向量 27、29 运行一次。中断由模型按向量表调用，未模拟电气时序或完整 NVIC 仲裁。
+- 未安装模型授权时，LOAD 在发出 OSPI 指令前失败。授权后通过 C 对端 PREFETCH、M7 的 LOAD 与 LOAD_ASYNC、WAIT、F32 GEMV、STORE 和对端 FLUSH，将两个 F32 读回为 `9.0`、`10.0`，小端字节为 `0000104100002041`。成功 STORE 重放 32 次，未重复提交。
+- 第一次运行中复位保留 31 B 已解析前缀和 DMA 中尚未消费的 21 B，复位后单独重送尾部没有应答。旧重试返回 SEQUENCE，旧授权不沿用。异常 STORE 只搬运 7/8 B，重试不会重发，FLUSH 失败，逐字节探测 8 B 全部不可见。末次复位发生在 MDMA 已启动、尚未交付字节时，C 对端仍持有第 5 代窗口 7 的租约，拒绝 FLUSH、下一代 RESET 及结果读取。测试中没有替对端承认完成或模拟回收成功。
+- 这些实验只验证隔离测试镜像和 C 对端的行为。真实供电、引脚、电气时序、物理复位保留范围、真实片选命令及授权和异常回收协议仍需独立实物与协议证据。
+
+#### 复建
+
+需要既有 Linux 套件、GNU Arm 工具链、锁定的 Unicorn wheel 和 bwrap。测试不启动 CubeMX。设置 `SIANT_TEST_FIRMWARE`、`SIANT_FW_ST_ROOT`、`SIANT_FW_UNICORN_WHEEL` 和 `SIANT_H723_SUITE` 后可按 CTest 名称选择。下列命令的输出目录需尚不存在，复核时只读报告并重新构建、执行与逐字节比较。
+
+```sh
+st=/home/ryan/SiANT_Sim/out/st
+suite="$st/h723ze-suite-v3"
+wheel=/home/ryan/SiANT_Sim/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+set -- --st-root "$st" --suite "$suite" --wheel "$wheel"
+python3 -B tests/firmware/port/test_reset19.py "$@" --output build/reset19-report
+python3 -B tests/firmware/port/test_reset19.py "$@" --verify build/reset19-report
+```
