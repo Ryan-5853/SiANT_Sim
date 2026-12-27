@@ -42,6 +42,17 @@ if(SIANT_PAIRED_SWEEP_DIR AND SIANT_PAIRED_BASELINE_DIR)
     set_tests_properties(p6.paired_scan_evidence PROPERTIES LABELS "p6;model-assets" TIMEOUT 300)
 endif()
 
+add_test(NAME p6.ospi_sensitivity
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/ospi_scan.py")
+set_tests_properties(p6.ospi_sensitivity PROPERTIES LABELS "p6;offline" TIMEOUT 90)
+set(SIANT_OSPI_SENSITIVITY_DIR "" CACHE PATH "Optional Linux OSPI sensitivity evidence")
+if(SIANT_OSPI_SENSITIVITY_DIR)
+    add_test(NAME p6.ospi_sensitivity_evidence
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/experiments/ospi_sensitivity.py"
+                --check "${SIANT_OSPI_SENSITIVITY_DIR}")
+    set_tests_properties(p6.ospi_sensitivity_evidence PROPERTIES LABELS "p6;model-assets" TIMEOUT 180)
+endif()
+
 add_executable(siant-qwen-test qwen.cpp)
 add_executable(siant-qwen-device-test qwen_device.cpp)
 target_link_libraries(siant-qwen-device-test PRIVATE siant_qwen_device)

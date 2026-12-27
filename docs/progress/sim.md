@@ -381,3 +381,48 @@ ctest --test-dir build/release --no-tests=error -R '^p3\.arbitration_grid$' -V
 - [组合测试](../../tests/simulator/arbitration_grid.cpp) 覆盖 1、2、4 节点，2 档换向时间，4 档 Host 派发时间，23 个超时边界，0、1、3 次重发上限和 3 种丢包策略。`drop_every` 为 0 表示不丢包，1 或 2 表示丢弃每批或每个偶数批次的首份应答。失败时打印六项复现参数。
 - 按帧、指令和传输事件分别核对字节数、重复执行、最晚完成时刻和已提交输出。独立计算每条物理链路和 CPU 的服务时间，检查同一资源的区间互斥。要求 1,826 组成功、3,142 组按预算超时，并单独检查上文第 16 批的同刻取消场景。
 - Linux Release 相关回归 13/13，Debug 启用 ASan 和 UBSan 后 9/9。两种构建均得到 45,959 帧请求、38,281 帧应答、3,556 次重复应答、3,102 次运行中合并、21,452 次 Host 派发与 24,804 次传输启动。将相同测试链接到修复前的仿真库，能定位第 16 批在 34,960 ns 的 WINDOW 误报。
+
+## P6 补充实验，H723ZE 两路 Linux 工程的 OSPI1 带宽敏感性
+
+[实验脚本](../../tools/experiments/ospi_sensitivity.py) 只读 Linux 生成归档，按原始文件字节核对 `verify-clocks.json` 所指 `acceptance.json` 的 SHA-256。两路 RX0、RX2 各自绑定资源报告、IOC 与源树摘要、BIN 构建摘要、合成启动探测和时钟报告。两份报告均给出 OCTOSPIM P1 IO0–7、CLK、NCS，MDMA 通道 0 请求 22。假设 HSE 25 MHz，PLL1 的 M/N/P 为 5/104/1，CPU 520 MHz，D1HCLK 260 MHz，DCR2 分频字段为 3，故名义 OSPI1 时钟为 65 MHz。
+
+**边界**　Linux 归档仅验证生成资源与合成 MMIO。若按八线 SDR 每拍 8 bit，纯数据相位上界为 65,000,000 B/s。效率档只缩放这个上界，实际协议、等待周期、电气性能、外设带宽及功耗均未实测。原 64 MB/s 来自 80 MHz 假设的 80%，折合此处名义上界的 98.46%。保留它作历史对照，未修改硬件档、验收阈值或板卡映射。
+
+四节点 SmolLM2-135M W8A8 使用 `full`、固定提示 ID `[504, 3575, 282, 4649, 314]`，贪心生成 4 个 token，逐节点双 64 KiB 窗口，归一化权重常驻。分别固定 pipeline 与 paired，只改变每节点的 `data.bandwidth_Bps`。沿用 3 Mbaud、共享 320 MB/s DDR、单路控制口及数据口启动 2,000 ns、换向 500 ns。TTFT 自已加载模型的首次模拟运行起算，包含模拟 Host 读取、采样，不含分词和权重加载。稳态取 3 除以第 1 至第 4 个生成 token 的秒数。
+
+|每节点 MB/s（十进制）|调度|TTFT 秒|稳态 token/s|UART 峰值 %|DMA 峰值 %|CPU 峰值 %|共享 DDR %|窗口占用 %|
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+|64 历史|pipeline|9.178239|0.545706|51.06|30.79|7.64|24.03|39.76|
+|64 历史|paired|7.433480|0.674009|42.56|37.73|9.37|29.46|61.00|
+|65 上界|pipeline|9.134698|0.548314|51.31|30.47|7.68|24.14|39.71|
+|65 上界|paired|7.426439|0.674653|42.60|37.18|9.37|29.49|60.81|
+|52 假设 80%|pipeline|9.831449|0.509360|47.67|35.33|7.13|22.43|40.39|
+|52 假设 80%|paired|8.074824|0.620329|39.18|42.69|8.62|27.12|61.32|
+|32.5 假设 50%|pipeline|11.921791|0.419868|39.30|46.50|5.88|18.49|41.96|
+|32.5 假设 50%|paired|10.140833|0.493673|31.19|54.27|6.86|21.59|62.03|
+|16.25 假设 25%|pipeline|17.433132|0.286944|26.87|63.46|4.02|12.64|44.46|
+|16.25 假设 25%|paired|15.656099|0.319518|20.20|70.17|4.44|13.98|62.98|
+
+- 表中 UART、DMA、CPU 峰值取各节点全程忙碌时间占比的最大值，各列可能来自不同节点且允许重叠。原始表另给四节点平均值和共享控制口占用。各点 AXI / DTCM 最高用量均为 258,944 / 2,368 B。
+- 将 64 降至 52 MB/s，pipeline 稳态下降 6.66%，paired 下降 7.96%。paired 相对 pipeline 的稳态增益由 23.51% 缩至 21.79%，在 16.25 MB/s 时为 11.35%。52 MB/s 时 paired 的 DMA 峰值超过 UART。仅凭这一占用排序无法归因，增益只适用于此工作负载、带宽假设与调度组合。
+- Linux Release 核心 `d5df46f`，本次输出 `runs/ospi-sensitivity-d5df46f-01` 约 140 MiB。10 点合计 943,620 批，独立有序 CPU 对照 11,765,760 个 binary32，逐位差异 0，均生成 `[260, 3575, 282, 260]`。两条 64 MB/s 结果的总时、首 token 时间、批数、MCU 请求帧数、AXI 峰值和账本 SHA-256 与[原 53 点记录](../../tests/simulator/paired_w8_reference.csv)一致。
+- `ospi.json` 和 `metrics.csv` 保存十项指标与摘要。每组保存逐位置数值和 CPU 核验记录。仅流式累计批次 SHA-256，无法逐帧重放。`--check` 重算归档绑定、输入和已存数值证据的摘要，无需权重或 NumPy，亦不重新推理。可额外提供原始归档双向复核。
+
+在已有 Linux 构建和只读模型资产的环境运行。以下 `assets` 指向资产所在仓库，`out` 必须是新目录。复核已有结果时直接设置 `out` 后执行最后三条命令。
+
+```sh
+assets=/home/ryan/SiANT_Sim
+build=build/ospi-sensitivity-d5df46f/release
+out="$PWD/runs/ospi-sensitivity-recheck-01"
+suite="$assets/out/st/h723ze-suite-v3/acceptance.json"
+clocks="$assets/runs/lab-h723-v3/verify-clocks.json"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+nice -n 12 "$assets/build/model-venv/bin/python" -B tools/experiments/ospi_sensitivity.py \
+  --acceptance "$suite" --clocks "$clocks" --simulator "$build/bin/siant-sim" \
+  --images "$assets/out/models/93efa2f097d5" --jobs 1 --output "$out"
+python3 -B tools/experiments/ospi_sensitivity.py --check "$out" --acceptance "$suite" --clocks "$clocks"
+cmake -S . -B "$build" -DSIANT_OSPI_SENSITIVITY_DIR="$out"
+ctest -j1 --test-dir "$build" --no-tests=error -R '^p6\.(ospi_sensitivity(_evidence)?|paired_scan)$' --output-on-failure
+```
+
+默认 `p6.ospi_sensitivity` 不需要模型或 Linux 归档，覆盖双路绑定、摘要过期、重新绑定后的单路错误、参数与目录拒绝、计时和占用边界。设置 `SIANT_OSPI_SENSITIVITY_DIR` 后再注册 `p6.ospi_sensitivity_evidence`。本轮两项与 `p6.paired_scan` 共 3/3 通过。
