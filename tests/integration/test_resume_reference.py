@@ -40,6 +40,23 @@ class Reference(unittest.TestCase):
             with self.subTest(past=past, n=n), self.assertRaises(ValueError):
                 ref.interval(past, n)
 
+    def test_terminal_digest_is_not_a_packet(self):
+        class Zeros:
+            def __len__(self):
+                return 512*588288
+
+            def __getitem__(self, section):
+                if section.stop > len(self):
+                    raise IndexError
+                return bytes(section.stop-section.start)
+
+        self.assertEqual(len(ref.kv_rows(Zeros(), 512, 1)), 512*90*256)
+        for past in (-1, True, 513):
+            with self.assertRaisesRegex(ValueError, "history length"):
+                ref.kv_rows(Zeros(), past, 0)
+        with self.assertRaisesRegex(ValueError, "decoder interval"):
+            ref.packet(Zeros(), "canonical-w4a8", {}, 512)
+
     def test_zero_and_shape(self):
         src = ref.decode(b'[-0,-0.0,0,0.0]')
         self.assertEqual(struct.pack("<4f", *src), b"\0\0\0\x80"*2 + bytes(8))

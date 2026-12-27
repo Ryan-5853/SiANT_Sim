@@ -325,6 +325,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME integration.resume_reference
         COMMAND "${Python3_EXECUTABLE}" -B "${suite}/test_resume_reference.py")
     set_tests_properties(integration.resume_reference PROPERTIES LABELS "p7;fw-replay;integration" TIMEOUT 30)
+    add_test(NAME integration.resume_accounting
+        COMMAND "${Python3_EXECUTABLE}" -I -B -S "${suite}/test_check_resume.py")
+    set_tests_properties(integration.resume_accounting PROPERTIES LABELS "p7;fw-replay;integration" TIMEOUT 30)
+    if(SIANT_FEEDBACK_RUNS AND SIANT_CONTEXT_GREEDY_DIR AND SIANT_MODEL_DIR
+       AND TARGET siant-fw-resume-plan AND TARGET siant-fw-replay)
+        add_test(NAME integration.resume_c
+            COMMAND "${Python3_EXECUTABLE}" -I -B -S "${suite}/test_check_resume.py"
+                --build "${CMAKE_BINARY_DIR}" --driver "$<TARGET_FILE:siant-fw-replay>"
+                --manifest "${SIANT_MODEL_DIR}/w4a8/manifest.json"
+                --greedy "${SIANT_CONTEXT_GREEDY_DIR}" --runs "${SIANT_FEEDBACK_RUNS}")
+        set_tests_properties(integration.resume_c PROPERTIES
+            LABELS "p7;fw-replay;model-assets;integration" TIMEOUT 600 RUN_SERIAL TRUE)
+    endif()
     add_test(NAME integration.feedback_512_guards
         COMMAND "${Python3_EXECUTABLE}" -B "${suite}/test_firmware_512.py" --source "${PROJECT_SOURCE_DIR}")
     set_tests_properties(integration.feedback_512_guards PROPERTIES

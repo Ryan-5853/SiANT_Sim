@@ -175,7 +175,8 @@ def interval(past, steps=1):
 
 def kv_rows(raw, past, which):
     """Gather [layer, kv_head, history_position, channel] from DDR readbacks."""
-    interval(past)
+    # A terminal digest is valid at row 512, but it cannot start another packet.
+    need(type(past) is int and 0 <= past <= LIMIT, "bad history length")
     need(type(which) is int and which in (0, 1), "K or V expected")
     need(len(raw) >= past*ROW, "short history")
     data = bytearray()
