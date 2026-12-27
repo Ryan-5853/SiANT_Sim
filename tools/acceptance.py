@@ -148,6 +148,7 @@ def run(args):
         require(settings.keys() == required_keys, "the custom profile must cover the full Linux lab input set")
         summary["inputs_sha256"] = digest(profile)
         flags.append("-DCMAKE_BUILD_TYPE=Release")
+        flags.append("-DSIANT_STREAM_PLAN_SHA256=2797ba59470d69fab3128b5a2cb789984bd0b5ec00b663ed1a4c4dac9d323cd6")
         for key, value in settings.items():
             if key.startswith("SIANT_WEBUI_"):
                 env[key] = value
@@ -177,6 +178,7 @@ def run(args):
                     "integration.feedback_512_guards", "integration.feedback_512_prefix",
                     "firmware.resume", "firmware.resume_mmio", "firmware.steady", "firmware.ospi_reset19", "firmware.ospi_handoff19",
                     "p6.stream_timing", "integration.stream_comparison",
+                    "p6.stream_timing_evidence", "integration.stream_archive",
                     "firmware.vector_feedback19", "firmware.limit19", "firmware.auto19",
                     "integration.autoboot_limits", "firmware.steady_mmio",
                     "integration.board_sensitivity", "integration.board_sensitivity_archive",

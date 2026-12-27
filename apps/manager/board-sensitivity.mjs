@@ -4,7 +4,7 @@ import { hasEntry, inChild, nonnegative, parseObject, readBytes } from './report
 
 // Register only the released summary. Everything else must be bound both to
 // its original bytes and to the existing stream Timing and host C reports.
-const sensitivitySha256 = null;
+const sensitivitySha256 = '5581564098a66a6cf7c38c91d1df470724ef6ced7eefebbfbe87483255e0c613';
 const archive = '0fbcf98';
 const schema = 'siant-board-sensitivity-1';
 const oldSummary = '5fe923ebec4aa32894b99b179ce4711f36e5ba0a550d692003d292faff9135b6';

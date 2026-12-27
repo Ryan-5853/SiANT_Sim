@@ -3,7 +3,7 @@ import { hasEntry, inChild, parseObject, readBytes } from './report-files.mjs';
 
 // Lock the independently audited file only when its exact bytes are published.
 // No environment or HTTP input can provide a trusted hash.
-const comparisonSha256 = null;
+const comparisonSha256 = '4bb19551c3552e601a6f1d90fb9b2e3c1e4c6b79e9ed950592a55e9b1727493a';
 const revision = 'f5277be95690e25094640a3f3a456d3558ae6075';
 const archive = revision.slice(0, 7);
 const models = ['canonical-w4a8','canonical-w8a8','canonical-f32'];

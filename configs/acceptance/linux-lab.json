@@ -33,7 +33,8 @@
     "QWEN_W8A8_DIR": "out/models/qwen-decoder-w8a8-v1",
     "REFERENCE_PYTHON": "build/model-venv/bin/python",
     "ROW_FIT_DIR": "out/models/smollm2-w4-row-v1",
-    "SENSITIVITY_DIR": "runs/0fbcf98"
+    "SENSITIVITY_DIR": "runs/0fbcf98",
+    "STREAM_TIMING_DIR": "runs/f5277be/timing"
   },
   "web": {
     "ALIGNMENT": "out/st/h723ze-suite-v3/commands",

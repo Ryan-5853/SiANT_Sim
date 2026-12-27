@@ -405,6 +405,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME integration.stream_comparison
         COMMAND "${Python3_EXECUTABLE}" -I -B -S "${suite}/test_stream_comparison.py")
     set_tests_properties(integration.stream_comparison PROPERTIES LABELS "p6;p7;fw-replay;integration" TIMEOUT 30)
+    if(SIANT_STREAM_TIMING_DIR AND SIANT_FEEDBACK_RUNS)
+        add_test(NAME integration.stream_archive
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/review_stream_timing.py"
+                --verify "${SIANT_FEEDBACK_RUNS}/f5277be" --runs "${SIANT_FEEDBACK_RUNS}"
+                --timing "${SIANT_STREAM_TIMING_DIR}"
+                --view-sha256 "4bb19551c3552e601a6f1d90fb9b2e3c1e4c6b79e9ed950592a55e9b1727493a")
+        set_tests_properties(integration.stream_archive PROPERTIES
+            LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 240)
+    endif()
     add_test(NAME integration.generation_review
         COMMAND "${Python3_EXECUTABLE}" -I -B -S "${suite}/test_review_generation.py")
     set_tests_properties(integration.generation_review PROPERTIES LABELS "p7;fw-replay;integration" TIMEOUT 30)
