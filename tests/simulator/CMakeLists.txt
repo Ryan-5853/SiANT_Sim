@@ -21,6 +21,16 @@ if(SIANT_MODEL_DIR)
         TIMEOUT 1800 RUN_SERIAL TRUE)
 endif()
 
+add_executable(siant-feedback-engine feedback_engine.cpp)
+target_link_libraries(siant-feedback-engine PRIVATE siant_core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant-feedback-engine PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+endif()
+add_test(NAME p6.feedback_stream
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/feedback_check.py"
+            "$<TARGET_FILE:siant-feedback-engine>" "$<TARGET_FILE:siant-export-replay-engine>")
+set_tests_properties(p6.feedback_stream PROPERTIES LABELS "p6;replay" TIMEOUT 180)
+
 add_test(NAME p6.paired_scan
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/paired_scan.py"
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-sim" "missing" "Sweep.matrix" "Sweep.invalid")

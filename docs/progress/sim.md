@@ -426,3 +426,22 @@ ctest -j1 --test-dir "$build" --no-tests=error -R '^p6\.(ospi_sensitivity(_evide
 ```
 
 默认 `p6.ospi_sensitivity` 不需要模型或 Linux 归档，覆盖双路绑定、摘要过期、重新绑定后的单路错误、参数与目录拒绝、计时和占用边界。设置 `SIANT_OSPI_SENSITIVITY_DIR` 后再注册 `p6.ospi_sensitivity_evidence`。本轮两项与 `p6.paired_scan` 共 3/3 通过。
+
+## P6 补充验证，按外部输入逐位置生成重放命令
+
+[siant-feedback-engine](../../tests/simulator/feedback_engine.cpp) 是 `BUILD_TESTING` 下的 Linux 测试程序，复用[固定前缀导出器](../../tests/simulator/export_replay.cpp)的[命令编码与检查点读取](../../tests/simulator/replay_stream.hpp)。每次请求只调用一次现有 `Session::submit`，保留同一会话的 KV、端点序列和窗口代次。生成端提供 C++ 预期字节，下一位置的 token 由外部控制器从固件实际返回的 logits 确定。生成端不采样，也不将命令行序列化顺序作为吞吐证据。
+
+```sh
+build=build/feedback-4ece094-01/release
+cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+nice -n 12 cmake --build "$build" --parallel 1 --target siant-feedback-engine siant-export-replay siant-sim
+nice -n 12 ctest -j1 --test-dir "$build" --no-tests=error -R '^p6\.(feedback_stream|export_tiny)$' --output-on-failure
+engine="$PWD/$build/bin/siant-feedback-engine"
+work=$(mktemp -d "$build/feedback.XXXXXX")
+(cd "$work" && printf 'prefill 63\ndecode 0\nstop\n' | "$engine" tiny-dense w8a8 pipeline stream -) > "$work.jsonl"
+```
+
+- 参数依次为模型、精度、调度、`stream`、映像。Tiny Dense 和 Tiny Zero 的模型名为 `tiny-dense`、`tiny-zero`，映像填 `-`。`smollm2` 要求外部控制器先验证清单与映像，再传入普通映像文件绝对路径。支持 `f32`、`w8a8`、`w4a8` 和 `pipeline`、`paired`，四节点各双窗。
+- 在空工作目录先写完并关闭 `layout.json`。标准输出的首行 `ready` 给出本地对象、词表大小和 logits 的 DDR 起始偏移，随后是 REPORT、RESET、分块 W 命令和 `seeded`。命令行沿用 `command`、`expected`、`label`。引擎不创建 `replay.jsonl`。
+- 输入每行以 LF 结束，首位必须 `prefill ID`。进入 `decode ID` 后禁止返回 prefill。每位置写出真实事务及所有 R 检查点后才发送 `position`，其中计数从会话开始累计。各阶段标记立即刷新。`stop` 可在任一已完成边界退出，包括零位置，返回 `done`。非法参数、越界、截断行及未收到 stop 的 EOF 均以非零码退出，诊断仅写入标准错误。
+- 上例只验证接口，两位置产生 1,474 条命令、1,384 个工作批次，写入初值 23,936 B，读回检查点 3,584 B。[交互测试](../../tests/simulator/feedback_check.py) 在两种 Tiny、三种精度、两种调度的 12 组组合中逐位置逐字节对照固定导出，另验证非法输入和 16/17 位置边界。Release 的新旧两项 CTest 均通过。另外对照重构前可执行文件，Tiny 的两种模型、三种精度、五种旧调度和三种归一化策略共 90 组，两位置固定输入下控制台输出、布局和重放文件全部逐字节一致。本轮仅验证生成侧，未运行实模推理或实板。
