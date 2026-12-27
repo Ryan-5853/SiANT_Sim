@@ -8,6 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"tools"/"reference"))
+from smollm2_interventions import ORDER, TORCH_ROOT, nearest_root, variants, verify_counts
 from smollm2_provenance import trace, wire
 from smollm2_residual import projection_key, split
 
@@ -58,6 +59,42 @@ def run(rows, plan, steps, diff):
     if digest != hashlib.sha256(raw).hexdigest():
         raise AssertionError("ledger hash")
     return diff["producer"]
+
+
+class GraphControls(unittest.TestCase):
+    def test_nearest_binary32(self):
+        self.assertTrue(nearest_root(1.0, 1.0))
+        self.assertTrue(nearest_root(2.0, 1.4142135381698608))
+        self.assertFalse(nearest_root(2.0, 1.4142136573791504))
+        self.assertFalse(nearest_root(1.0, 1.0+2**-23))
+        with self.assertRaises(ValueError):
+            nearest_root(1.0, 1.0+2**-25)
+        for x in (0, -1, float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                nearest_root(x, 1.0)
+
+    def test_halfway_even(self):
+        # Construct the exact squares of midpoints between consecutive floats.
+        for i in range(4):
+            lo, hi = 1.0+i*2**-23, 1.0+(i+1)*2**-23
+            x = ((lo+hi)/2)**2
+            self.assertEqual(nearest_root(x, lo), i % 2 == 0)
+            self.assertEqual(nearest_root(x, hi), i % 2 == 1)
+
+    def test_scheduled_variants(self):
+        choices = variants()
+        self.assertEqual(len(set(choices)), len(choices))
+        self.assertEqual((choices[0], choices[-1]), ((), TORCH_ROOT))
+        for field in ORDER:
+            self.assertIn(tuple(x for x in ORDER if x != field), choices)
+        counts = dict(linear=7*30+1, rms=2*30+1, silu=30, table=1, attention=30)
+        for selected in (ORDER, TORCH_ROOT):
+            verify_counts(selected, counts)
+            for name, value in (("rms", 60), ("linear", 210), ("table", True), ("attention", 31)):
+                with self.assertRaises(ValueError):
+                    verify_counts(selected, dict(counts, **{name: value}))
+        with self.assertRaises(ValueError):
+            verify_counts((), {"linear": 1})
 
 
 class Residual(unittest.TestCase):
