@@ -170,7 +170,8 @@ if(SIANT_TEST_FIRMWARE)
             --driver "$<TARGET_FILE:siant-fw-replay>"
             --exporter "${CMAKE_BINARY_DIR}/bin/siant-export-replay")
         if(SIANT_FW_BUILD_TESTS AND SIANT_FW_ST_ROOT AND SIANT_FW_UNICORN_WHEEL)
-            add_test(NAME integration.feedback_arm COMMAND "${Python3_EXECUTABLE}" -B ${feedback_args}
+            add_test(NAME integration.feedback_arm COMMAND "${Python3_EXECUTABLE}" -B
+                "${suite}/check_feedback_matrix.py" ${feedback_args}
                 --model tiny-dense --precision w8a8 --schedule pipeline --transport all
                 --st-root "${SIANT_FW_ST_ROOT}" --wheel "${SIANT_FW_UNICORN_WHEEL}")
             set_tests_properties(integration.feedback_arm PROPERTIES
