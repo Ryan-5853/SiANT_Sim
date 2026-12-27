@@ -1075,3 +1075,27 @@ python3 -B tests/firmware/port/test_handoff19.py "$@" --verify build/handoff19-r
 ```
 
 在 Linux 试验目录分别改动两路的引导、节点、报文、缓冲、有效位、MDMA 位置、提交、对照结果及租约状态等，每路 36 项均被外层校验拒绝。另在副本上把最后一段搬运字节从 8 改为 7 并同步总表摘要，完整重建仍拒绝该副本。
+
+### HAL19 分段续跑的可选 MMIO 观察
+
+原有 `resume_hal19.py`、`resume_entry.py` 与历史 hooks 报告保持不变。独立入口 `resume_mmio.py` 只接受 HAL、RX0 或 RX2 及显式的 `--mmio audit` 或 `--mmio pages`。同名 Python 模块提供 `prepared(..., mode="hal", mmio="pages")` 和 `prepared(..., mode="hal", mmio="audit")`。每次调用均从头构造四个独立 M7，复用同一批已核验的 Linux 生成对象，保留原解码控制器、隔离、每次 CPU 调用的守护和每段 600 × 位置数的秒数上限。装载权重、恢复历史和解码均占用这份总预算。恢复和单位置另各有 600 秒上限，最迟仍在总截止时刻终止。
+
+- `audit` 用原有寄存器钩子执行，并记录实际访问。`pages` 用 `d9387a0` 的 `steady_mmio.py` 按外设页派发到相同回调，保留原固件指令、MMIO 宽度计数、按序值摘要与末态页摘要。适用范围限于本测试程序观测到的对齐访问。非对齐访问可能被 Unicorn 拆开，见 `firmware.steady_ingress`。两者都不适用于估计实物周期。
+- 原 `siant-fw-resume-v1` 报告新增顶层 `mmio`，只有 `mode`、`nodes`、`runtime_files` 三项。四行 `nodes` 按编号排列，包含 `counts`、`accesses`、`page_state_sha256` 和 `guest_trace_sha256`。观察覆盖启动、恢复和解码。原 `observations.mmio` 仍为 `synthetic`。
+- 原 `runtime_sha256` 仍取全部静态运行文件相对路径与 SHA-256 映射的规范 JSON 摘要，清单存入 `mmio.runtime_files`。与原入口相比，`fixtures/firmware_feedback.py` 存放新适配器 `resume_mmio_entry.py`，另存原始 `fixtures/resume_entry.py`、`fixtures/steady_mmio.py` 以及只含 ASCII 模式名和一个换行的 `fixtures/mmio.txt`。动态配置和输入 KV 不在静态清单中，由原输入报告约束。每一种模式单独建档。复核时需独立指定所用模式和运行物，不能把不同模式的片段拼成同一条执行记录。
+- 仍是无向量的 HAL19 测试 ELF。分段从已有 KV 输入恢复，连续 512 位置试验由 `steady_hal19.py` 从空缓存另行执行。
+
+以下例子沿用前文 Linux 变量。需指定已审核的 `siant-fw-resume-plan`、锁定权重清单、输入目录及从独立来源取得的元数据摘要，输出目录必须尚不存在。
+
+```sh
+python3 -I -B -S tests/firmware/port/resume_mmio.py \
+    --planner "$planner" --manifest "$manifest" --input "$seed" --metadata-sha256 "$seed_sha" \
+    --mode hal --rx 0 --schedule paired --steps 1 --mmio pages \
+    --st-root "$st" --suite "$suite" --wheel "$wheel" --output build/resume-pages-sample
+```
+
+#### 本轮样本和限制
+
+- 从空 KV 开始，canonical W4A8、paired、RX0、pages 完成位置 0。9,586 个解码批次，23,707 段 MDMA，四节点共 3,916,104 次外设事务。588,288 B 读回、下一份 KV、元数据与原 hooks 及 C 档案逐字节相同。检查点摘要为 `c3b1863def65ebc67567f4c50d19c22a7b2bd9d8b1797f0ed165f4354ef3e84c`。按 45 项静态文件重算出 pages 身份 `e30a5f34ec0477a46bc855de6907e988b3f039dcaecba5f080c0ef6b8435d13b`。单独比对后确认与旧 hooks 报告的差别仅为新增观察字段及运行文件摘要。
+- 另在临时目录用同一 RX0 ELF、F32 权重和计划器执行位置 0 的首层。paired 有 526 个工作批次，pipeline 有 716 个。含 GEMV 的批次分别占原路径帧循环时间的约 93% 和 91%。同一核上，paired 的 hooks、audit、pages 帧循环实测 22.39、28.02、17.81 秒，pipeline 分别为 25.81、31.72、21.03 秒。各调度内的完整应答、HAL 和 MDMA 记录相同，audit 与 pages 的 458,957 和 476,959 次外设访问按序摘要及末态页一致。11 个检查点共 13,056 B，与 Full 首层原始读回相同。
+- 首层测量不含编译、权重装载、历史恢复或后续 29 层和输出头，不计为整个 F32 位置的证明，也不能据此外推出长上下文的超时余量。若原路线超时，应保留失败记录，在新目录用明确的运行文件和模式从该组第一段重新执行。

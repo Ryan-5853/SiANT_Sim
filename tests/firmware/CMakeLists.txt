@@ -269,6 +269,9 @@ if(TARGET siant_core)
            COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_resume.py"
                    "$<TARGET_FILE:siant-fw-resume-plan>" "$<TARGET_FILE:siant-fw-replay>")
   set_tests_properties(firmware.resume PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay" TIMEOUT 90)
+  add_test(NAME firmware.resume_mmio
+           COMMAND "${Python3_EXECUTABLE}" -I -B -S "${CMAKE_CURRENT_SOURCE_DIR}/port/test_resume_mmio.py")
+  set_tests_properties(firmware.resume_mmio PROPERTIES LABELS "firmware;offline;fw-runtime;fw-replay" TIMEOUT 30)
   add_executable(siant-fw-steady-plan steady_plan.cpp)
   target_link_libraries(siant-fw-steady-plan PRIVATE siant_core)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
