@@ -305,3 +305,21 @@ if(SIANT_TEST_WEBUI)
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
         LABELS "ui-state;ui-session;ui-jobs;offline" TIMEOUT 180)
 endif()
+
+# The fixed 512-position firmware experiment is opt-in. Normal Linux tests check
+# controller boundaries without an image, CubeMX, a driver, or a target device.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME integration.feedback_512_guards
+        COMMAND "${Python3_EXECUTABLE}" -B "${suite}/test_firmware_512.py" --source "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(integration.feedback_512_guards PROPERTIES
+        LABELS "p7;fw-replay;integration" TIMEOUT 30)
+    if(SIANT_TEST_FIRMWARE AND TARGET siant-fw-replay AND TARGET siant-export-replay
+       AND SIANT_REFERENCE_PYTHON AND SIANT_MODEL_DIR)
+        add_test(NAME integration.feedback_512_prefix
+            COMMAND "${SIANT_REFERENCE_PYTHON}" -B "${suite}/check_feedback_512.py"
+                --build "${CMAKE_BINARY_DIR}" --manifest "${SIANT_MODEL_DIR}/w4a8/manifest.json")
+        set_tests_properties(integration.feedback_512_prefix PROPERTIES
+            LABELS "p7;fw-replay;model-assets;integration" TIMEOUT 900 RUN_SERIAL TRUE
+            ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+    endif()
+endif()
