@@ -177,7 +177,8 @@ def run(args):
                     "integration.feedback_512_guards", "integration.feedback_512_prefix",
                     "firmware.resume", "firmware.steady",
                     "firmware.steady_mmio", "p5.f32_rows", "p5.f32_rows_m7", "integration.feedback_routes_archive",
-                    "integration.resume_reference", "integration.resume_accounting", "integration.resume_c"}
+                    "integration.resume_reference", "integration.resume_accounting", "integration.resume_c",
+                    "firmware.steady_ingress", "integration.generation_review"}
         require(required <= names, f"missing lab tests {sorted(required-names)}")
     xml = output/"ctest.xml"
     step("ctest", [*cli, "--output-on-failure", "--no-tests=error", "--output-junit", xml,

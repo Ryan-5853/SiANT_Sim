@@ -325,6 +325,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME integration.resume_reference
         COMMAND "${Python3_EXECUTABLE}" -B "${suite}/test_resume_reference.py")
     set_tests_properties(integration.resume_reference PROPERTIES LABELS "p7;fw-replay;integration" TIMEOUT 30)
+    add_test(NAME integration.generation_review
+        COMMAND "${Python3_EXECUTABLE}" -I -B -S "${suite}/test_review_generation.py")
+    set_tests_properties(integration.generation_review PROPERTIES LABELS "p7;fw-replay;integration" TIMEOUT 30)
     add_test(NAME integration.resume_accounting
         COMMAND "${Python3_EXECUTABLE}" -I -B -S "${suite}/test_check_resume.py")
     set_tests_properties(integration.resume_accounting PROPERTIES LABELS "p7;fw-replay;integration" TIMEOUT 30)
