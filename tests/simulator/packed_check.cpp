@@ -1,0 +1,189 @@
+#include "check.hpp"
+#include "packed_plan.hpp"
+#include "siant/session.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+
+namespace {
+using namespace siant;
+using namespace siant::llama;
+const Options options{4,128,128,Strategy::paired,2,NormPolicy::stream};
+
+template<class F> void rejected(F f) {
+    try { f(); }
+    catch (const std::invalid_argument&) { return; }
+    throw std::runtime_error("invalid packed experiment was accepted");
+}
+
+void limits(const Layout& l) {
+    for (auto m : {tiny("tiny-dense",Precision::w4a8), smollm2(Precision::f32), smollm2(Precision::w8a8)})
+        rejected([&]{ packed_layout(m,options,{}); });
+    for (int choice = 0; choice < 6; ++choice) {
+        auto o = options;
+        if (choice == 0) o.nodes = 2;
+        if (choice == 1) o.strategy = Strategy::pipeline;
+        if (choice == 2) o.norms = NormPolicy::resident;
+        if (choice == 3) o.block = 64;
+        if (choice == 4) o.tile_rows = 112;
+        if (choice == 5) o.windows_per_node = 1;
+        rejected([&]{ packed_layout(l.model,o,{}); });
+    }
+    for (int choice = 0; choice < 5; ++choice) {
+        Hardware h;
+        if (choice == 0) h.data.bytes_per_second = 51'999'999;
+        if (choice == 1) h.baud *= 2;
+        if (choice == 2) h.records = 15;
+        if (choice == 3) h.storage.window_bytes = 65087;
+        if (choice == 4) h.pools.dtcm_bytes = l.peak_dtcm-1;
+        rejected([&]{ packed_layout(l.model,options,h); });
+    }
+    std::vector<Size> gens(8);
+    for (int choice = 0; choice < 4; ++choice) {
+        auto bad = l;
+        if (choice == 0) bad.locals[1].region = bad.locals[0].region;
+        if (choice == 1) --bad.locals.back().region.size;
+        if (choice == 2) ++bad.tensors[0].region.address;
+        if (choice == 3) --bad.tensors.back().region.size;
+        rejected([&]{ packed_plan_step(bad,{},0,504,gens); });
+    }
+    rejected([&]{ packed_plan_step(l,{},512,504,gens); });
+    rejected([&]{ packed_plan_step(l,{},0,49152,gens); });
+    gens[3] = UINT32_MAX;
+    rejected([&]{ packed_plan_step(l,{},0,504,gens); });
+}
+
+void boundaries(const Layout& l) {
+    std::vector<Size> gen(8);
+    for (Size p : {0,127,128,255,256,383,384,511}) {
+        Hardware hw;
+        if (p%2) hw.data.bytes_per_second = 52'000'000;
+        const auto plan = packed_plan_step(l,hw,p,49151,gen);
+        EQ(plan.batches.size(),8386+270*(p/128));
+        Size full = 0, mcus = 0;
+        std::vector<Size> q, gate, down, unpack;
+        for (std::size_t i = 0; i < plan.batches.size(); ++i) {
+            const auto& b = plan.batches[i];
+            const auto& m = plan.marks[i];
+            CHECK(!b.records.empty() && b.records.size() <= max_records);
+            for (auto parent : b.predecessors) CHECK(parent && parent <= i);
+            if (b.endpoint >= 128) continue;
+            ++mcus;
+            full += b.records.size() == 16;
+            if (m.layer != 0 || b.endpoint) continue;
+            for (const auto& op : b.records) {
+                if (op.op == Op::unpack4) unpack.push_back(op.a[2]);
+                if (!is_load(op.op) || (op.a[0] != l.local("W").address &&
+                                        op.a[0] != l.local("W_next").address)) continue;
+                if (m.stage == "q_proj") q.push_back(op.a[3]);
+                if (m.stage == "gate_proj") gate.push_back(op.a[3]);
+                if (m.stage == "down_proj") down.push_back(op.a[3]);
+            }
+        }
+        EQ(mcus,2577+90*(p/128));
+        EQ(full,120u);
+        CHECK(q == (std::vector<Size>{41472}));
+        CHECK(gate == (std::vector<Size>{65088,65088,65088,25920}));
+        CHECK(down == (std::vector<Size>{32256,32256,46080}));
+        CHECK(unpack == (std::vector<Size>{113,31,96,113,31,113,113,113,113,113,113,90,42,42,42,18}));
+        gen = plan.generations;
+    }
+}
+
+void corrupt(const Layout& l) {
+    const std::vector<Size> gen(8);
+    const auto raw = plan_step(l,{},0,504,gen);
+    const auto next = packed::transform(l,{},raw,gen);
+    const auto first = [](const Program& p, std::string_view stage) {
+        std::size_t i = 0;
+        while (p.marks.at(i).stage != stage) ++i;
+        return i;
+    };
+    {
+        auto bad = raw;
+        const auto q = first(raw,"q_proj");
+        ++bad.batches.at(q+1).records.at(0).a[2];  // correct ticket, shifted weight request
+        rejected([&]{ packed::transform(l,{},bad,gen); });
+        bad = raw;
+        bad.batches.at(first(raw,"k_proj")).predecessors = {static_cast<Size>(q+1)};
+        rejected([&]{ packed::transform(l,{},bad,gen); });
+        bad = raw;
+        ++bad.batches.front().records.front().a[1];
+        rejected([&]{ packed::transform(l,{},bad,gen); });
+    }
+    for (int error = 0; error < 7; ++error) {
+        auto bad = next;
+        const auto packet = std::ranges::find_if(bad.batches,
+            [](const auto& b){ return b.records.size() == 16; });
+        CHECK(packet != bad.batches.end());
+        auto& records = packet->records;
+        EQ(records[0].op,Op::load_async);
+        EQ(records[1].op,Op::unpack4);
+        EQ(records[4].op,Op::unpack4);
+        EQ(records[7].op,Op::wait);
+        if (error == 0) records[4].a[1] = records[1].a[1]; // legal local address, wrong weights
+        if (error == 1) records[1].a[1] = records[0].a[0]; // not visible until WAIT
+        if (error == 2) ++records[4].a[2];                  // truncated last byte
+        if (error == 3) ++records[0].a[2];                  // stale generation
+        if (error == 4) records[7] = {};                    // unresolved completion
+        if (error == 5) records.push_back({});              // seventeenth record
+        if (error == 6) std::swap(records[2],records[3]);   // changed arithmetic order
+        rejected([&]{ packed::equivalent(l,raw,bad,gen); });
+    }
+}
+
+// A sparse, length-only input is usable only by this test's Timing session.
+// Neither model values nor checkpoints are asserted here.
+void loss(const Layout& l) {
+    const auto image = std::filesystem::path("length-only");
+    CHECK(!std::filesystem::exists(image));
+    {
+        std::ofstream out(image,std::ios::binary);
+        out.seekp(static_cast<std::streamoff>(l.image_bytes-1));
+        out.put('\0');
+        CHECK(out.good());
+    }
+    Session session(l,{},{},false,image);
+    EQ(session.start().status,Status::ok);
+    auto drop = [](bool recover) {
+        return [=](Size, const LogicalBatch& b) -> ReplyFilter {
+            if (b.records.size() != 16) return {};
+            return [=](std::uint64_t attempt,Bytes&){ return recover && attempt > 1; };
+        };
+    };
+    auto a = session.submit(504,"prefill",drop(true));
+    EQ(a.schedule.status,Status::ok);
+    Size repeated = 0;
+    for (std::size_t i = 0; i < a.program.batches.size(); ++i) {
+        const auto& b = a.program.batches[i];
+        if (b.records.size() != 16) continue;
+        const auto& tx = a.schedule.transactions.at(i);
+        ++repeated;
+        EQ(tx.request_frames,2u);
+        EQ(tx.instructions,16u);
+        EQ(tx.data_read_bytes,b.records[0].a[3]+b.records[8].a[3]);
+    }
+    EQ(repeated,120u);
+    auto b = session.submit(3575,"prefill",drop(false));
+    EQ(b.schedule.status,Status::timeout);
+    EQ(session.past(),1u);
+    CHECK(!session.ready() && b.logits.empty());
+    CHECK(session.valid_cache(true,0,0,0) && session.valid_cache(false,0,0,0));
+    CHECK(!session.valid_cache(true,0,0,1) && !session.valid_cache(false,0,0,1));
+}
+} // namespace
+
+int main() {
+    try {
+        const auto l = packed_layout(smollm2(Precision::w4a8),options,{});
+        limits(l);
+        boundaries(l);
+        corrupt(l);
+        loss(l);
+        return 0;
+    } catch (const std::exception& ex) {
+        std::cerr << ex.what() << '\n';
+        return 1;
+    }
+}

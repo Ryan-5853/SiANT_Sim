@@ -292,11 +292,19 @@ target_link_libraries(siant-packed-plan PUBLIC siant_core)
 add_executable(siant-packed-feedback feedback_engine.cpp)
 target_compile_definitions(siant-packed-feedback PRIVATE make_layout=packed_layout)
 add_executable(siant-packed-run packed_run.cpp)
-foreach(target IN ITEMS siant-packed-feedback siant-packed-run)
+add_executable(siant-packed-check packed_check.cpp)
+add_dependencies(siant-packed-check siant-packed-run siant-packed-feedback)
+foreach(target IN ITEMS siant-packed-feedback siant-packed-run siant-packed-check)
     target_link_libraries(${target} PRIVATE siant-packed-session siant-packed-plan)
 endforeach()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    foreach(target IN ITEMS siant-packed-session siant-packed-plan siant-packed-feedback siant-packed-run)
+    foreach(target IN ITEMS siant-packed-session siant-packed-plan
+                            siant-packed-feedback siant-packed-run siant-packed-check)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
     endforeach()
 endif()
+add_test(NAME p6.packed_load
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/packed_check.py"
+            --check "$<TARGET_FILE:siant-packed-check>" --engine "$<TARGET_FILE:siant-packed-run>"
+            --feedback "$<TARGET_FILE:siant-packed-feedback>")
+set_tests_properties(p6.packed_load PROPERTIES LABELS "p6;offline" TIMEOUT 240)
