@@ -47,7 +47,7 @@ def check_hal(report, rx, suite, images, phases, expected):
             same(node[key], total(field), "HAL node "+str(i)+" "+key)
         # 4 KiB pages on TX from the pinned, 7-position HAL records.
         writes = ((468, 286, 286, 166)[i] + (60 if report["schedule"] == "pipeline" else 0))*report["count"]
-        writes += phases["restore"][str(i)].get("dma_segments", 0)//2
+        writes += phases.get("restore", {}).get(str(i), {}).get("dma_segments", 0)//2
         same(node["hal_state"][3:5], [total("dma_segments")-writes, writes], "read/write segment counts")
         same(node["hal_state"][11], total("instructions")-2, "MCU instruction count")
         check_sha(node["register_trace_sha256"])

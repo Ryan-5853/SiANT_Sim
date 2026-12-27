@@ -2,6 +2,7 @@
 import argparse
 from copy import deepcopy
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_resume as check
+import check_steady as steady
 import resume_accounting as acc
 import resume_reference as ref
 
@@ -94,6 +96,86 @@ class Budgets(unittest.TestCase):
             (("mode",), lambda _: "c"), (("frames",), float), (("observations", "load_bytes"), lambda n: n-1)
         ]), 3)
 
+    def test_snapshot_scope(self):
+        cfg = dict(positions=17, interval=8)
+        self.assertEqual(steady.limits(cfg, None), (17, True))
+        for k in (8, 16, 17):
+            self.assertEqual(steady.limits(cfg, k), (k, False))
+        for k in (0, -8, 1, True, 8.0, 15, 18, 24):
+            with self.assertRaises(ValueError):
+                steady.limits(cfg, k)
+
+    def test_peripheral_evidence(self):
+        info = [dict(counts={"r4": 10, "w4": 3}, accesses=13,
+                     guest_trace_sha256=ref.digest(bytes([k])), page_state_sha256=ref.digest(bytes([k, k])))
+                for k in range(4)]
+        self.assertEqual(steady.mmio_counts(info, None), info)
+        newer = [dict(t, counts={"r4": 11, "w4": 3}, accesses=14, guest_trace_sha256=ref.digest(bytes([k+8])))
+                 for k, t in enumerate(info)]
+        def check_new(data):
+            return steady.mmio_counts(data, info)
+
+        self.assertEqual(reject_mutations(newer, check_new, [
+            ((0, "accesses"), float), ((1, "counts", "w4"), lambda _: -1),
+            ((2, "counts"), lambda _: {"r8": 11, "w4": 3}),
+            ((2, "counts"), lambda _: {"r4": 13, "w4": 1}),
+            ((3, "guest_trace_sha256"), lambda _: info[3]["guest_trace_sha256"]),
+        ]), 5)
+        with self.assertRaises(ValueError):
+            steady.mmio_counts(newer[1:], info)
+
+
+def exercise_steady(build, manifest, driver, work, raw, name, ctx):
+    """Independent process. Keep readers outside the worker's mount namespace."""
+    folder = work/"steady"
+    cmd = [sys.executable, "-BIS", HERE.parent/"firmware/port/steady_hal19.py",
+           "--planner", build/"bin/siant-fw-steady-plan", "--manifest", manifest, "--mode", "c",
+           "--driver", driver, "--schedule", "paired", "--positions", "9", "--interval", "8", "--output", folder]
+    subprocess.run(cmd, check=True, timeout=300)
+    pin = ref.digest((folder/"origin.json").read_bytes())
+
+    def audit(n=None):
+        return steady.audit(raw, name, "c", ctx, folder, pin, stop=n)
+
+    first = audit(8)
+    acc.equal(first["session_complete"], False, "prefix cannot certify session")
+    acc.equal(first["generated"], 4, "prefix token count")
+    final = audit()
+    ref.need(final["session_complete"] and not final["full_context"] and final["restores"] == 0
+             and final["positions"] == 9 and final["generated"] == 5, "nine-step audit")
+    acc.equal(final["planner_sha256"], ref.digest((build/"bin/siant-fw-steady-plan").read_bytes()), "planner")
+    targets = [
+        ("origin.json", ("config", "past")),
+        ("through-007/report.json", ("restores",)),
+        ("through-008/report.json", ("traffic", "decode", "generations_after", 6)),
+        ("through-008/report.json", ("cumulative", "sequences", "0")),
+        ("through-008/report.json", ("cumulative", "batches")),
+        ("through-008/report.json", ("input_id",)),
+        ("report.json", ("snapshots", 1, "past")),
+        ("report.json", ("generated_ids", 3)),
+        ("report.json", ("cumulative", "observations", "dma_segments"))]
+    for filename, path in targets:
+        doc = acc.read_document(folder/filename)
+        original = (folder/filename).read_bytes()
+
+        def rerun(changed):
+            (folder/filename).write_bytes(ref.encode(changed))
+            audit()
+
+        try:
+            reject_mutations(doc, rerun, [(path, lambda v: v+1)])
+        finally:
+            (folder/filename).write_bytes(original)
+    (folder/"report.json").rename(folder/"interrupted.json")
+    ref.need(not audit(9)["session_complete"], "last snapshot alone cannot certify session")
+    try:
+        audit()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("session with missing final proof")
+    print("Continuous C checked all 9 positions and rejected", len(targets)+1, "invalid session records")
+
 
 def regress(build, driver, manifest, greedy, runs):
     # Import the isolated launcher after the independent verifier.
@@ -109,6 +191,8 @@ def regress(build, driver, manifest, greedy, runs):
         work = Path(tmp)
         stream = work/"reference.bin"
         ref.materialize(greedy/name/"full/validation.json", full, stream)
+        with ref.reference(stream, full) as raw:
+            exercise_steady(build, manifest, driver, work, raw, name, ctx)
         with ref.reference(stream, full) as raw, launcher.prepared(
                 planner=planner, manifest=manifest, schedule=schedule, mode="c", driver=driver) as run:
             seed = work/"start"

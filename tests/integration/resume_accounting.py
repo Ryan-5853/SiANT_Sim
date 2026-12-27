@@ -156,12 +156,20 @@ def totals(rows):
     return dict(fields, by_endpoint=rows, mcu_frames=mcu, control_frames=fields["frames"]-mcu)
 
 
-def confirmation(meta, old, short, past, count):
+def confirmation(meta, old, short, past, count, *, steady=False):
     decode = decoding(old, short, past, count)
     phases = dict(startup=startup(), restore=restoration(past), decode=decode)
+    generations, commits = [0]*8, [0]*4
+    if steady:
+        del phases["restore"]
+        if past:
+            # No RESET or staging in a later snapshot. Recompute the exact
+            # generation of every window at the start of this interval.
+            del phases["startup"]
+            _, generations = opcode_budget(old["precision"], old["schedule"], past, sum(p//128 for p in range(past)))
+            prior = decoding(old, short, 0, past)
+            commits = [prior[str(i)]["dma_commits"] for i in range(4)]
     require(set(meta) == set(phases), "phase set")
-    generations = [0]*8
-    commits = [0]*4
     for label, expected in phases.items():
         current = meta[label]
         check_sha(current["request_sha256"])
