@@ -841,3 +841,35 @@ TMPDIR="$work" python3 -B tests/firmware/test_routes.py --wheel "$wheel" \
 逐例比对两版的注入初态，UART、DMA、HAL 句柄和 TX 源的值全部相同。在 `89faa13` 与旧版 v1 样本上，40 个场景都覆盖了 TX 源。EN、TCIE、DMAT、错误 Stream 指针和空句柄这五类共 20 例，在 20 万条指令的观察窗口内未报告故障。4 个原生镜像的 RX/TX 都缺少 DMA_SxCR.TRBUFF。按 [ST ES0491 第 2.5.1、2.19.3 节](https://www.st.com/resource/en/errata_sheet/dm00625312-stm32h72xx73xx-device-errata-stmicroelectronics.pdf#page=30) 和固定 CubeH7 HAL 的 USART 路径，核对收发两路的第 20 位。在 `a85ed06` 与 Linux v3 复建的镜像上，该位均已设置，40 个场景均为零次 TX 源和描述符写入，故障码均为 12。
 
 以上结果仅证明 CPU 可观察的配置和软件处理路径。请求传播、总线竞争下的 DMA 锁定、真实中断抢占、引脚电气、时钟稳定性、PCB 连接和外部数据协议仍需另行验证。所有报告保持 `hardware_verified=false` 和 `deployable=false`。
+
+### 19 位线性孔径的独立搬运测试
+
+`firmware.ospi_linear19` 在 Linux 上使用固定的 STM32CubeH7 根目录、GNU Arm 10.3.1、宿主 C 编译器、CMake、Ninja、Bubblewrap 和 Unicorn 2.1.4 包。提供 `SIANT_H723_SUITE` 时还会只读检查 Linux 归档中的两份 OCTOSPI 工程。下例假定归档位于仓库的 `out/st`。省略两条命令的 `--suite` 即可只测独立 ELF，届时 `linux_projects` 为 0。
+
+```sh
+set -eu
+mkdir -p build
+work=$(mktemp -d "$PWD/build/linear19-XXXXXX")
+export TMPDIR="$work"
+st="$PWD/out/st"
+wheel="$PWD/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+set -- --st-root "$st" --wheel "$wheel" --suite "$st/h723ze-suite-v3"
+python3 -B tests/firmware/port/test_linear19.py "$@" --output "$work/report"
+python3 -B tests/firmware/port/test_linear19.py "$@" --verify "$work/report"
+```
+
+`--output` 只写新目录。`summary.json` 绑定 `evidence.json` 的 SHA-256。详细记录包括输入摘要、逐段地址与方向、长度、数据首末字节和摘要、提交与重复应答、短写诊断及有序的绑定反例。`--verify` 从源码重新编译并在隔离进程中重跑，再逐字节比较两份 JSON。失败返回非零退出码，标准错误给出处理阶段和具体差异。不会运行报告携带的脚本或镜像。
+
+- 独立的 `SIANT_TEST_LINEAR19` 夹具只在合成 Cortex-M7 MMIO 中执行。调用固定版本 ST HAL 的 OCTOSPI1、MDMA 通道 0 初始化和收发函数，检查请求 22、FIFO 阈值 1、低优先级、单字节宽度、方向切换及片选高电平 2 周期。内核时钟输入为 260 MHz，预分频 4，名义总线频率 65 MHz。测试读写字和前台票据只用于这个软件模型。
+- `DeviceSize=19` 对应 `DCR1.DEVSIZE=18`，八个 65536 B 窗口覆盖 `0x00000..0x7ffff`。HAL 发出的命令仍使用 24 位地址字段。每个 4096 B 分段都按实际写入的 AR、DLR、CCR、MDMA 源地址、目的地址与请求号核对，禁止截断或取模掩盖越界。
+- 第一次从窗口 0 读满整窗，经 AXI 写入窗口 7 后提交并 FLUSH。第二次交换方向并换一代票据和数据。检查 64 个分段、4 次提交、2 次不重复执行的 STORE 重试和 131072 B 逐字节回读。窗口 7 末段从 `0x7f000` 开始，实际覆盖最后的 `0x7ffff`。
+- 第二个场景在窗口 7 最后一次写入少送 1 B。预期第 10 行 STORE 失败，错误 14、明细 4，已搬运 65535 B，只有此前的 LOAD 提交。重试返回同一错误。主动请求 FLUSH 得到错误 11，DDR 可见写入为 0 B。此负例的内层记录明确保留预期的 `ok=false`。随后 11 项绑定反例覆盖多一字节、交叠、地址宽度、整数回绕、时钟上下界、设备位域、分频器、MDMA 请求和 FIFO。
+- 可选 Linux 套件核验复建 RX0、RX2 两个原始 OSPI 工程，核对两套引脚数据库、器件、生成源树、联编产物和归档中的只绑定记录。此项比对独立夹具与板型的关键参数，不执行归档镜像或启动 CubeMX。归档的拒绝授权回调保持原样。独立 ELF 没有复位向量，不运行 CubeMX 时钟初始化或 HAL UART，不能用于验证真实传输协议或板级速率。
+
+Linux GNU Arm 10.3.1 实测独立 ELF 摘要为 `604b2d6800fd31e8428689cb9ac369c9e47bcabb20e2180057dd4b96942fe2db`。每次同时复建三份旧的 24 位稀疏窗口测试 ELF，与 `a85ed06` 的已归档结果逐项核对。三条路径的摘要保持不变。
+
+| 旧夹具 | ELF SHA-256 |
+| --- | --- |
+| direct | `712c92c806f61967b41c0184bf8e662d964c0c1640ff59bdbbc94a4e9f114bdd` |
+| RX0 | `e23d9af69fdb04884b6cab13b5b86e3047b79a3fb4c4aacf8135ea009e102d96` |
+| RX2 | `d163a932d3ed1d5d35ff3164b965d3a5c9b8b9399496a4fdc3643f1046baaf32` |

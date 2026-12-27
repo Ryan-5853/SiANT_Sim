@@ -198,6 +198,17 @@ if(SIANT_FW_ST_ROOT)
     add_test(NAME firmware.bench_dwt COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bench/test_dwt.py"
              "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}" "$<TARGET_FILE:siant-fw-bench>")
     set_tests_properties(firmware.bench_dwt PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-bench" TIMEOUT 240)
+    set(siant_linear_extras "")
+    set(siant_linear_labels "firmware;offline;fw-build;fw-st;fw-ospi;fw-replay")
+    if(SIANT_H723_SUITE)
+      list(APPEND siant_linear_extras --suite "${SIANT_H723_SUITE}")
+      list(APPEND siant_linear_labels fw-cubemx)
+    endif()
+    add_test(NAME firmware.ospi_linear19 COMMAND "${Python3_EXECUTABLE}" -B
+             "${CMAKE_CURRENT_SOURCE_DIR}/port/test_linear19.py" --st-root "${SIANT_FW_ST_ROOT}"
+             --wheel "${SIANT_FW_UNICORN_WHEEL}" ${siant_linear_extras})
+    set_tests_properties(firmware.ospi_linear19 PROPERTIES LABELS "${siant_linear_labels}" TIMEOUT 240
+                         RUN_SERIAL TRUE ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME firmware.ospi_model COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/port/test_ospi.py"
              "${SIANT_FW_ST_ROOT}" "${SIANT_FW_UNICORN_WHEEL}")
     set_tests_properties(firmware.ospi_model PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-ospi;fw-boot" TIMEOUT 180)
