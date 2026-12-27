@@ -234,6 +234,17 @@ if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_H723_SUITE)
     if(NOT SIANT_FW_ST_ROOT OR NOT SIANT_FW_UNICORN_WHEEL)
         message(FATAL_ERROR "SIANT_H723_SUITE requires SIANT_FW_ST_ROOT and SIANT_FW_UNICORN_WHEEL")
     endif()
+    if(TARGET siant-fw-replay AND TARGET siant-feedback-engine)
+        foreach(rx IN ITEMS 0 2)
+            add_test(NAME integration.feedback_hal_rx${rx} COMMAND "${Python3_EXECUTABLE}" -B
+                "${suite}/check_hal_feedback.py" --engine "$<TARGET_FILE:siant-feedback-engine>"
+                --driver "$<TARGET_FILE:siant-fw-replay>" --exporter "${CMAKE_BINARY_DIR}/bin/siant-export-replay"
+                --model tiny-dense --precision w4a8 --schedule paired --negative-checks --rx "${rx}"
+                --st-root "${SIANT_FW_ST_ROOT}" --wheel "${SIANT_FW_UNICORN_WHEEL}" --suite "${SIANT_H723_SUITE}")
+            set_tests_properties(integration.feedback_hal_rx${rx} PROPERTIES
+                LABELS "p6;p7;fw-replay;fw-boot;fw-ospi;integration" TIMEOUT 720 RUN_SERIAL TRUE)
+        endforeach()
+    endif()
     add_test(NAME integration.pin_review_suite
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/boards/pin_review.py"
                 --suite "${SIANT_H723_SUITE}")
