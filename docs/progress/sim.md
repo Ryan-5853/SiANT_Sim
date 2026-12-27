@@ -485,3 +485,22 @@ python3 -B tests/simulator/f32_rows.py --wheel "$base"/out/unicorn/unicorn-2.1.4
 - 以 `fb9c408` 的 Release 为对照，在 Ubuntu 上固定 CPU 9。四节点 paired、resident、每节点双窗，逐次向会话输入 504、3575、282。隔离调用三次 `Session::submit` 的进程 CPU 时间总和按原版、优化版、优化版、原版的顺序测量。F32 依次为 3.046、1.200、1.227、3.041 秒，W8A8 为 1.127、0.633、0.608、1.033 秒，W4A8 为 1.174、0.662、0.643、1.191 秒。这里使用 Timing 和事件记录，独立核对每个位置的批次数、事件数、有效字节累计、DDR 字节和结束时刻。数字反映宿主在当时负载下的开销，不计入模拟设备的吞吐。
 - 另以 `p6-smollm2-paired.json` 固定 `prompt_ids=[504]`、`max_new_tokens=1`、`norm_policy="resident"` 和 `ledger="digest"`，选用原始 F32、W8A8、W4A8 对应映像。每种精度的旧新 Full、Functional、Timing 共 18 次。Timing 重放对应 Full 返回的 ID。新旧结果去除墙钟时间后相等，计划与数值文件逐字节相等。三模式的批次摘要和虚拟时刻一致，F32 为 4,171,147,424 ns，W8A8 为 1,505,306,554 ns，W4A8 为 1,357,277,644 ns。整条 CLI 还包含模型校验、解析与归档，单次 F32 Timing 进程 CPU 时间从 2.97 到 3.25 秒，不能将隔离加速比外推到整条 CLI。
 - Release 和启用 ASan、UBSan、`_GLIBCXX_ASSERTIONS` 的调试构建各 35 项通过，覆盖 P1–P7 中本轮涉及的内存、时序、会话和配置检查，未据此宣称全量硬件或完整模型验收。
+
+## P5 补充审计，确认线性层逐项舍入和数学库边界
+
+[独立审计程序](../../tools/reference/smollm2_scalar_audit.py)保留固定七位置输入、原生 eager、原顺序 CPU、历史摘要和误差门槛。仅审计程序额外使用本地 GCC、MPFR 和 GMP 开发文件，不进入仿真或设备构建。下例的完整运行使用已安装的模型参考环境，输出文件须尚未创建。
+
+```sh
+python3 -B tools/reference/smollm2_scalar_audit.py --self-check
+base=/home/ryan/SiANT_Sim
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+"$base/build/model-oracle/bin/python" -B tools/reference/smollm2_scalar_audit.py \
+    --source "$base/out/models/sources/smollm2-135m-93efa2f097d5" \
+    --model "$base/out/models/93efa2f097d5/f32/manifest.json" --output new-scalar-summary.json
+```
+
+- [整数复算](../../tools/reference/f32_integer.c)将有限 binary32 解为符号、整数有效数和二的幂，乘积与每一次加法分别按最近偶数舍入，独立从正零起按列累加。读取的是真实投影输入和权重，复算值只用于比较。1,477 次投影的 941,359,104 次乘法及同样数量的加法，产生 1,432,704 个行末值，全部与原顺序 CPU 逐位相同。没有零积、零中间和、次正规积或次正规中间和。未逐项存储中间乘积和部分和。
+- [MPFR 边界检查](../../tools/reference/f32_bounds.c)用 320 位精确结果复核 55,000 项标量运算。50,216 项有限，4,784 项非有限或溢出被拒。另有七个行测试，含零符号、次正规舍入、乘加分开舍入和非有限输入。无模型自检亦涵盖 512 个位置的全部 32,768 个旋转表值。
+- 数学函数用 160 位 MPFR 分别向下、向上舍入。仅当两个界限舍入至同一 binary32 编码时接受，三角函数另按角度区间宽度扩展上下界。RoPE 表全部符合，七位置的 427 次平方根亦符合。在 glibc 2.35 上，SiLU 的 322,560 次和在线注意力的 11,340 次指数计算分别有 202 次与 5 次偏离正确舍入值，相差一个相邻浮点数。
+- 仅在隔离副本中把指数换为已证实舍入值，仍按列依次计算。位置 0 的 147,072 个检查点编码保持相同，包含原有 19 项超差。全序列原有 20 项均保留，另在位置 6、第 28 层 `x[62]` 增加 1 项。无观察钩子的新建 eager 实例与原始捕获的全部 344,064 个 logits 和前 29 层 116,928 个残差编码一致。检查未发现能解决严格超差的线性层实现或标量数学库修复。
+- 本次 `runs/f32-scalar-bounds-68baf54-02/summary.json` 的 SHA-256 为 `0bb7cf5fef5fe18c7faccaf714c1b937bc72630cd3c76404f7688d0550ba3845`。七位置首选词仍一致，原始 `numeric_valid=false`。这一结论限于本次固定输入，不保证其他输入的首选词一致或任何实板行为。
