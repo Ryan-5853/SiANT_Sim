@@ -320,3 +320,14 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
     endforeach()
 endif()
+
+# Synthetic observations only. The offline audit never publishes a cost profile.
+add_executable(siant-link-trace link_trace.cpp)
+target_link_libraries(siant-link-trace PRIVATE siant_core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant-link-trace PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+endif()
+add_test(NAME p7.link_trace
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/link_trace.py"
+            "$<TARGET_FILE:siant-link-trace>")
+set_tests_properties(p7.link_trace PROPERTIES LABELS "p7;offline" TIMEOUT 90)
