@@ -118,6 +118,22 @@ if (feedback) test('feedback browser compares real 512-step and M7 data without 
       if (key.startsWith('tiny-zero')) assert.match(await page.locator('.fb-point').innerText(), /EOS 结束标记/);
     } else assert.ok(await page.locator('#feedback-modes [data-mode=attention]').isEnabled());
   }
+  // An outdated or incomplete response cannot retain the preceding
+  // model's visual confirmation, even if its key happens to be correct.
+  const path = '**/api/v1/feedback/canonical-f32';
+  for (const alter of [item => { delete item.hardware_verified; }, item => { item.archive = 'older'; },
+    item => { item.attention.samples.pop(); }]) {
+    await page.route(path, async route => {
+      const response = await route.fetch();
+      const item = await response.json();
+      alter(item);
+      await route.fulfill({ response, json: item });
+    }, { times: 1 });
+    await model.selectOption('canonical-f32');
+    await page.getByText('读取失败').waitFor();
+    assert.equal(await page.locator('.fb-agree').count(), 0);
+    await at('tiny-dense-f32');
+  }
   await at('tiny-zero-f32');
   await width(390);
   await shot('tiny-mobile');

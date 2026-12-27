@@ -10,6 +10,7 @@ const source = {
   attention: '5893210bed0bc94fb3e25a680c1afca3bf99fcc5a2ba4f1d382345d2a86eaba4',
 };
 const offline = { hardware_verified: false, deployable: false, timed: false };
+const scopeFlags = { archive: '0aaad35', ...offline };
 const schedules = ['pipeline', 'paired'];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const sum = list => list.reduce((a, b) => a + b, 0);
@@ -88,7 +89,7 @@ function collectShort(root, cases) {
         stop_reason, vocab, checkpoints_sha256 } = c;
       const short = { positions, steps, generated_ids, stop_reason, vocab, checkpoints_sha256,
         schedules: c.schedules.map(row => shortRun(c, row, data, native, hal)) };
-      cases.set(key, { key, model_id, precision, image_sha256, short, long: null, attention: null });
+      cases.set(key, { ...scopeFlags, key, model_id, precision, image_sha256, short, long: null, attention: null });
     }
     return data;
   }));
@@ -260,7 +261,7 @@ export function openFeedback(path) {
     const entries = [...cases.values()].map(({ key, precision, short, long }) => ({
       key, precision, short_positions: short.positions, has_long: !!long,
     }));
-    const index = { available: true, archive: '0aaad35', ...offline, cases: entries,
+    const index = { available: true, ...scopeFlags, cases: entries,
       native_f32: nativeTrace(root, cases.get('canonical-f32')),
       sha256: { ...source, full: long.reference_sha256 }, attention_format: attention.format,
       totals: { tiny: short.tiny, smollm2: short.smollm2, long: long.totals, attention: attention.totals } };

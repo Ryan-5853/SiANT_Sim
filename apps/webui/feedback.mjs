@@ -342,6 +342,13 @@ function showCase(body, index, item) {
   activate(item.long ? 'long' : 'short');
 }
 
+// Fail closed when a service has been replaced by an older or incompatible
+// build. Authoritative byte and source checks are performed by the manager.
+function reviewed(record) {
+  return record.archive === '0aaad35' && record.timed === false &&
+    record.hardware_verified === false && record.deployable === false;
+}
+
 export async function showFeedback(api, current) {
   const report = $('feedback-report'), connection = $('connection'), reload = $('read-feedback');
   const menu = $('feedback-nav');
@@ -356,16 +363,17 @@ export async function showFeedback(api, current) {
   try {
     const index = await api('/feedback');
     if (!current()) return;
-    if (!index.available) {
+    if (index.available === false) {
       const empty = el('section', 'panel run-empty');
       empty.append(el('h2', '', '尚未载入生成归档'),
         el('p', '', '在 Linux 启动管理服务时，选择项目 runs 目录或解包后的 evidence/runs 目录。'),
         el('code', '', 'node apps/manager/server.mjs --feedback <归档目录>'),
         el('p', '', '本页只读取已登记的报告。切换目录需重启服务。'));
       report.append(empty);
-      status('读取成功', true);
+      status('未载入', true);
       return;
     }
+    if (index.available !== true || !reviewed(index) || index.cases.length !== 12) throw new Error();
     const toolbar = el('section', 'panel fb-toolbar'), label = el('label', '', '选择模型');
     const select = el('select');
     select.id = 'feedback-case';
@@ -391,7 +399,10 @@ export async function showFeedback(api, current) {
       try {
         const item = await api('/feedback/' + key);
         if (!active()) return;
-        if (item.key !== key) throw new Error();
+        const row = index.cases.find(entry => entry.key === key);
+        if (!reviewed(item) || !row || item.key !== key || item.short.steps.length !== row.short_positions ||
+            (row.has_long && (item.long?.steps.length !== 512 || item.attention?.samples.length !== 9)) ||
+            (!row.has_long && (item.long !== null || item.attention !== null))) throw new Error();
         showCase(body, index, item);
         status('读取成功', true);
         menu.hidden = false;

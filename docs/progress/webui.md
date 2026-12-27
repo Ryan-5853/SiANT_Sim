@@ -499,10 +499,6 @@ SIANT_WEBUI_SUITE="$SUITE" SIANT_WEBUI_CLOCKS="$CLOCKS" \
 
 可用 `node --test --test-name-pattern='backwards clock|age comes' tests/webui/{state,router,jobs}.test.mjs` 复核。
 
-## 待验证
-
-网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
-
 ## 生成核查 · 五路短程、宿主 C 长程与 M7 注意力
 
 Linux 管理台的[生成核查](http://127.0.0.1:8787/#/feedback)读取 [0aaad35 版实验记录](acceptance.md#实时选词和四节点-hal-初始化)。启动时用 `--feedback` 指定该版的 `runs` 根目录，或正式包解压后的 `evidence/runs`。两者都可与 `--simulation`、`--cubemx-report` 和 `--cubemx-clocks` 同时使用。缺少 `--feedback` 时显示启动提示，其他页面照常使用。
@@ -521,7 +517,7 @@ node apps/manager/server.mjs --port 8787 --feedback "$PWD/runs"
 
 管理服务只按登记的目录、报告名和体积上限读取本地普通文件。三个总表为 `ca7983f/hal-feedback/routes.json`、`dc076eb/long/summary.json`、`3c78dcc/attention/summary.json`，所需子报告也包含 `b5ea543/feedback` 的原生记录。加载前核对锁定摘要与引用，拒绝链接、缺失、改动及混用两种打包格式。若另有 `89faa13/trace.json`，按独立摘要核对原生 Transformers 固定前缀 F32 记录，在基础 F32 的“查看归档和读回摘要”下单列 20 / 1,029,504 项超差。未重算模型权重或原始数值向量。
 
-`GET /api/v1/feedback` 返回模型索引、覆盖量及来源。无归档时仅返回 `available=false`。`GET /api/v1/feedback/{key}` 只按索引中的逻辑名称取单组内存快照。网页不接收主机路径，不传出完整张量，不执行生成、选路或写入。界面重读只更新服务快照，切换档案需重启服务。所有路径均为软件功能验证，工作批次数的变化不能外推至实板速度。
+`GET /api/v1/feedback` 返回模型索引、覆盖量及来源。无归档时仅返回 `available=false`。`GET /api/v1/feedback/{key}` 只按索引中的逻辑名称取单组内存快照。索引与单组响应均声明 `archive=0aaad35`、`hardware_verified=false`、`deployable=false`、`timed=false`。响应版本不符、标志缺漏或样本数不全时，浏览器清除旧的匹配结论。网页不接收主机路径，不传出完整张量，不执行生成、选路或写入。界面重读只更新服务快照，切换档案需重启服务。所有路径均为软件功能验证，工作批次数的变化不能外推至实板速度。
 
 在有上述资产的项目根目录运行以下两组测试。前者使用服务器原件，后者使用解包后的模板和共享读回。
 
@@ -533,3 +529,7 @@ SIANT_WEBUI_FEEDBACK="$PWD/runs/0aaad35/deliverables/SiANT-Linux-0aaad35/evidenc
 ```
 
 未指定测试资产时只运行缺省和错误输入测试。真实归档测试还核对全部模型、两种调度及篡改反例，并由 Chromium 检查 1440、820、390、320 像素布局、切换和键盘操作。截图写入 `tests/webui/test-results/feedback-*.png`。
+
+## 待验证
+
+网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

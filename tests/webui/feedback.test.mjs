@@ -83,6 +83,8 @@ if (archive) {
       assert.doesNotMatch(raw, /heads_f32le_hex|actual-heads|\/home\/|\.log"|\.json"|validation\.json/);
       const item = JSON.parse(raw);
       assert.equal(item.key, key);
+      assert.equal(item.archive, index.archive);
+      for (const field of ['hardware_verified', 'timed', 'deployable']) assert.equal(item[field], false);
       const { short, long, attention } = item;
       for (const run of short.schedules) {
         assert.equal(run.nodes.length, 4);
