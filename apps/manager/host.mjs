@@ -15,7 +15,10 @@ export class MockHost {
     for (const target of cluster.targets.values()) {
       const id = target.target_id;
       this.#entries.set(id, {
-        owned: target.refresh === 'host', paused: false, available: true, generation: 1n, allowAdmission: true,
+        // The Host's assignment cannot be changed by relabelling a port
+        // in the dashboard inventory after the Host was initialized.
+        link: target.refresh !== 'host' ? null : target.uart_role === 'siant' ? 'command' : 'independent',
+        paused: false, available: true, generation: 1n, allowAdmission: true,
         pending: new Map(), submitted: 0n, responded: 0n, changed_at_ms: cluster.clock(),
       });
       target.host = this.inspect(id);
@@ -31,13 +34,23 @@ export class MockHost {
     }
     const state = !entry.available ? 'unavailable' :
       entry.paused ? (clear(pending) ? 'maintenance' : 'draining') :
-        entry.owned ? 'host' : 'unassigned';
+        entry.link ? 'host' : 'unassigned';
     return {
       adapter: 'MockHost', simulated: true, state, pending, generation: String(entry.generation),
       submitted: String(entry.submitted), responded: String(entry.responded),
-      shared_command: entry.owned && this.cluster.get(id).uart_role === 'siant',
+      shared_command: entry.link === 'command',
       observed_at_ms: entry.changed_at_ms,
     };
+  }
+
+  // Read the current owner and in-flight work from this adapter. The
+  // observation time is the last state transition, not a lease expiration.
+  allowsDebug(id, role) {
+    let host;
+    try { host = this.inspect(id); } catch { return false; }
+    if (host?.adapter !== 'MockHost' || host.simulated !== true || host.shared_command !== false) return false;
+    if (role === 'console') return host.state === 'host' || host.state === 'unassigned';
+    return role === 'siant' && host.state === 'unassigned' && !!host.pending && clear(host.pending);
   }
 
   #changed(id, emit = true) {
@@ -56,7 +69,7 @@ export class MockHost {
   // service or an old handoff generation cannot drain a new command.
   submit(id, required = ['command']) {
     const entry = this.#entries.get(id);
-    if (!entry?.owned || entry.paused || !entry.available || entry.pending.size >= limit ||
+    if (!entry?.link || entry.paused || !entry.available || entry.pending.size >= limit ||
         !Array.isArray(required) || !required.includes('command') ||
         !required.every(kind => barriers.includes(kind))) return null;
     const operation = randomUUID();
@@ -83,7 +96,7 @@ export class MockHost {
   // WebSocket or executable selection can change the adapter.
   availability(id, available) {
     const entry = this.#entries.get(id);
-    if (!entry?.owned || typeof available !== 'boolean') throw new Error('无此模拟 Host 端点');
+    if (!entry?.link || typeof available !== 'boolean') throw new Error('无此模拟 Host 端点');
     if (entry.available === available) return;
     entry.available = available;
     this.#changed(id);
@@ -105,14 +118,14 @@ export class MockHost {
   // inflight work is necessary for a handoff, but is not permission to resume.
   allowAdmission(id, enabled) {
     const entry = this.#entries.get(id);
-    if (!entry?.owned || typeof enabled !== 'boolean') throw new Error('无此模拟 Host 端点');
+    if (!entry?.link || typeof enabled !== 'boolean') throw new Error('无此模拟 Host 端点');
     entry.allowAdmission = enabled;
   }
 
   admission(id) {
     const entry = this.#entries.get(id);
     if (!this.ready(id)) return 'HOST_PENDING';
-    if (!entry.owned) return 'UNMANAGED';
+    if (!entry.link) return 'UNMANAGED';
     return entry.allowAdmission ? 'OK' : 'HOST_DENIED';
   }
 
@@ -122,7 +135,7 @@ export class MockHost {
 
   sample(id, values) {
     const entry = this.#entries.get(id);
-    if (!entry?.owned || !entry.available || entry.paused || this.cluster.get(id).maintenance) return false;
+    if (!entry?.link || !entry.available || entry.paused || this.cluster.get(id).maintenance) return false;
     // A normal simulated heartbeat does not constitute a dispatch or ACK.
     // Only the active GEMV node models a completed synchronous command here.
     if (values.state === 'RUNNING' && !entry.pending.size) {

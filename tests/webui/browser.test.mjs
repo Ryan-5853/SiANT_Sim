@@ -859,6 +859,30 @@ test('terminal REPORT distinguishes transmitted, timed out, rejected and verifie
   assert.notEqual(cluster.get('sim-c').fields.state.revision, before.state.revision);
 });
 
+test('mislabelled Host command link disables unsafe manual and background requests', async t => {
+  const cluster = new Cluster();
+  Object.assign(cluster.get('sim-e'), { terminal_reason: null, refresh: 'report', safe_probe: true });
+  const pending = cluster.host.submit('sim-e', ['command', 'dma']);
+  const { page, service } = await open(t, 390, 844, undefined, '', { tickMs: 0, cluster });
+  await page.locator('#sim-e .node').click();
+  await page.locator('#reason').filter({ hasText: 'Host 持有命令链路' }).waitFor();
+  assert.equal(await page.locator('#refresh').isEnabled(), false);
+  await page.locator('#open-terminal').click();
+  assert.match(await page.locator('#terminal-status').innerText(), /Host 持有命令链路/);
+  assert.equal(await page.locator('#acquire').isEnabled(), false);
+  cluster.host.complete(pending, 'command');
+  cluster.host.availability('sim-e', false);
+  await page.locator('#terminal-status').filter({ hasText: '未返回通路状态' }).waitFor();
+  assert.equal(await page.locator('#acquire').isEnabled(), false);
+  assert.equal(service.router.adapter.history.length, 0);
+  await page.locator('#terminal-target').selectOption('sim-c');
+  await page.locator('#acquire').click();
+  await page.getByText(/本页独占/).waitFor();
+  await page.locator('#send').click();
+  await page.locator('.frame.rx').waitFor();
+  assert.equal(service.router.status().confirmed_target, 'sim-c');
+});
+
 test('mobile command terminal exposes only REPORT and rejects unsafe roles', async t => {
   const { page } = await open(t, 390, 844);
   await page.locator('#open-terminal').click();

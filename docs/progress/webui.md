@@ -530,23 +530,43 @@ SIANT_WEBUI_FEEDBACK="$PWD/runs/0aaad35/deliverables/SiANT-Linux-0aaad35/evidenc
 
 未指定测试资产时只运行缺省和错误输入测试。真实归档测试还核对全部模型、两种调度及篡改反例，并由 Chromium 检查 1440、820、390、320 像素布局、切换和键盘操作。截图写入 `tests/webui/test-results/feedback-*.png`。
 
-## 任务切换与请求乱序
+## 模拟故障注入与复现
+
+以下故障仅在测试进程或独立浏览器上下文注入。没有新增 HTTP、WebSocket、启动参数或页面注入入口。测试使用临时回环端口、模拟调试适配器、独立内存或临时任务库。无需运行 CubeMX、连接设备或执行板级写入。原预检页中可选的第二颗 UID 不符、写入超时、自检失败三种模拟场景仍然可用。
+
+在 Linux 仓库根目录按本文开头安装离线依赖后，可一次运行以下用例。命令只运行指定名称的测试，不依赖归档报告。模拟器时钟仅在测试进程中改变。
+
+```sh
+node --test --test-concurrency=1 \
+  --test-name-pattern='job selection|first failing route readback|mobile shows UID|offline terminal|rejoining the same|Host command link|live Host ownership|selector deadline' \
+  tests/webui/{browser,jobs,router,route-audit}.test.mjs
+```
+
+### 任务切换与请求乱序
 
 任务选择改变时，管理台立即撤下原任务的停止、复核、接纳、重试和导出入口。收到对应任务号、模拟模式与清单版本相符的详情后才显示新任务。切回其他任务会使未返回的请求失效。读取错误时可点“任务记录”重新读取当前选择。断线清除勾选的复核与接纳确认，重连后重新核对当前任务。
 
 `node --test --test-name-pattern='job selection' tests/webui/browser.test.mjs` 在 Chromium 中延缓第二个任务的应答、切回首个任务、注入错误任务号，再在手机宽度重新读取。唯一一条停止请求须指向明确选中的第二个任务。
 
-## 选路异常与故障时身份
+### 选路异常与故障时身份
 
 管理服务保留触发隔离的那次模拟回读。执行器稍后遇到同一目标的同次隔离时，不再用先前核对过的 UID 覆盖它。任务报告的 `items[].actual_uid` 是选路阶段的值，`items[].route_fault` 单列故障时的代次、原因、目标及预期和观测 UID。回读过期或适配器失联时，观测 UID 为 `null`。复核成功不改变早前故障记录。
 
 `node --test --test-name-pattern='first failing route readback|mobile shows UID' tests/webui/{jobs,browser}.test.mjs` 注入瞬时 UID 改变、另一目标、离线及过期回读，核对未调用模拟写入、未切到下一目标、隔离与告警只各记一次，并在手机端检查冲突详情。
 
-## 断线与通路持有者
+### 断线与通路持有者
 
 浏览器失联时保留带时间的上次观测、终端收发记录和本地草稿，撤下当前身份、调试通路与选择代次的核验结论。重连后只有服务实例、映射、用途、目标和选择代次均一致的会话可重新订阅并续租。接收或发送均不转交给后来者，草稿不自动重发。服务仍独立管理租约和模拟更新。
 
 `node --test --test-name-pattern='offline terminal|rejoining the same' tests/webui/browser.test.mjs` 以两个独立 Chromium 上下文测试断线、租约到期、另一页面申请、重连及回读身份变化。桌面和手机截图位于 `tests/webui/test-results/terminal-disconnected.png`、`terminal-replaced-mobile.png`。
+
+### Host 命令口与独立控制台
+
+服务端只从 `MockHost.inspect(target_id)` 取得当前模拟所有权与在途任务。Host 初始化时记录其链路类型，之后更改清单中的端口名、提示或安全探测标志不会移交命令口。`target.host` 供界面展示，不能授权发送。Host 返回的 `observed_at_ms` 是最近状态变化时间，长时间空闲依然允许安全探测。选路回读另按独立的 1 秒时限核对。
+
+- `Host command link` 在仲裁器创建前和创建后分别给 MCU 04 设置错误的端口用途、安全标志和显示状态。在无在途任务、命令与 DMA 等待中、只等 DMA 以及 Host 失联时，均不准通过终端或轮询向该目标发送。手机界面的刷新和申请按钮同步禁用。
+- `live Host ownership` 在 MCU 02 的有效 REPORT 后，依次模拟所有权变化、未归还的命令、DMA、窗口、依赖、证据缺失或适配器异常。后续帧须被阻断，观测时间不更新。对照用例中 MCU 00 的独立控制台可与正常 Host 计算并行。
+- `selector deadline` 使用过期的独立选择器回读和模拟适配器故障，确认旧读取无权继续发送，共享组在重新同步前保持隔离。
 
 ## 待验证
 

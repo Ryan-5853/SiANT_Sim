@@ -256,15 +256,20 @@ export class Arbiter extends EventEmitter {
     }
   }
 
+  #interactive(id, target, role) {
+    if (target.terminal_reason) return false;
+    if (role === 'siant') return this.polls.ready(id);
+    return role === 'console' && this.cluster.host.allowsDebug(id, role);
+  }
+
   #verify() {
     const session = this.#session;
     const { binding, role } = session;
     const id = binding.target_id;
     const target = this.cluster.targets.get(id);
     const deployment = session.purpose === 'deployment';
-    if (!this.#sameMapping(id, target) || (!deployment && target.terminal_reason) ||
-        target.maintenance !== deployment || (deployment && !this.cluster.host.ready(id)) ||
-        (!deployment && role === 'siant' && !target.safe_probe)) {
+    if (!this.#sameMapping(id, target) || target.maintenance !== deployment ||
+        !(deployment ? this.cluster.host.ready(id) : this.#interactive(id, target, role))) {
       this.#quarantine(id, '目标映射、权限或串口用途发生变化', 'MAPPING_CHANGED');
     }
     if (!this.#supports(session.channel)) {
@@ -329,10 +334,9 @@ export class Arbiter extends EventEmitter {
     if (this.#fault) throw conflict('QUARANTINED', this.#fault.message);
     if (this.#session) throw conflict('BUSY', '共享通路正由另一会话独占');
     const deployment = purpose === 'deployment';
-    const unsafePort = target.terminal_reason || !['siant', 'console'].includes(role) ||
-      (role === 'siant' && !target.safe_probe) || (purpose === 'poll' && role !== 'siant');
     if (target.mode !== 'mock' || target.mapping_revision !== this.cluster.revision ||
-        target.maintenance !== deployment || target.uart_role !== role || (!deployment && unsafePort)) {
+        target.maintenance !== deployment || target.uart_role !== role || (purpose === 'poll' && role !== 'siant') ||
+        (!deployment && !this.#interactive(id, target, role))) {
       throw conflict('UNSUPPORTED', target.terminal_reason ?? '此目标或模式无法申请调试');
     }
     if (deployment && !this.cluster.host.ready(id)) {

@@ -48,6 +48,24 @@ export function fresh(field, now) {
     Number.isSafeInteger(field.ttl_ms) && now >= field.received_at_ms && now - field.received_at_ms < field.ttl_ms;
 }
 
+// Presentation hint only. The service checks the live Host before
+// selecting a route and again on every exchange.
+export function uartBlock(target) {
+  if (target.terminal_reason) return target.terminal_reason;
+  if (target.maintenance) return '目标正处于模拟维护，当前不能打开终端';
+  const host = target.host;
+  if (host?.adapter !== 'MockHost' || host.simulated !== true ||
+      !['host','unassigned'].includes(host.state)) return '模拟 Host 未返回通路状态';
+  if (host.shared_command !== false) return 'Host 持有命令链路，未移交控制权';
+  if (target.uart_role === 'console') return null;
+  if (target.uart_role !== 'siant' || target.safe_probe !== true || target.refresh !== 'report') {
+    return '未声明安全探测能力';
+  }
+  if (host.state !== 'unassigned' || ['command','dma','window','dependency'].some(kind =>
+    host.pending?.[kind] !== 0)) return 'Host 尚未确认命令通路空闲';
+  return null;
+}
+
 export function stateOf(target, now) {
   const state = target.fields.state;
   if (!['IDLE', 'READY', 'RUNNING', 'FAULT', 'HALTED'].includes(state?.value)) return 'UNKNOWN';

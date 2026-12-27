@@ -1,4 +1,4 @@
-import { applyEvent, fresh, selectedIds, stateOf, versionState } from './state.mjs';
+import { applyEvent, fresh, selectedIds, stateOf, uartBlock, versionState } from './state.mjs';
 import { Terminal } from './terminal.mjs';
 import { Jobs } from './jobs.mjs';
 import { Configuration } from './configuration.mjs';
@@ -372,8 +372,9 @@ function drawDetails() {
   }
   activity.update(snapshot, online);
   $('#open-terminal').disabled = !online;
-  $('#refresh').disabled = !online || !t.refresh || t.maintenance || requestInFlight;
-  text($('#reason'), t.refresh_reason ?? '');
+  const blocked = t.refresh === 'report' ? uartBlock(t) : null;
+  $('#refresh').disabled = !online || !t.refresh || t.maintenance || !!blocked || requestInFlight;
+  text($('#reason'), t.refresh_reason ?? blocked ?? '');
 }
 
 function drawRouter() {

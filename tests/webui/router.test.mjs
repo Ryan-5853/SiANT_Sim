@@ -300,6 +300,77 @@ test('cross-endpoint and non-probe replies never enter the terminal transcript o
   router.release(lease, lease.token);
 });
 
+test('a Host command link cannot be taken over by changing inventory flags or its displayed role', () => {
+  for (const when of ['before', 'after']) for (const role of ['siant', 'console']) {
+    const cluster = new Cluster();
+    const target = cluster.get('sim-e');
+    let router;
+    if (when === 'after') router = new Arbiter(cluster);
+    Object.assign(target, { safe_probe: true, terminal_reason: null, refresh: 'report', uart_role: role });
+    router ??= new Arbiter(cluster);
+    let frames = 0;
+    router.on('frame', () => frames++);
+    const deny = () => {
+      // A stale dashboard record must never be treated as an ownership grant.
+      target.host = cluster.host.inspect('sim-c');
+      assert.equal(cluster.host.inspect('sim-e').shared_command, true);
+      assert.throws(() => router.acquire('sim-e', role), { code: 'UNSUPPORTED' });
+      assert.throws(() => router.refresh('sim-e'), { code: 'UNSAFE_QUERY' });
+      assert.equal(router.polls.ready('sim-e'), false);
+      assert.equal(frames, 0);
+      assert.equal(router.adapter.history.length, 0);
+    };
+    deny(); // no pending ACK is not a handoff
+    const command = cluster.host.submit('sim-e', ['command', 'dma']);
+    assert.ok(command);
+    deny();
+    assert.equal(cluster.host.complete(command, 'command'), true);
+    deny();
+    assert.equal(cluster.host.complete(command, 'dma'), true);
+    cluster.host.availability('sim-e', false);
+    deny();
+    cluster.host.availability('sim-e', true);
+    deny();
+    router.polls.bringForward(cluster.clock());
+    assert.equal(router.tick().target_id, 'sim-c');
+    assert.equal(router.tick(), undefined);
+    assert.equal(router.adapter.history.length, 1);
+  }
+});
+
+test('live Host ownership is rechecked before every REPORT, with independent console access preserved', () => {
+  for (const invalidate of [
+    host => ({ ...host, state: 'host' }), host => ({ ...host, shared_command: true }),
+    host => ({ ...host, state: 'unavailable' }), host => ({ ...host, pending: {} }),
+    ...['command','dma','window','dependency'].map(kind =>
+      host => ({ ...host, pending: { ...host.pending, [kind]: 1 } })),
+    () => null, () => { throw new Error('missing Host'); },
+  ]) {
+    const { router, cluster, advance } = rig();
+    advance(60000);
+    const session = router.acquire('sim-c', 'siant');
+    assert.equal(router.exchange(session, session.token, report).probe_error, null);
+    const observed = structuredClone(cluster.get('sim-c').fields);
+    const original = cluster.host.inspect.bind(cluster.host);
+    cluster.host.inspect = id => id === 'sim-c' ? invalidate(original(id)) : original(id);
+    let frames = 0;
+    router.on('frame', () => frames++);
+    assert.throws(() => router.exchange(session, session.token,
+      { ...report, client_message_id: 'blocked' }), { code: 'QUARANTINED' });
+    assert.equal(frames, 0);
+    assert.equal(router.status().confirmed_target, null);
+    assert.deepEqual(cluster.get('sim-c').fields, observed);
+  }
+
+  const { router, cluster } = rig();
+  assert.ok(cluster.host.submit('sim-a', ['command','dma']));
+  const session = router.acquire('sim-a', 'console');
+  assert.equal(router.exchange(session, session.token, message).status, 'sent');
+  cluster.host.availability('sim-a', false);
+  assert.throws(() => router.exchange(session, session.token,
+    { ...message, client_message_id: 'offline' }), { code: 'QUARANTINED' });
+});
+
 test('interactive lease renews, expires cleanly and never grants arbitrary bytes on a command UART', () => {
   const { router, advance } = rig();
   assert.throws(() => router.acquire('sim-c', 'console'), { code: 'UNSUPPORTED' });

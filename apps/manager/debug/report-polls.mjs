@@ -46,7 +46,8 @@ export class ReportPolls {
 
   ready(id) {
     const t = this.cluster.targets.get(id);
-    return this.#records.has(id) && declared(t) && !t.maintenance && t.mapping_revision === this.cluster.revision;
+    return this.#records.has(id) && declared(t) && !t.maintenance &&
+      t.mapping_revision === this.cluster.revision && this.cluster.host.allowsDebug(id, 'siant');
   }
 
   request(id) {
