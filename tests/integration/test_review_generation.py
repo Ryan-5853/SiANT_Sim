@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import review_generation as review
 import generation_wire as wire
+import generation_lab as lab
 
 
 def stamp(n):
@@ -167,6 +168,67 @@ class ReconstructedTraffic(unittest.TestCase):
             field[path[-1]] = value
             with self.subTest(target=path), self.assertRaises(ValueError):
                 wire.compare(expected, copy)
+
+
+class BoundedLab(unittest.TestCase):
+    def test_grid(self):
+        self.assertEqual(lab.intervals(None, "edges"), ((0, 1), (127, 2), (255, 2), (383, 2), (510, 2)))
+        pairs = lab.intervals(None, "blocks")
+        self.assertEqual([i for p, n in pairs for i in range(p, p+n)], list(range(512)))
+        self.assertEqual(lab.intervals(["127+2", "0+1"], None), ((0, 1), (127, 2)))
+        for bad in ([], ["0+0"], ["-1+1"], ["1-1"], ["511+2"], ["00+1"], ["3+17"],
+                    ["12+1", "12+1"], ["12+1\n"], ["1+1", "512+1"], ["../+1"]):
+            with self.subTest(span=bad), self.assertRaises(ValueError):
+                lab.intervals(bad, None)
+
+    def test_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def scan(*backends, reuse=False, read=False):
+                return lab.inventory(root, "canonical-w8a8", "paired", backends, [(0, 1)], reuse, read)
+            with self.assertRaises(ValueError):
+                scan("c", read=True)
+            self.assertEqual(list(root.iterdir()), [])
+            for bad in ((), ("c", "c"), ("rx1",), ("rx0",)):
+                with self.assertRaises(ValueError):
+                    scan(*bad)
+            path, reused = scan("c")["c"][0, 1]
+            self.assertFalse(reused)
+            path.mkdir()
+            with self.assertRaises(ValueError):
+                scan("c")
+            self.assertEqual(scan("c", read=True)["c"][0, 1], (path, True))
+            other = scan("rx2")
+            self.assertEqual(list(other), ["c", "rx2"])
+            target, reused = other["rx2"][0, 1]
+            self.assertFalse(reused)
+            target.symlink_to(path, target_is_directory=True)
+            for mode in (dict(reuse=True), dict(read=True)):
+                with self.assertRaises(ValueError):
+                    scan("rx2", **mode)
+            self.assertEqual(list(path.iterdir()), [])
+
+    def test_lab_assets(self):
+        for key in review.ref.NAMES:
+            paths = lab.assets(Path("/local"), key)
+            self.assertEqual(paths["manifest"].parts[-2:], (key.split("-")[-1], "manifest.json"))
+            self.assertEqual(paths["validation"].parts[-3:], (key, "full", "validation.json"))
+            self.assertEqual(lab.options(paths, "driver", "c"), dict(mode="c", driver="driver"))
+            for rx in (0, 2):
+                opts = lab.options(paths, None, f"rx{rx}")
+                self.assertEqual((opts["mode"], opts["rx"]), ("hal", rx))
+                self.assertNotIn("driver", opts)
+
+    def test_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for item in ["error", "direct", "dangling"]:
+                if item == "error":
+                    (root/item).write_bytes(b"not a folder")
+                else:
+                    (root/item).symlink_to(root if item == "direct" else root/"missing", target_is_directory=True)
+                with self.assertRaises(ValueError):
+                    lab.directory(root/item, True)
 
 
 if __name__ == "__main__":
