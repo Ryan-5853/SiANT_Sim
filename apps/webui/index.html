@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/configuration.css">
   <link rel="stylesheet" href="/cubemx.css">
   <link rel="stylesheet" href="/simulation.css">
+  <link rel="stylesheet" href="/feedback.css">
   <link rel="stylesheet" href="/calibration.css">
   <link rel="stylesheet" href="/qwen.css">
   <link rel="stylesheet" href="/comparison.css">
@@ -33,6 +34,14 @@
     </div>
     <button class="nav-page" aria-current="page" id="overview"><svg class="icon"><use href="/icons.svg#pulse"/></svg>集群总览</button>
     <button class="nav-page" id="open-simulation"><svg class="icon"><use href="/icons.svg#chart"/></svg>仿真结果</button>
+    <button class="nav-page" id="open-feedback"><svg class="icon"><use href="/icons.svg#link"/></svg>生成核查</button>
+    <nav id="feedback-nav" aria-label="生成核查目录" hidden>
+      <div class="tree-heading">本次核查</div>
+      <button data-scroll="feedback-view">模型与验证范围</button>
+      <button data-scroll="feedback-reader">逐位置核对</button>
+      <button data-scroll="feedback-stats">调度对照</button>
+      <button data-scroll="feedback-origin">核查依据</button>
+    </nav>
     <nav id="simulation-nav" aria-label="报告目录" hidden>
       <div class="tree-heading">本次报告</div>
       <button data-scroll="simulation-view">运行摘要</button>
@@ -58,6 +67,7 @@
     <button id="open-side" class="mobile" aria-label="展开设备树"><svg class="icon"><use href="/icons.svg#menu"/></svg></button>
     <div class="crumb" id="cluster-crumb"><svg class="icon"><use href="/icons.svg#tree"/></svg> LAB-01 <span>/</span> 计算集群</div>
     <div class="crumb" id="simulation-crumb" hidden><svg class="icon"><use href="/icons.svg#chart"/></svg> <b id="report-owner">siant-sim</b> <span>/</span> 离线报告</div>
+    <div class="crumb" id="feedback-crumb" hidden><svg class="icon"><use href="/icons.svg#link"/></svg> 固件验证 <span>/</span> 生成核查</div>
     <div class="mobile mobile-logo">SiANT</div>
     <div class="sim"><svg class="icon"><use href="/icons.svg#box"/></svg><span id="source">模拟数据</span></div>
     <div id="connection" role="status">连接中</div>
@@ -128,6 +138,14 @@
     </div>
     <footer>SiANT-Sim · 模拟管理台 <span id="cursor"></span></footer>
     <div id="notice" role="status" hidden></div>
+  </main>
+  <main id="feedback-view" hidden>
+    <div class="page-heading">
+      <div><h1>生成核查</h1><p>四节点功能验证 · 未接实板</p></div>
+      <button id="read-feedback" class="button"><svg class="icon"><use href="/icons.svg#reload"/></svg>重读归档</button>
+    </div>
+    <div id="feedback-report"></div>
+    <footer><span>只读归档 · 无性能测量</span><span>与设备和更新任务隔离</span></footer>
   </main>
   <main id="simulation-view" hidden>
     <div class="page-heading">

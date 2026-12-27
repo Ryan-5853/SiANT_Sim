@@ -2,6 +2,7 @@ import { applyEvent, fresh, selectedIds, stateOf, versionState } from './state.m
 import { Terminal } from './terminal.mjs';
 import { Jobs } from './jobs.mjs';
 import { Configuration } from './configuration.mjs';
+import { showFeedback } from './feedback.mjs';
 import { showSimulation } from './simulation.mjs';
 import { RouteAudit } from './audit.mjs';
 import { TargetHistory } from './activity.mjs';
@@ -451,15 +452,17 @@ function draw() {
 }
 
 $('#overview').onclick = () => {
-  if (location.hash === '#/simulation') location.hash = '/';
+  if (['#/simulation', '#/feedback'].includes(location.hash)) location.hash = '/';
   else { drawer(false); clearFilters(); window.scrollTo(0, 0); }
 };
-$('#open-simulation').onclick = () => {
-  drawer(false);
-  if (location.hash === '#/simulation') window.scrollTo(0, 0);
-  else location.hash = '/simulation';
-};
-for (const button of $('#simulation-nav').querySelectorAll('button')) {
+for (const page of ['simulation', 'feedback']) {
+  $('#open-' + page).onclick = () => {
+    drawer(false);
+    if (location.hash === '#/' + page) window.scrollTo(0, 0);
+    else location.hash = '/' + page;
+  };
+}
+for (const button of document.querySelectorAll('#side button[data-scroll]')) {
   button.onclick = () => {
     drawer(false);
     document.getElementById(button.dataset.scroll)?.scrollIntoView();
@@ -494,19 +497,21 @@ function navigate() {
   // A history change must not hide an active lease or confirmation dialog.
   const modal = document.querySelector('dialog[open]');
   if (modal) return modal.addEventListener('close', navigate, { once: true });
-  const report = location.hash === '#/simulation';
+  const feedback = location.hash === '#/feedback';
+  const simulation = location.hash === '#/simulation';
+  const report = feedback || simulation;
   drawer(false);
   window.scrollTo(0, 0);
-  document.title = (report ? '仿真结果' : '集群总览') + ' · SiANT 模拟管理台';
+  document.title = (feedback ? '生成核查' : simulation ? '仿真结果' : '集群总览') + ' · SiANT 模拟管理台';
   for (const id of ['#tree', '#side > .tree-heading', '#cluster-crumb', '#cluster-view']) $(id).hidden = report;
-  for (const id of ['#simulation-view', '#simulation-crumb']) $(id).hidden = !report;
-  $('#simulation-nav').hidden = true;
-  $('#overview').removeAttribute('aria-current');
-  $('#open-simulation').removeAttribute('aria-current');
-  $(report ? '#open-simulation' : '#overview').setAttribute('aria-current', 'page');
+  for (const id of ['#simulation-view', '#simulation-crumb']) $(id).hidden = !simulation;
+  for (const id of ['#feedback-view', '#feedback-crumb']) $(id).hidden = !feedback;
+  $('#simulation-nav').hidden = $('#feedback-nav').hidden = true;
+  for (const button of document.querySelectorAll('.nav-page')) button.removeAttribute('aria-current');
+  $(feedback ? '#open-feedback' : simulation ? '#open-simulation' : '#overview').setAttribute('aria-current', 'page');
   $('#open-side').setAttribute('aria-label', report ? '展开导航' : '展开设备树');
-  text($('#source'), report ? '仿真 · 只读' : '模拟数据');
-  text($('#side-source'), report ? 'siant-sim · 合成参数' : '模拟环境 · LAB-01');
+  text($('#source'), feedback ? '归档 · 只读' : simulation ? '仿真 · 只读' : '模拟数据');
+  text($('#side-source'), feedback ? '固件 · 软件模拟' : simulation ? 'siant-sim · 合成参数' : '模拟环境 · LAB-01');
   clearInterval(redraw);
   if (report) {
     audit.close();
@@ -516,8 +521,10 @@ function navigate() {
     socket?.close();
     setConnection(false);
     const instance = generation;
-    $('#read-report').onclick = () => showSimulation(api, () => instance === generation);
-    $('#read-report').onclick();
+    const reload = $(feedback ? '#read-feedback' : '#read-report');
+    const read = feedback ? showFeedback : showSimulation;
+    reload.onclick = () => read(api, () => instance === generation);
+    reload.onclick();
   } else {
     redraw = setInterval(requestDraw, 1000);
     connect(true);

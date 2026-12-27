@@ -37,7 +37,7 @@ export function parseObject(text, name) {
 // The CLI selects a trusted local directory once. Pin its descriptor while
 // opening fixed names on Linux. Never follow report links, named
 // pipes, manifest references or a filename received from the HTTP client.
-function readBytes(dir, name, limit, digests) {
+export function readBytes(dir, name, limit, digests) {
   let fd;
   try {
     fd = openSync(`/proc/self/fd/${dir}/${name}`, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);

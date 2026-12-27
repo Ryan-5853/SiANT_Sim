@@ -502,3 +502,34 @@ SIANT_WEBUI_SUITE="$SUITE" SIANT_WEBUI_CLOCKS="$CLOCKS" \
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
+
+## 生成核查 · 五路短程、宿主 C 长程与 M7 注意力
+
+Linux 管理台的[生成核查](http://127.0.0.1:8787/#/feedback)读取 [0aaad35 版实验记录](acceptance.md#实时选词和四节点-hal-初始化)。启动时用 `--feedback` 指定该版的 `runs` 根目录，或正式包解压后的 `evidence/runs`。两者都可与 `--simulation`、`--cubemx-report` 和 `--cubemx-clocks` 同时使用。缺少 `--feedback` 时显示启动提示，其他页面照常使用。
+
+```sh
+node apps/manager/server.mjs --port 8787 --feedback "$PWD/runs"
+```
+
+选择模型后，流水与配对调度始终并列。可以用数字框、滑块、方向键或位置按钮切换。长程默认到位置 511，支持从位置 0–6 跳到同一位置的 M7 短程，也可从 9 个抽查点直接核对对应的注意力记录。手机点击当前位置的批次栏可跳到全程对照。核查依据中可查每个节点的工作量、路径、报告与读回摘要。
+
+| 验证范围 | 管理台实际核对与边界 |
+|---|---|
+| M7 短程 | Tiny 和 SmolLM2 各 60 路。每个模型与调度各有直连、原生串口 RX0 和 RX2、HAL RX0 和 RX2。按一次调度列工作量。SmolLM2 完整解码器仅覆盖前 7 个位置。 |
+| 四节点宿主 C 长程 | 6 套映像、2 种调度，共 6,144 个位置。各自对照 `full512.json` 的分数、输入、输出及逐步读回摘要。5 个提示输入，位置 4 选出首词元，508 个输出中前 507 个回送。Timing 仅回放。 |
+| M7 注意力 | 24 条 HAL 记录，只执行注意力子任务。抽查位置为 0、6、127、128、255、256、383、384、511。在内存中复原交付包的共享输出，核对原始报告 SHA-256，重新计算各位置与各层的输出摘要。可查看分块、单路计数和第 0–29 层摘要。 |
+
+管理服务只按登记的目录、报告名和体积上限读取本地普通文件。三个总表为 `ca7983f/hal-feedback/routes.json`、`dc076eb/long/summary.json`、`3c78dcc/attention/summary.json`，所需子报告也包含 `b5ea543/feedback` 的原生记录。加载前核对锁定摘要与引用，拒绝链接、缺失、改动及混用两种打包格式。若另有 `89faa13/trace.json`，按独立摘要核对原生 Transformers 固定前缀 F32 记录，在基础 F32 的“查看归档和读回摘要”下单列 20 / 1,029,504 项超差。未重算模型权重或原始数值向量。
+
+`GET /api/v1/feedback` 返回模型索引、覆盖量及来源。无归档时仅返回 `available=false`。`GET /api/v1/feedback/{key}` 只按索引中的逻辑名称取单组内存快照。网页不接收主机路径，不传出完整张量，不执行生成、选路或写入。界面重读只更新服务快照，切换档案需重启服务。所有路径均为软件功能验证，工作批次数的变化不能外推至实板速度。
+
+在有上述资产的项目根目录运行以下两组测试。前者使用服务器原件，后者使用解包后的模板和共享读回。
+
+```sh
+export SIANT_WEBUI_FEEDBACK="$PWD/runs"
+node --test --test-concurrency=1 tests/webui/feedback*.test.mjs
+SIANT_WEBUI_FEEDBACK="$PWD/runs/0aaad35/deliverables/SiANT-Linux-0aaad35/evidence/runs" \
+  node --test --test-concurrency=1 tests/webui/feedback*.test.mjs
+```
+
+未指定测试资产时只运行缺省和错误输入测试。真实归档测试还核对全部模型、两种调度及篡改反例，并由 Chromium 检查 1440、820、390、320 像素布局、切换和键盘操作。截图写入 `tests/webui/test-results/feedback-*.png`。

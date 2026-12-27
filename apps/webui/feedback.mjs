@@ -1,0 +1,410 @@
+const $ = id => document.getElementById(id);
+const fmt = n => n.toLocaleString('en-US');
+const labels = { canonical: 'SmolLM2 基础', balanced: 'SmolLM2 通道均衡', fitted: 'SmolLM2 逐行拟合',
+  'tiny-dense': 'Tiny Dense', 'tiny-zero': 'Tiny Zero' };
+const names = ['流水', '配对'];
+const paths = { direct: '直连', rx0: '原生 RX0', rx2: '原生 RX2', 'hal-rx0': 'HAL RX0', 'hal-rx2': 'HAL RX2' };
+const modes = { short: '短程生成', long: '长程生成', attention: '注意力抽查' };
+const model = row => labels[row.key.slice(0, row.key.lastIndexOf('-'))] + ' · ' + row.precision.toUpperCase();
+const batchLabel = mode => mode === 'attention' ? 'M7 工作帧' : '工作批次';
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+function button(text, click, cls) {
+  const node = el('button', cls, text);
+  node.onclick = click;
+  return node;
+}
+function digest(container, label, value) {
+  container.append(el('small', '', label), el('code', '', value));
+}
+function table(titles, rows, cls = '') {
+  const table = el('table', cls);
+  const head = table.createTHead().insertRow();
+  for (const title of titles) head.append(el('th', '', title));
+  const body = table.createTBody();
+  for (const [title, ...values] of rows) {
+    const row = body.insertRow();
+    row.append(el('th', '', title));
+    for (const v of values) row.insertCell().textContent = v;
+  }
+  return table;
+}
+function score(hex) {
+  const bytes = Uint8Array.from(hex.match(/../g), v => parseInt(v, 16));
+  return new DataView(bytes.buffer).getFloat32(0, true);
+}
+function delta(a, b) {
+  return a === b ? '相同' : (b > a ? '+' : '−') + (Math.abs(a - b) / a * 100).toFixed(2) + '%';
+}
+
+function comparison(mode, data) {
+  const group = el('section', 'panel fb-card');
+  group.id = 'feedback-stats';
+  const att = mode === 'attention';
+  const heading = el('div', 'fb-line');
+  heading.append(el('h2', '', '调度对照'), el('b', 'fb-agree', '两种调度读回一致'));
+  group.tabIndex = -1;
+  group.append(heading, el('div', 'fb-bars'));
+  const fields = [
+    [batchLabel(mode), att ? 'work_frames' : 'workload_batches'], ['应答帧', 'mcu_frames'],
+    ['DMA 分段', 'dma_segments'], ['DMA 提交', 'dma_commits'], ['读入 B', 'load_bytes'],
+    ['写回 B', 'store_bytes'], [mode === 'long' ? '模拟接收 B' : '串口接收 B', 'received'],
+  ];
+  const rows = fields.map(([label, key]) => {
+    const [a, b] = data.schedules.map(row => row[key]);
+    return [label, fmt(a), fmt(b), delta(a, b)];
+  });
+  group.append(table(['全程合计', ...names, '相对流水'], rows, 'fb-metrics'));
+  const note = att ? '每路各跑 9 个位置，RX0 和 RX2 的计数一致。工作帧只计 M7，节点 3 仅参加初始化。' :
+    '工作批次包含计算和交换控制。' + (mode === 'short' ? '五条路径按一次计算。' : '两种调度都使用流式归一化参数。');
+  group.append(el('p', 'fb-footnote', note + '应答包含 8 帧初始化。批次数的变化不能换算为实板提速。'));
+  return group;
+}
+
+function drawBars(group, mode, data, i) {
+  const bars = group.querySelector('.fb-bars');
+  const values = data.schedules.map(r => mode === 'attention' ? r.samples[i].work_frames : r.batches[i]);
+  const [a, b] = values;
+  const position = mode === 'attention' ? data.samples[i].position : i;
+  const title = el('div', 'fb-line');
+  title.append(el('span', '', '位置 ' + position + ' · ' + batchLabel(mode)),
+    el('b', '', '配对 ' + delta(a, b)));
+  bars.replaceChildren(title);
+  values.forEach((v, j) => {
+    const row = el('div', 'fb-bar');
+    const chart = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    chart.setAttribute('aria-hidden', 'true');
+    const fill = document.createElementNS(chart.namespaceURI, 'rect');
+    fill.setAttribute('width', v / Math.max(...values) * 100 + '%');
+    fill.setAttribute('height', '100%');
+    fill.setAttribute('rx', '3');
+    chart.append(fill);
+    row.append(el('span', '', names[j]), chart, el('strong', 'mono', fmt(v)));
+    bars.append(row);
+  });
+}
+
+function decoder(slot, run, i) {
+  const step = run.steps[i], next = run.steps[i + 1];
+  const prompt = run.positions - run.generated_ids.length + 1;
+  const reading = i < prompt - 1;
+  const label = reading ? '读取提示' : '第 ' + (i - prompt + 2) + ' 个输出';
+  const note = reading ? '提示尚未读完。首选仅供核对，下一步读取提示 ID ' + next.input_id + '。' :
+    next ? '回送 ID ' + next.input_id + '，作为位置 ' + (i + 1) + ' 的输入。' :
+    (run.stop_reason === 'eos' ? '遇到 EOS 结束标记。' : '达到上限，未遇到 EOS。') + '末词元直接返回，不再回送。';
+  const flow = el('div', 'fb-flow');
+  for (const [name, value] of [[i < prompt ? '提示输入 ID' : '回送输入 ID', step.input_id],
+    [reading ? '首选 ID' : '选中输出 ID', step.top1]]) {
+    const field = el('div');
+    field.append(el('small', '', name), el('strong', 'mono', value));
+    if (flow.childElementCount) flow.append(el('span', '', '→'));
+    flow.append(field);
+  }
+  const a = score(step.top1_f32le), b = score(step.top2_f32le);
+  const details = el('details', 'fb-hash');
+  details.append(el('summary', '', '查看本位置的 SHA-256'));
+  digest(details, '状态与输出', step.sha256);
+  digest(details, '全部 ' + fmt(run.vocab) + ' 项 logits', step.logits_sha256);
+  slot.replaceChildren(el('strong', 'fb-position', '位置 ' + i + ' · ' + label), flow, el('p', '', note),
+    table(['候选', 'ID', '原始分数', 'F32 小端'], [
+      ['首位', step.top1, a.toPrecision(9), step.top1_f32le],
+      ['次位', step.top2, b.toPrecision(9), step.top2_f32le],
+    ]), el('p', 'fb-footnote', '分差 ' + (a === b ? '0' : (a - b).toPrecision(6)) + '，同分取较小 ID。'), details);
+}
+
+// Attention is a separate subplan. Never infer a decoded token or interpolate
+// an unobserved position from its nine sparse samples.
+function attention(slot, run, i, state) {
+  const sample = run.samples[i];
+  const point = run.schedules[0].samples[i];
+  const label = el('label', 'fb-line', '逐层读回 · SHA-256');
+  const layers = el('select');
+  layers.id = 'feedback-layer';
+  sample.layers.forEach((_, n) => layers.add(new Option('层 ' + n, n)));
+  layers.value = state.layer;
+  label.append(layers);
+  const hash = el('code');
+  layers.onchange = () => {
+    state.layer = Number(layers.value);
+    hash.textContent = sample.layers[state.layer];
+  };
+  layers.onchange();
+  const tiles = el('div', 'fb-tiles'), count = el('div', 'fb-counts');
+  for (const [name, value] of [['读入 B', point.read_bytes], ['DMA 分段', point.dma_segments], ['输出 F32', run.ordered_elements / run.samples.length]]) {
+    const cell = el('div');
+    cell.append(el('small', '', name), el('b', 'mono', fmt(value)));
+    count.append(cell);
+  }
+  for (const rows of point.blocks) tiles.append(el('b', 'mono', rows + ' 行'));
+  slot.replaceChildren(el('strong', 'fb-position', '位置 ' + sample.position + ' · ' + sample.keys + ' 个键'),
+    tiles, el('p', '', '30 层 × 9 个查询头 × 64 通道。四条路径逐层读回，与有序 F32 参考逐字节一致。'),
+    el('p', 'fb-footnote', '当前位置 · 每路计数'), count, label, hash,
+    el('p', 'fb-footnote', '此位置与稠密 F64 的最大绝对差为 ' +
+      sample.dense_f64_max_abs.toPrecision(5) + '，仅用于分析舍入。'));
+}
+
+function reader(state, activate, stats) {
+  const { mode, item } = state, data = item[mode];
+  const sparse = mode === 'attention', long = mode === 'long';
+  const samples = item.attention?.samples.map(s => s.position) ?? [];
+  const panel = el('section', 'panel fb-card');
+  panel.id = 'feedback-reader';
+  const input = el('input'), slider = el('input'), fast = el('div', 'fb-jumps');
+  const point = el('div', 'fb-point'), links = el('div', 'fb-links');
+  point.setAttribute('aria-live', 'polite');
+  const title = el('div', 'fb-line');
+  title.append(el('h2', '', sparse ? '注意力分块' : '逐步选词'), el('b', 'fb-source', long ? '仅宿主 C' : 'M7 功能模拟'));
+  const note = sparse ? '仅抽查 9 个位置的注意力子任务，未运行其余解码算子。' :
+    long ? '四个宿主 C 节点连续生成 508 个词元。M7 完整解码器只核对前 7 个位置。' :
+    '直连、原生串口与 HAL 串口共 5 路，每路 ' + data.positions + ' 个位置。';
+  panel.append(title, el('p', '', note));
+  const jump = button('', () => {
+    stats.focus({ preventScroll: true });
+    stats.scrollIntoView({ block: 'start' });
+  }, 'fb-compare');
+  const prev = button('−', () => select(state.position - 1), 'button');
+  const next = button('+', () => select(state.position + 1), 'button');
+  function select(position, typing = false) {
+    state.position = position;
+    if (long) {
+      slider.value = position;
+      if (!typing) input.value = position;
+      prev.disabled = position === 0;
+      next.disabled = position === 511;
+    }
+    for (const key of fast.children) key.setAttribute('aria-pressed', String(Number(key.textContent) === position));
+    const i = sparse ? samples.indexOf(position) : position;
+    const open = point.querySelector('details')?.open;
+    if (sparse) attention(point, data, i, state);
+    else decoder(point, data, i);
+    if (open) point.querySelector('details').open = true;
+    drawBars(stats, mode, data, i);
+    const unit = sparse ? ' 帧' : ' 批';
+    jump.replaceChildren(...data.schedules.map((row, j) => el('b', '',
+      names[j] + ' ' + fmt(sparse ? row.samples[i].work_frames : row.batches[i]) + unit)), el('span', '', '对照 ↓'));
+    links.replaceChildren();
+    if (!item.long) return;
+    const add = (key, label) => links.append(button(label, () => activate(key, position, true), 'text'));
+    if (!long) add('long', '对照宿主 C');
+    if (mode !== 'short' && position < item.short.positions) add('short', '对照 M7 短程');
+    if (!sparse && samples.includes(position)) add('attention', '查看 M7 注意力');
+    if (!links.childElementCount) links.append(el('small', '', '这个位置没有单独的 M7 抽查记录。'));
+  }
+  if (long) {
+    const controls = el('div', 'fb-controls');
+    slider.type = 'range';
+    input.type = 'number';
+    input.inputMode = 'numeric';
+    for (const field of [input, slider]) { field.min = 0; field.max = 511; }
+    slider.setAttribute('aria-label', '滑动选择位置');
+    input.setAttribute('aria-label', '位置编号，0 至 511');
+    prev.setAttribute('aria-label', '上一位置');
+    next.setAttribute('aria-label', '下一位置');
+    input.oninput = () => { if (input.value && input.validity.valid) select(input.valueAsNumber, true); };
+    input.onchange = input.onblur = () => {
+      const n = input.valueAsNumber;
+      const value = Number.isInteger(n) ? Math.max(0, Math.min(511, n)) : state.position;
+      if (value !== state.position) select(value);
+      else input.value = value;
+    };
+    input.onkeydown = e => { if (e.key === 'Enter') input.onchange(); };
+    slider.oninput = () => select(slider.valueAsNumber);
+    controls.append(prev, slider, next, input, el('small', '', '/ 511'));
+    panel.append(controls);
+  }
+  const indices = long ? [0, 4, ...samples.slice(1)] : sparse ? samples : data.steps.map(s => s.position);
+  fast.setAttribute('role', 'group');
+  fast.setAttribute('aria-label', long ? '跳到关键位置' : '选择位置');
+  for (const index of indices) fast.append(button(index, () => select(index)));
+  panel.append(fast, jump, point, links);
+  select(state.position);
+  return panel;
+}
+
+function provenance(index, item, mode) {
+  const run = item[mode], att = mode === 'attention', long = mode === 'long';
+  const panel = el('section', 'panel fb-card');
+  panel.id = 'feedback-origin';
+  const title = el('div', 'fb-line');
+  title.append(el('h2', '', '核查依据'), el('small', 'mono', 'Linux · ' + index.archive));
+  panel.append(title);
+  const summary = long ?
+    '两次宿主 C 运行的每步输入、选词、分数和读回摘要，均与 Full 档案匹配。Timing 仅回放词元，不提供数值。' :
+    att ? 'M7 只执行注意力。节点 0 至 2 各处理一组 KV，节点 3 完成初始化。位置 128 另有拒绝早读和故障恢复检查。' :
+      '每路对照相同的指令、传输与读回结果。HAL RX0、RX2 使用从 Linux CubeMX 工程重链接的测试映像。串口、中断和外设由软件模拟。';
+  panel.append(el('p', '', summary));
+  if (long) {
+    const saved = run.schedules[0].workload_batches - run.resident.batches;
+    panel.append(el('p', '', '原始 Full 采用常驻归一化参数，比此处的流式流水调度少 ' + fmt(saved) +
+      ' 批，复用 ' + fmt(run.resident.reused_bytes) + ' B。'));
+  }
+  if (!att) {
+    const nodes = el('details');
+    nodes.append(el('summary', '', long ? '四节点工作量' : '四节点工作量与 HAL 应答'));
+    const pair = el('div', 'fb-columns');
+    run.schedules.forEach((s, i) => {
+      const box = el('div');
+      const titles = ['节点', '计算批次', '控制批次', ...(long ? ['接收 B'] : ['应答', '分段'])];
+      box.append(el('strong', '', names[i]), table(titles, s.nodes.map(n =>
+        [n.node, fmt(n.compute_batches), fmt(n.control_batches), ...(long ? [fmt(n.received)] : [fmt(n.frames), fmt(n.segments)])])));
+      pair.append(box);
+    });
+    nodes.append(pair);
+    panel.append(nodes);
+  }
+  const reports = el('details', 'fb-hash');
+  reports.append(el('summary', '', long ? '核对两份宿主 C 报告' : '核对各路径的报告和测试映像'));
+  const pair = el('div', 'fb-columns');
+  run.schedules.forEach((s, i) => {
+    const box = el('div');
+    box.append(el('strong', '', names[i] + ' · SHA-256'));
+    if (long) digest(box, '宿主 C 逐步记录', s.report_sha256);
+    else {
+      const selector = el('select');
+      selector.setAttribute('aria-label', names[i] + '传输路径');
+      for (const row of s.paths) selector.add(new Option(paths[row.id], row.id));
+      const info = el('div');
+      selector.onchange = () => {
+        const row = s.paths[selector.selectedIndex];
+        info.replaceChildren(el('p', '', '应答 ' + fmt(row.frames) + ' 帧，含初始化。'));
+        digest(info, '测试 ELF', row.elf_sha256);
+        digest(info, '归档报告', row.report_sha256);
+        digest(info, '传输记录', row.transport_sha256 ?? s.transport_sha256);
+      };
+      selector.onchange();
+      box.append(selector, info);
+    }
+    if (!att) {
+      digest(box, '命令与期望', s.replay_sha256);
+      digest(box, '实际应答', s.replies_sha256);
+    }
+    pair.append(box);
+  });
+  reports.append(pair);
+  const sources = el('details', 'fb-hash');
+  sources.append(el('summary', '', '查看归档和读回摘要 · SHA-256'));
+  if (item.image_sha256) digest(sources, '模型映像', item.image_sha256);
+  digest(sources, att ? '注意力头输出' : '整次读回', att ? run.heads_sha256 : run.checkpoints_sha256);
+  digest(sources, modes[mode] + '总表', index.sha256[mode]);
+  if (mode !== 'short') digest(sources, '512 位置 Full 参考', index.sha256.full);
+  sources.append(el('p', '', '管理服务在启动时核对归档摘要。' +
+    (att ? (index.attention_format === 'shared' ? '从共享读回与模板还原四份报告，' : '读取四份原始报告，') +
+      '并核对每层输出字节。' : '未重新运行固件或加载权重。')));
+  const totals = index.totals;
+  sources.append(el('p', '', '整套归档含 Tiny 短程 ' + totals.tiny.routes + ' 路、SmolLM2 短程 ' +
+    totals.smollm2.routes + ' 路，宿主 C 两种调度共 ' + fmt(totals.long.positions) +
+    ' 个位置。注意力子任务共 ' + totals.attention.routes + ' 路，核对 ' + fmt(totals.attention.checked_f32) + ' 个 F32。'));
+  if (item.key === 'canonical-f32' && index.native_f32) {
+    const trace = index.native_f32;
+    sources.append(el('p', 'fb-caution', '另项记录 · 原生 Transformers ' + trace.transformers +
+      ' 固定前缀 F32 对照（' + trace.revision + '）有 ' + fmt(trace.outside) + ' / ' + fmt(trace.elements) +
+      ' 项超差。该对照使用固定输入 [' + trace.input_ids.join(', ') + ']，与本页贪心生成分开判定。'));
+    digest(sources, '固定前缀报告', trace.sha256);
+  }
+  panel.append(reports, sources);
+  return panel;
+}
+
+function showCase(body, index, item) {
+  const state = { item, mode: null, position: null, layer: 0 };
+  const groups = $('feedback-modes');
+  groups.replaceChildren();
+  function activate(mode, position, moveFocus = false) {
+    if (state.mode === mode && position === undefined) return;
+    state.mode = mode;
+    state.position = position ?? (mode === 'short' ? item.short.positions - item.short.generated_ids.length : 511);
+    for (const entry of groups.children) entry.setAttribute('aria-pressed', String(entry.dataset.mode === mode));
+    const workspace = el('div', 'fb-workbench');
+    const stats = comparison(mode, item[mode]);
+    workspace.append(reader(state, activate, stats), stats);
+    body.replaceChildren(workspace, provenance(index, item, mode));
+    if (moveFocus) {
+      groups.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
+      $('feedback-reader').scrollIntoView({ block: 'nearest' });
+    }
+  }
+  const counts = { short: item.short.positions, long: 512, attention: 9 };
+  for (const [mode, name] of Object.entries(modes)) {
+    const entry = button(name, () => activate(mode));
+    entry.dataset.mode = mode;
+    entry.disabled = !item[mode];
+    const subtitle = el('small');
+    if (entry.disabled) subtitle.textContent = '此模型无归档';
+    else subtitle.append(el('span', '', mode === 'long' ? '宿主 C · ' : 'M7 · '), counts[mode] + ' 个位置');
+    entry.append(subtitle);
+    groups.append(entry);
+  }
+  activate(item.long ? 'long' : 'short');
+}
+
+export async function showFeedback(api, current) {
+  const report = $('feedback-report'), connection = $('connection'), reload = $('read-feedback');
+  const menu = $('feedback-nav');
+  function status(text, ok = false) {
+    connection.textContent = text;
+    connection.classList.toggle('connected', ok);
+    menu.hidden = true;
+    reload.disabled = text === '读取中';
+  }
+  status('读取中');
+  report.replaceChildren();
+  try {
+    const index = await api('/feedback');
+    if (!current()) return;
+    if (!index.available) {
+      const empty = el('section', 'panel run-empty');
+      empty.append(el('h2', '', '尚未载入生成归档'),
+        el('p', '', '在 Linux 启动管理服务时，选择项目 runs 目录或解包后的 evidence/runs 目录。'),
+        el('code', '', 'node apps/manager/server.mjs --feedback <归档目录>'),
+        el('p', '', '本页只读取已登记的报告。切换目录需重启服务。'));
+      report.append(empty);
+      status('读取成功', true);
+      return;
+    }
+    const toolbar = el('section', 'panel fb-toolbar'), label = el('label', '', '选择模型');
+    const select = el('select');
+    select.id = 'feedback-case';
+    for (const row of [...index.cases].sort((a, b) => Number(b.has_long) - Number(a.has_long))) {
+      select.add(new Option(model(row), row.key));
+    }
+    select.value = 'canonical-f32';
+    label.append(select);
+    const modes = el('div');
+    modes.id = 'feedback-modes';
+    modes.setAttribute('role', 'group');
+    modes.setAttribute('aria-label', '核查范围');
+    toolbar.append(label, modes);
+    const body = el('div', 'fb-content');
+    report.append(toolbar, body);
+    let request = 0;
+    select.onchange = async () => {
+      const token = ++request, key = select.value;
+      const active = () => current() && token === request;
+      status('读取中');
+      body.replaceChildren();
+      modes.replaceChildren();
+      try {
+        const item = await api('/feedback/' + key);
+        if (!active()) return;
+        if (item.key !== key) throw new Error();
+        showCase(body, index, item);
+        status('读取成功', true);
+        menu.hidden = false;
+      } catch {
+        if (!active()) return;
+        status('读取失败');
+        body.replaceChildren(el('p', 'panel run-empty', '无法核对所选模型，请重新选择或重读归档。'));
+      }
+    };
+    await select.onchange();
+  } catch {
+    if (!current()) return;
+    status('读取失败');
+    report.replaceChildren(el('p', 'panel run-empty', '无法获取归档目录，请检查管理服务后重试。'));
+  }
+}

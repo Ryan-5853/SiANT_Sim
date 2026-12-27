@@ -8,6 +8,7 @@ import { Arbiter } from './debug/arbiter.mjs';
 import { Queue } from './jobs/queue.mjs';
 import { Journal, defaultJournal } from './jobs/journal.mjs';
 import { PreviewService } from './preview.mjs';
+import { openFeedback } from './feedback.mjs';
 import { openSimulation } from './simulation.mjs';
 import { loadCubeReport } from './cubemx-report.mjs';
 import { CubeBuilds } from './cubemx-builds.mjs';
@@ -21,6 +22,7 @@ const routes = new Map([
   ['/configuration.mjs', 'configuration.mjs'], ['/configuration.css', 'configuration.css'],
   ['/cubemx.mjs', 'cubemx.mjs'], ['/cubemx.css', 'cubemx.css'],
   ['/cubemx-builds.mjs', 'cubemx-builds.mjs'],
+  ['/feedback.mjs', 'feedback.mjs'], ['/feedback.css', 'feedback.css'],
   ['/simulation.mjs', 'simulation.mjs'], ['/simulation.css', 'simulation.css'],
   ['/calibration.mjs', 'calibration.mjs'], ['/calibration.css', 'calibration.css'],
   ['/qwen.mjs', 'qwen.mjs'], ['/qwen.css', 'qwen.css'],
@@ -66,9 +68,10 @@ async function body(req, limit = 8192) {
 
 export function createManager({
   cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation, cubeReport,
-  cubeRoot, cubeRunner, cubeClocks,
+  cubeRoot, cubeRunner, cubeClocks, feedback,
 } = {}) {
   const reports = openSimulation(simulation);
+  const archive = openFeedback(feedback);
   const cube = loadCubeReport(cubeReport, cubeClocks);
   const previews = new PreviewService();
   const builds = new CubeBuilds(cube, previews, cluster.serviceId, cubeRoot, cubeRunner);
@@ -99,6 +102,12 @@ export function createManager({
     const rebuild = path === '/api/v1/firmware/cubemx-rebuild';
     if (req.method === 'GET') {
       if (rebuild) return json(res, builds.status());
+      if (path === '/api/v1/feedback') return json(res, archive.index);
+      if (path.startsWith('/api/v1/feedback/')) {
+        const key = path.slice('/api/v1/feedback/'.length);
+        if (archive.cases.has(key)) return json(res, archive.cases.get(key));
+        throw new Problem(404, 'NO_FEEDBACK', '没有此项生成记录');
+      }
       if (path === '/api/v1/simulation' || path.startsWith('/api/v1/simulation/')) {
         if (path === '/api/v1/simulation') return json(res, reports.index);
         const run = /^\/api\/v1\/simulation\/runs\/([a-z0-9-]{1,48})$/.exec(path);
@@ -254,13 +263,13 @@ export function createManager({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: '8787' }, simulation: { type: 'string' }, 'cubemx-report': { type: 'string' },
-    'cubemx-root': { type: 'string' }, 'cubemx-clocks': { type: 'string' },
+    feedback: { type: 'string' }, 'cubemx-root': { type: 'string' }, 'cubemx-clocks': { type: 'string' },
   } });
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
     throw new Error('端口范围为 0–65535，0 表示自动选择');
   }
   const manager = createManager({
-    journal: defaultJournal(), simulation: values.simulation, cubeReport: values['cubemx-report'],
+    journal: defaultJournal(), simulation: values.simulation, feedback: values.feedback, cubeReport: values['cubemx-report'],
     cubeRoot: values['cubemx-root'], cubeClocks: values['cubemx-clocks'],
   });
   console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));
