@@ -542,6 +542,12 @@ SIANT_WEBUI_FEEDBACK="$PWD/runs/0aaad35/deliverables/SiANT-Linux-0aaad35/evidenc
 
 `node --test --test-name-pattern='first failing route readback|mobile shows UID' tests/webui/{jobs,browser}.test.mjs` 注入瞬时 UID 改变、另一目标、离线及过期回读，核对未调用模拟写入、未切到下一目标、隔离与告警只各记一次，并在手机端检查冲突详情。
 
+## 断线与通路持有者
+
+浏览器失联时保留带时间的上次观测、终端收发记录和本地草稿，撤下当前身份、调试通路与选择代次的核验结论。重连后只有服务实例、映射、用途、目标和选择代次均一致的会话可重新订阅并续租。接收或发送均不转交给后来者，草稿不自动重发。服务仍独立管理租约和模拟更新。
+
+`node --test --test-name-pattern='offline terminal|rejoining the same' tests/webui/browser.test.mjs` 以两个独立 Chromium 上下文测试断线、租约到期、另一页面申请、重连及回读身份变化。桌面和手机截图位于 `tests/webui/test-results/terminal-disconnected.png`、`terminal-replaced-mobile.png`。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。

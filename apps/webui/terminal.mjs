@@ -95,9 +95,18 @@ export class Terminal {
     if (!$('#terminal').open) return;
     if (connected && this.session) {
       if (this.instance !== snapshot.service_id) this.expired('服务已重启，旧会话已失效');
+      else if (!this.bound()) this.expired('通路已变化，旧会话已关闭');
       else this.subscribe();
     }
-    this.update(snapshot);
+  }
+
+  bound() {
+    const route = this.snapshot.routers[0];
+    return this.connected && this.session && this.instance === this.snapshot.service_id &&
+      this.session.target_id === this.id && this.session.role === this.target.uart_role &&
+      this.session.mapping_revision === this.snapshot.inventory_revision &&
+      !route.fault && route.owner === 'terminal' && route.confirmed_target === this.id &&
+      route.generation === this.session.generation;
   }
 
   open(snapshot, focus) {
@@ -145,11 +154,18 @@ export class Terminal {
     this.busy = true;
     this.clearLog();
     this.controls();
+    const service = this.snapshot.service_id;
     try {
-      this.session = await this.api('/sessions', {
+      const session = await this.api('/sessions', {
         ...this.precondition, target_id: this.id, role: this.target.uart_role, queue: false,
       });
-      this.instance = this.snapshot.service_id;
+      if (service !== this.snapshot.service_id || session.target_id !== this.id ||
+          session.confirmed_target !== this.id || session.mapping_revision !== this.snapshot.inventory_revision ||
+          session.role !== this.target.uart_role) {
+        return this.expired('申请结果与当前服务或目标不符，请重新核对');
+      }
+      this.instance = service;
+      this.session = session;
       if (this.connected) this.subscribe();
     } catch (error) {
       set('#receipt', errorText(error));
@@ -165,7 +181,7 @@ export class Terminal {
   }
 
   async renew() {
-    if (!this.connected || !this.ready || !this.session || this.busy) return;
+    if (!this.ready || !this.bound() || this.busy) return;
     const current = this.session;
     try { await this.request('/renew'); }
     catch (error) {
@@ -227,7 +243,7 @@ export class Terminal {
   }
 
   async send() {
-    if (!this.ready || this.busy || !this.connected || !this.session) return;
+    if (!this.ready || this.busy || !this.bound()) return;
     const message = this.outgoing();
     if (!message || message.length < 1 || message.length > 512) return;
     this.busy = true;
@@ -255,9 +271,7 @@ export class Terminal {
     this.snapshot = snapshot;
     this.serverTime = time;
     if (!$('#terminal').open) return;
-    const route = snapshot.routers[0];
-    if (this.connected && this.ready && this.session &&
-        (route.confirmed_target !== this.id || route.generation !== this.session.generation)) {
+    if (this.connected && this.ready && this.session && !this.bound()) {
       this.expired('通路已变化，旧会话已关闭');
     }
     this.controls();
@@ -275,7 +289,7 @@ export class Terminal {
       (t.maintenance ? '目标正处于模拟维护，当前不能打开终端' : null) ??
       (!this.session && route.waiting_job ? '模拟更新已预约或独占通路，请等待作业结束' : null) ??
       (!this.session && holder ? `${holder.name} 正独占调试通路，请等待释放` : '');
-    const allowed = this.connected && this.ready && this.session && !blocked;
+    const allowed = this.ready && this.bound() && !blocked;
     $('#terminal-target').disabled = !!this.session || this.busy;
     $('#acquire').hidden = !!this.session;
     $('#acquire').disabled = this.busy || !!blocked;
@@ -283,11 +297,15 @@ export class Terminal {
     $('#release').disabled = this.busy || !this.connected;
     $('#close-terminal').disabled = this.busy;
     set('#requested', t.name);
-    set('#confirmed', holder?.name ?? '未选路');
-    set('#generation', holder ? route.generation : '—');
+    set('#confirmed', !this.connected ? '待重连核验' : route.fault ? '未知 · 已隔离' : holder?.name ?? '未选路');
+    set('#generation', this.connected && holder && !route.fault ? route.generation : '—');
     const port = this.command ? 'SiANT 命令口 · 3 Mbaud · 8N1' :
       t.uart_role === 'console' ? '独立控制台 · 115200 baud · 8N1' : '串口用途未知';
-    set('#uart-info', `${port} · ${t.fields.task?.value ?? t.fields.state?.value ?? '无数据'}`);
+    const observation = t.fields.state?.value === 'RUNNING' && t.fields.task?.value
+      ? t.fields.task : t.fields.state;
+    const previous = !this.connected || !fresh(observation, this.serverTime);
+    const value = observation?.value == null ? '无数据' : (previous ? '上次观测 ' : '') + observation.value;
+    set('#uart-info', `${port} · ${value}`);
     set('#terminal-status', blocked || (allowed ?
       '已核对模拟目标 · 本页独占，后台轮询暂停' : this.session ?
         '正在核验会话…' : '通路空闲 · 申请独占后才能收发'));
@@ -308,6 +326,7 @@ export class Terminal {
     if (event.session_id !== current.session_id || event.target_id !== this.id ||
         event.generation !== current.generation) return;
     if (event.event_type === 'terminal.subscribed') {
+      if (!this.bound()) return this.expired('通路已变化，旧会话已关闭');
       this.ready = true;
       if (event.gap) this.last = Math.max(this.last, event.gap[1]);
       for (const frame of event.frames) this.accept(frame);

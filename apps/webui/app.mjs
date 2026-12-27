@@ -71,11 +71,12 @@ function setConnection(connected, message = '') {
   $('#warning').hidden = !message;
   text($('#warning'), message);
   if (snapshot) {
-    drawDetails();
     terminal.connection(snapshot, connected);
-    jobs.update(snapshot, online, now());
+    // Connection transitions invalidate live ownership even while a tab's
+    // animation frames are suspended. Keep dated observations visible.
+    drawRouter();
+    drawDetails();
     configuration.update(snapshot.inventory_revision, online, snapshot.service_id);
-    audit.update(snapshot, online);
   }
 }
 
@@ -147,7 +148,7 @@ async function connect(full) {
       if (online && event.event_type === 'alert.raised') {
         const label = snapshot.targets.find(t => t.target_id === event.target_id)?.name;
         notice((label ?? '共享组') + ' 告警 · ' + event.payload.code +
-          (event.payload.archived === false ? '，未能归档' : '，可查看目标历史'));
+          (event.payload.archived === false ? '，未能归档' : ' · 见历史'));
       }
       if (change === 'ready') {
         syncTime(event.server_time_ms);
@@ -313,16 +314,17 @@ function drawDetails() {
     [
       ['芯片型号', t.part], ['位置', `${t.board_id} · ${t.mcu_slot} · 修订 ${t.board_revision}`],
       ['端点', `0x${t.endpoint.toString(16).padStart(2, '0')} · ${roles[t.uart_role]}`],
-      ['身份核验', snapshot.routers[0]?.confirmed_target === focus ? '模拟回读通过' : '待选路核验'],
+      ['身份核验', !online ? '断线 · 待重新核验' : snapshot.routers[0]?.fault ? '通路隔离 · 未核实' :
+        snapshot.routers[0]?.confirmed_target === focus ? '模拟回读通过' : '待选路核验'],
     ], [
-      ['通信链路', value('communication', v => v === 'online' ? '可达' : v === 'offline' ? '不可达' : '未知')],
-      [t.maintenance || unreachable(t) ? '上次状态' : '设备状态', value('state', s => names[s] ?? names.UNKNOWN)],
+      [online ? '通信链路' : '上次通信', value('communication', v => v === 'online' ? '可达' : v === 'offline' ? '不可达' : '未知')],
+      [!online || t.maintenance || unreachable(t) ? '上次状态' : '设备状态', value('state', s => names[s] ?? names.UNKNOWN)],
       ['观测来源', f.state ? `${source} · 有效期 ${f.state.ttl_ms / 1000} 秒` : '无数据'],
       ['温度', value('temperature')],
     ], [
       ['计划固件', t.planned_build], ['最近写入', value('last_written')],
       ['运行版本', value('running_build')], ['最近自检', value('self_check')],
-      ['版本核对', versions[versionState(t, now())]],
+      [online ? '版本核对' : '上次版本核对', versions[versionState(t, now())]],
     ],
   ];
   const poll = snapshot.routers[0]?.poll;
@@ -378,14 +380,14 @@ function drawRouter() {
   const router = snapshot.routers[0], poll = router.poll;
   audit.update(snapshot, online);
   const node = id => snapshot.targets.find(t => t.target_id === id)?.name;
-  text($('#occupancy'), router.fault ? '已隔离 · ' + router.fault.message :
+  text($('#occupancy'), !online ? '通路状态待重连' : router.fault ? '已隔离 · ' + router.fault.message :
     router.owner ? `${node(router.confirmed_target)} · ${{ terminal: '终端独占', deployment: '更新独占', poll: '轮询中' }[router.owner]}` :
       router.waiting_job ? '更新作业已预约' : '调试通路空闲');
   $('#router').classList.toggle('faulted', !!router.fault);
   const failure = poll.targets?.find(row => row.target_id === poll.target_id)?.consecutive_failures ?? 0;
   const detail = poll.pending ? '等待刷新' : poll.paused ? '轮询暂停' : failure ?
     '连续失败 ' + failure + ' 次' : '只读轮询 ' + poll.period_ms / 1000 + ' 秒';
-  text($('#poll-status'), poll.target_id ? node(poll.target_id) + ' · ' + detail : '无安全轮询目标');
+  text($('#poll-status'), !online ? '当前轮询未知' : poll.target_id ? node(poll.target_id) + ' · ' + detail : '无安全轮询目标');
   $('#poll-status').classList.toggle('unreachable', failure >= poll.failure_limit);
   text($('#poll-age'), poll.measured_ms === null ? '实际周期待测' : `上轮间隔 ${(poll.measured_ms / 1000).toFixed(1)} 秒`);
   const oldest = snapshot.targets.reduce((a,b) =>

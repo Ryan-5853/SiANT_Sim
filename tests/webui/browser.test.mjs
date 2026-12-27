@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { open, capture } from './browser-harness.mjs';
 import { createManager } from '../../apps/manager/server.mjs';
+import { Cluster } from '../../apps/manager/cluster.mjs';
 import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds } from './timeline-fixture.mjs';
@@ -951,6 +952,74 @@ test('rejoining the same terminal recovers RX and never resubmits a TX', async t
   assert.equal(await page.locator('.frame').count(), 2);
   assert.equal(messages, 1);
   await page.locator('#close-terminal').click();
+});
+
+test('offline terminal clears live route claims and cannot resume under a different owner or a replaced MCU', async t => {
+  let now = Date.now();
+  const cluster = new Cluster({ clock: () => now });
+  const { page, base, browser, service } = await open(t, 1440, 960, undefined, '', { tickMs: 0, cluster });
+  const first = Promise.withResolvers();
+  service.server.once('upgrade', (_, socket) => first.resolve(socket));
+  await page.locator('#snapshot').click();
+  const socket = await first.promise;
+  await page.locator('#connection.connected').waitFor();
+  const messages = [];
+  service.server.on('request', req => { if (req.url.endsWith('/messages')) messages.push(req.url); });
+  const other = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
+  other.setDefaultTimeout(5000);
+  await other.goto(base);
+  await other.locator('#connection.connected').waitFor();
+  await page.locator('#open-terminal').click();
+  await page.locator('#acquire').click();
+  await page.getByText(/本页独占/).waitFor();
+  await page.locator('#draft').fill('keep my draft');
+  assert.equal(await page.locator('#send').isEnabled(), true);
+  await page.context().setOffline(true);
+  socket.destroy();
+  await page.getByText(/停止收发/).waitFor();
+  assert.match(await page.locator('#properties').innerText(), /断线 · 待重新核验/);
+  assert.equal(await page.locator('#occupancy').innerText(), '通路状态待重连');
+  assert.equal(await page.locator('#confirmed').innerText(), '待重连核验');
+  assert.match(await page.locator('#uart-info').innerText(), /上次观测 GEMV/);
+  assert.equal(await page.locator('#generation').innerText(), '—');
+  assert.equal(await page.locator('#send').isEnabled(), false);
+  assert.equal(service.router.status().confirmed_target, 'sim-a');
+  await capture(page, 'terminal-disconnected');
+
+  // The lease belongs to the server. Advance only the simulated clock.
+  now += 20001;
+  cluster.hostTick();
+  service.router.tick();
+  await other.locator('#open-terminal').click();
+  await other.locator('#terminal-target').selectOption('sim-b');
+  await other.locator('#acquire').click();
+  await other.getByText(/本页独占/).waitFor();
+  await page.context().setOffline(false);
+  await page.locator('#connection.connected').waitFor();
+  await page.getByText(/MCU 01 正独占/).waitFor();
+  assert.equal(await page.locator('#requested').innerText(), 'MCU 00');
+  assert.equal(await page.locator('#confirmed').innerText(), 'MCU 01');
+  assert.equal(await page.locator('#draft').inputValue(), 'keep my draft');
+  assert.equal(await page.locator('#release').isVisible(), false);
+  assert.equal(await page.locator('#send').isEnabled(), false);
+  assert.equal(await page.locator('#acquire').isEnabled(), false);
+  await other.locator('#draft').fill('another page');
+  await other.locator('#send').click();
+  await other.locator('.frame.rx').waitFor();
+  assert.equal(await page.locator('.frame').count(), 0);
+  assert.equal(messages.length, 1);
+
+  service.router.adapter.selected.uid = 'DEMO-UID-REPLACED';
+  assert.throws(() => service.router.tick(), { code: 'QUARANTINED' });
+  for (const tab of [page, other]) {
+    await tab.locator('#confirmed').filter({ hasText: '未知 · 已隔离' }).waitFor();
+    assert.match(await tab.locator('#properties').innerText(), /通路隔离 · 未核实/);
+    assert.equal(await tab.locator('#generation').innerText(), '—');
+    assert.equal(await tab.locator('#send').isEnabled(), false);
+    assert.equal(await tab.locator('#acquire').isEnabled(), false);
+  }
+  await capture(other, 'terminal-replaced-mobile');
+  assert.equal(messages.length, 1);
 });
 
 test('three observing pages share one polling cycle and merge refreshes during a terminal lease', async t => {
