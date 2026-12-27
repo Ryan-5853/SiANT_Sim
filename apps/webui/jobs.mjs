@@ -69,7 +69,7 @@ export class Jobs {
     $('#close-jobs').onclick = () => $('#jobs').close();
     $('#jobs').onclose = () => { this.version++; };
     $('#new-job').onclick = () => this.newPlan(this.selection());
-    $('#history').onclick = () => this.history();
+    $('#history').onclick = () => this.history(this.page === 'history' ? this.current : this.latest);
     $('#job-selector').onchange = () => this.history($('#job-selector').value);
     $('#scenario').onchange = $('#pick-targets').onchange = () => this.invalidate();
     $('#preview').onclick = () => this.run(() => this.preview());
@@ -86,6 +86,7 @@ export class Jobs {
     $('#confirm-host').onchange = () => this.controls();
     $('#download-job').onclick = () => this.download();
     $('#retry-job').onclick = () => {
+      if (!this.matchesSelection()) return;
       const ids = checked('#job-items');
       if (!ids.length) return this.warning('请先选择失败或未执行的目标');
       this.newPlan(ids, this.job.job_id);
@@ -95,6 +96,7 @@ export class Jobs {
   get precondition() { return { mode: 'mock', inventory_revision: this.snapshot.inventory_revision }; }
 
   update(snapshot, online, serverTime) {
+    const rejoined = online && !this.online;
     this.serverTime = serverTime;
     this.snapshot = snapshot;
     this.online = online;
@@ -106,12 +108,14 @@ export class Jobs {
       const counts = latest.counts ? summary(latest.counts) + '　' : '';
       set('#last-job', `模拟任务 ${short(latest.job_id)} · ${label}　${counts}查看记录 ›`);
     }
-    $('#open-jobs').disabled = !online;
+    $('#open-jobs').disabled = $('#last-job').disabled = !online;
     if (!$('#jobs').open) return;
+    if (!online) $('#confirm-host').checked = $('#confirm-review').checked = false;
     this.controls();
-    if (this.page === 'history' && this.online && !this.busy && !this.loading) {
+    if (this.page === 'history' && online && !this.busy) {
+      if (rejoined) return this.history(this.current);
       const record = snapshot.jobs.find(j => j.job_id === this.current);
-      if (record && (record.job_id !== this.job?.job_id || record.revision !== this.job.revision)) {
+      if (this.job && !this.loading && record && record.revision !== this.job.revision) {
         this.history(record.job_id, true);
       }
     }
@@ -139,6 +143,11 @@ export class Jobs {
     set('#job-warning', message);
   }
 
+  matchesSelection() {
+    return !!this.job && this.page === 'history' && this.job.job_id === this.current &&
+      $('#job-selector').value === this.current;
+  }
+
   controls() {
     const disabled = !this.online || this.busy;
     $('#preview').disabled = disabled || !this.catalog || !checked('#pick-targets').length;
@@ -147,10 +156,14 @@ export class Jobs {
     $('#history').disabled = this.busy || !this.snapshot.jobs.length;
     $('#close-jobs').disabled = this.busy;
     $('#scenario').disabled = disabled;
-    $('#job-selector').disabled = this.busy;
+    $('#job-selector').disabled = disabled;
     for (const input of document.querySelectorAll('#pick-targets input')) input.disabled = disabled;
-    $('#cancel-job').disabled = disabled || !!this.job?.cancel_requested;
-    $('#review-job').disabled = disabled || !$('#confirm-review').checked;
+    const locked = disabled || !this.matchesSelection();
+    $('#download-job').disabled = !this.matchesSelection();
+    $('#cancel-job').disabled = locked || !!this.job?.cancel_requested;
+    $('#confirm-review').disabled = locked;
+    $('#review-job').disabled = locked || !$('#confirm-review').checked;
+    $('#confirm-host').disabled = $('#admit-host').disabled = true;
     if (this.job?.status === 'awaiting_host') {
       const proof = this.job.items.find(item => item.phase === 'awaiting_host')?.admission;
       const target = this.snapshot.targets.find(t => t.target_id === proof?.target_id);
@@ -160,16 +173,17 @@ export class Jobs {
         this.serverTime < proof.observed_at_ms || this.serverTime >= proof.expires_ms;
       set('#admission-ttl', expired ? '接纳依据失效，须取得新诊断。目标保持维护。' :
         '本次依据还可用 ' + Math.ceil((proof.expires_ms - this.serverTime) / 1000) + ' 秒。');
-      $('#confirm-host').disabled = disabled || expired;
-      $('#admit-host').disabled = disabled || expired || !$('#confirm-host').checked;
+      $('#confirm-host').disabled = locked || expired;
+      $('#admit-host').disabled = locked || expired || !$('#confirm-host').checked;
     }
-    $('#retry-job').disabled = disabled;
+    $('#retry-job').disabled = locked;
   }
 
   async run(operation) {
     if (this.busy) return;
     this.warning('');
     this.busy = true;
+    this.loading = null; // A delayed read cannot supersede this action's response.
     this.controls();
     try { await operation(); }
     catch (error) { this.warning(error.message); }
@@ -254,32 +268,58 @@ export class Jobs {
   async history(id = this.latest, silent = false) {
     if (!id) return;
     if (!silent) {
-      this.switchPage('history');
+      // The selector changes before its GET completes. Retire the previous
+      // record immediately, including per-target download callbacks.
+      this.job = null;
       this.current = id;
+      this.switchPage('history');
+      this.options(id);
+      $('#job-items').replaceChildren();
+      $('#confirm-host').checked = $('#confirm-review').checked = false;
+      $('#admission-note').hidden = $('#review-note').hidden = true;
+      for (const button of document.querySelectorAll('#job-history .job-controls button')) button.hidden = true;
+      set('#job-summary', '正在读取任务 ' + short(id) + '…');
     }
     const version = this.version;
-    this.loading = true;
+    const request = this.loading = Symbol();
+    const current = () => version === this.version && request === this.loading && this.current === id;
     try {
       const job = await this.api('/jobs/' + id);
-      if (version !== this.version || this.busy || this.current !== id) return;
+      if (!current()) return;
       this.showJob(job);
-    } catch (error) { if (version === this.version) this.warning(error.message); }
-    finally { this.loading = false; }
+    } catch (error) {
+      if (!current()) return;
+      if (!silent) set('#job-summary', '任务未载入，请点击“任务记录”重试。');
+      this.warning(error.message);
+    } finally {
+      if (request === this.loading) this.loading = null;
+    }
   }
 
   async action(action, data) {
+    if (!this.online || !this.matchesSelection()) return;
     const job = await this.api(`/jobs/${this.job.job_id}/${action}`, { ...this.precondition, ...data });
     this.showJob(job);
   }
 
-  showJob(job) {
-    this.job = job;
+  options(id, job) {
     const selector = $('#job-selector');
-    const known = [...this.snapshot.jobs];
-    if (!known.some(j => j.job_id === job.job_id)) known.unshift(job);
-    selector.replaceChildren(...known.map(j => new Option(
+    selector.replaceChildren(...this.snapshot.jobs.map(j => new Option(
       `${new Date(j.created_ms).toLocaleTimeString('zh-CN')} · ${short(j.job_id)} · ${phaseName(j)}`, j.job_id)));
-    selector.value = job.job_id;
+    // A historical record may have rotated out of the 25-entry dashboard.
+    if (!this.snapshot.jobs.some(j => j.job_id === id)) {
+      selector.prepend(new Option(short(id) + (job ? ' · ' + phaseName(job) : ''), id));
+    }
+    selector.value = id;
+  }
+
+  showJob(job) {
+    if (job.job_id !== this.current || job.mode !== 'mock' || job.inventory_revision !== this.snapshot.inventory_revision) {
+      throw new Error('任务记录与当前选择或清单不符');
+    }
+    this.job = job;
+    this.options(job.job_id, job);
+    $('#download-job').hidden = false;
     const info = $('#job-summary');
     const totals = el('p', null, 'job-totals');
     for (const group of summary(job.counts).split(' · ')) totals.append(el('span', group));
@@ -319,6 +359,7 @@ export class Jobs {
   }
 
   download(item) {
+    if (!this.matchesSelection() || (item && !this.job.items.includes(item))) return;
     const report = item ? { ...this.job, items: [item], report_target: item.target_id } : this.job;
     const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');

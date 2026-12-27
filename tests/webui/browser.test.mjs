@@ -986,6 +986,61 @@ test('three observing pages share one polling cycle and merge refreshes during a
   assert.equal(router.status().owner, null);
 });
 
+test('job selection blocks a delayed or mismatched detail from cancelling or exporting another target', async t => {
+  const { page, service: { queue } } = await open(t, 1440, 960, undefined, '', { tickMs: 0 });
+  const submit = id => {
+    const plan = queue.preview({ target_ids: [id], profile: 'command' });
+    return queue.submit({ preview_id: plan.preview_id, plan_digest: plan.plan_digest,
+      idempotency_key: 'switch-' + id });
+  };
+  const a = submit('sim-a'), b = submit('sim-b');
+  const actions = [];
+  page.on('request', req => { if (req.method() === 'POST') actions.push(new URL(req.url()).pathname); });
+  const selector = page.locator('#job-selector');
+  const stop = page.locator('#cancel-job');
+  const label = page.locator('#job-summary');
+  const items = page.locator('#job-items');
+  const bPath = '**/api/v1/jobs/' + b.job_id;
+  await page.locator('#last-job').click();
+  await items.filter({ hasText: 'MCU 00' }).waitFor();
+  assert.equal(await selector.inputValue(), a.job_id);
+
+  // Leave GET B pending, then switch back to A. B must not expose any
+  // operations on A, even when the older response completes last.
+  const pending = Promise.withResolvers();
+  await page.route(bPath, route => { pending.resolve(route); }, { times: 1 });
+  await selector.selectOption(b.job_id);
+  const delayed = await pending.promise;
+  await label.filter({ hasText: '正在读取任务' }).waitFor();
+  assert.equal(await items.innerText(), '');
+  for (const action of ['#download-job','#cancel-job','#review-job','#retry-job','#admit-host']) {
+    const button = page.locator(action);
+    assert.equal(await button.isDisabled(), true);
+    await button.evaluate(b => b.click());
+  }
+  assert.deepEqual(actions, []);
+  await selector.selectOption(a.job_id);
+  await items.filter({ hasText: 'MCU 00' }).waitFor();
+  await delayed.fulfill({ json: b });
+  assert.equal(await selector.inputValue(), a.job_id);
+
+  await page.route(bPath, route => route.fulfill({ json: a }), { times: 1 });
+  await selector.selectOption(b.job_id);
+  await label.filter({ hasText: '未载入' }).waitFor();
+  assert.match(await page.locator('#job-warning').innerText(), /选择或清单不符/);
+  assert.equal(await stop.isEnabled(), false);
+  assert.equal(await items.locator('button').count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#history').click();
+  await items.filter({ hasText: 'MCU 01' }).waitFor();
+  assert.equal(await selector.inputValue(), b.job_id);
+  await stop.click();
+  await label.filter({ hasText: '已停止' }).waitFor();
+  assert.deepEqual(actions, ['/api/v1/jobs/' + b.job_id + '/cancel']);
+  assert.equal(queue.get(a.job_id).status, 'queued');
+  assert.equal(queue.get(b.job_id).status, 'cancelled');
+});
+
 test('desktop previews a frozen set, follows an FW3 job across reload and exports one target', async t => {
   const { page, service } = await open(t);
   await page.locator('#B01 input').check();

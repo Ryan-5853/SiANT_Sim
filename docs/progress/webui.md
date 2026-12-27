@@ -530,6 +530,12 @@ SIANT_WEBUI_FEEDBACK="$PWD/runs/0aaad35/deliverables/SiANT-Linux-0aaad35/evidenc
 
 未指定测试资产时只运行缺省和错误输入测试。真实归档测试还核对全部模型、两种调度及篡改反例，并由 Chromium 检查 1440、820、390、320 像素布局、切换和键盘操作。截图写入 `tests/webui/test-results/feedback-*.png`。
 
+## 任务切换与请求乱序
+
+任务选择改变时，管理台立即撤下原任务的停止、复核、接纳、重试和导出入口。收到对应任务号、模拟模式与清单版本相符的详情后才显示新任务。切回其他任务会使未返回的请求失效。读取错误时可点“任务记录”重新读取当前选择。断线清除勾选的复核与接纳确认，重连后重新核对当前任务。
+
+`node --test --test-name-pattern='job selection' tests/webui/browser.test.mjs` 在 Chromium 中延缓第二个任务的应答、切回首个任务、注入错误任务号，再在手机宽度重新读取。唯一一条停止请求须指向明确选中的第二个任务。
+
 ## 待验证
 
 网页导入的候选配置仍为 `generator_verified=false`。只有上述登记样例可选用受限 Linux 离线重建，未执行实板操作。UI4 需要正式设备映射与调试板协议。真实 Host、独立遥测、串口、探针、真实烧录和板级自检均未验证。
