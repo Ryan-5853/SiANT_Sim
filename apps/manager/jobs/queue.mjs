@@ -135,7 +135,7 @@ export class Queue {
           at_ms: step.at_ms, generation: step.generation, code: step.code,
         };
         this.cluster.publish('job.step', row.target_id, signal);
-        if (row.error && row.error === step.code) {
+        if (step.phase !== 'review' && row.error && row.error === step.code) {
           this.cluster.publish('alert.raised', row.target_id, { ...signal, source: 'job' });
         }
       }
@@ -452,6 +452,12 @@ export class Queue {
     if (this.cluster.targets.has(item.target_id)) this.cluster.maintenance(item.target_id, isolateTarget);
   }
 
+  #readbackFault(job, item, { fault, generation }) {
+    if (fault?.job_id !== job.job_id || fault.target_id !== item.target_id) return;
+    return { code: fault.code, generation, actual: fault.actual ?? null,
+      expected_uid: fault.expected_uid, actual_uid: fault.actual_uid ?? null };
+  }
+
   #fail(job, item, code, review) {
     if (item.phase === 'draining' && !this.#held) item.failed_maintenance = true;
     item.error = code;
@@ -461,11 +467,8 @@ export class Queue {
         code === 'UID_MISMATCH' ? item.actual_uid : undefined, job.job_id);
       // A previously successful identity step is historical. Record the
       // independent fault-time readback, including an unavailable UID.
-      const { fault, generation } = this.router.status();
-      if (fault?.job_id === job.job_id && fault.target_id === item.target_id) {
-        item.route_fault = { code: fault.code, generation, actual: fault.actual ?? null,
-          expected_uid: fault.expected_uid, actual_uid: fault.actual_uid ?? null };
-      }
+      const fault = this.#readbackFault(job, item, this.router.status());
+      if (fault) item.route_fault = fault;
       this.#held = null;
     } else if (this.#held) this.#unlock(item, !!(item.writes || item.was_maintenance));
     this.#stop(job, review ? 'needs_review' : 'failed');
@@ -652,12 +655,7 @@ export class Queue {
     return this.router.audit();
   }
 
-  review(id, data) {
-    const job = this.#lookup(id);
-    if (job.status !== 'needs_review' || data.confirmed !== true || data.plan_digest !== job.plan_digest) {
-      throw conflict('REVIEW_REQUIRED', '请先核对原始计划和模拟记录');
-    }
-    const item = job.items.find(row => row.phase === 'review');
+  #reviewInputs(job, item) {
     const target = this.#checkMapping(item);
     const catalog = this.catalog();
     if (job.firmware_revision !== catalog.firmware_revision) {
@@ -669,13 +667,36 @@ export class Queue {
       throw conflict('FIRMWARE_CHANGED', '模拟镜像摘要不符，保持隔离');
     }
     checkResult(item, 'preflight', preflight);
-    if (!this.cluster.host.ready(item.target_id)) {
-      throw conflict('HOST_PENDING', '模拟 Host 尚未确认排空，保持隔离');
+    return { target, preflight };
+  }
+
+  review(id, data) {
+    const job = this.#lookup(id);
+    if (job.status !== 'needs_review' || data.confirmed !== true || data.plan_digest !== job.plan_digest) {
+      throw conflict('REVIEW_REQUIRED', '请先核对原始计划和模拟记录');
     }
-    this.router.recover(job.job_id);
+    // Legacy local clients submit just the plan. A browser confirms one
+    // observed revision in one process, never a newer incident or a restart.
+    const service_id = this.cluster.serviceId;
+    if (('service_id' in data || 'revision' in data) &&
+        (data.service_id !== service_id || data.revision !== job.revision)) {
+      throw conflict('STALE_REVIEW', '任务记录或管理服务已更改，请重新核对后确认');
+    }
+    const item = job.items.find(row => row.phase === 'review');
+    const before = this.router.status().generation;
+    let stage = 'preflight';
     try {
+      const { target, preflight } = this.#reviewInputs(job, item);
+      stage = 'maintenance';
+      if (!this.cluster.host.ready(item.target_id)) {
+        throw conflict('HOST_PENDING', '模拟 Host 尚未确认排空，保持隔离');
+      }
+      stage = 'recover';
+      this.router.recover(job.job_id);
+      stage = 'select';
       this.router.reserve(job.job_id, item.target_id);
       this.#held = this.router.hold(job.job_id, item.target_id);
+      stage = 'identity';
       const identity = this.firmware.stage('identity', {
         ...mapping(target), artifact: structuredClone(item.artifact),
         actual_uid: target.expected_uid, generation: this.#held.generation,
@@ -684,13 +705,24 @@ export class Queue {
       checkResult({ ...item, generation: this.#held.generation, actual_uid: target.expected_uid },
         'identity', identity);
       const { generation } = this.#held;
+      stage = 'release';
       this.#unlock(item, !!(item.writes || item.write_unknown || item.was_maintenance));
       this.#step(item, 'review', 'IDENTITY_RECHECKED', {
-        actual_uid: target.expected_uid, generation, image_sha256: item.artifact.image_sha256,
+        service_id, actual_uid: target.expected_uid, generation, image_sha256: item.artifact.image_sha256,
       }, generation);
     } catch (error) {
-      this.router.isolate(item.target_id, '复核未完成，保持隔离', undefined, job.job_id);
-      this.#held = null;
+      if (['select','identity','release'].includes(stage)) {
+        this.router.isolate(item.target_id, '复核未完成，保持隔离', undefined, job.job_id);
+        this.#held = null;
+      }
+      // Leave the original error, uncertainty and route evidence intact.
+      // Never attribute a previous selection to a check that did not select.
+      const route = this.router.status();
+      const generation = route.generation === before ? null : route.generation;
+      const evidence = { service_id, stage, simulated: true, hardware_verified: false };
+      if (generation !== null) evidence.route_fault = this.#readbackFault(job, item, route);
+      this.#step(item, 'review', error instanceof Problem ? error.code : 'EXECUTOR_ERROR', evidence, generation);
+      this.#save(job, item);
       throw error;
     }
     item.phase = 'failed';

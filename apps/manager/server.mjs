@@ -176,8 +176,8 @@ export function createManager({
       if (preview || deploy || job) {
         const allowed = new Set(['mode', 'inventory_revision', ...(preview
           ? ['profile', 'target_ids', 'board_ids', 'scenario', 'retry_of']
-          : job?.[2] === 'cancel' ? [] : job?.[2] === 'review' ? ['plan_digest', 'confirmed']
-          : job?.[2] === 'admit' ? ['plan_digest', 'confirmed', 'service_id', 'revision']
+          : job?.[2] === 'cancel' ? []
+          : ['admit', 'review'].includes(job?.[2]) ? ['plan_digest', 'confirmed', 'service_id', 'revision']
           : ['preview_id', 'plan_digest', 'idempotency_key'])]);
         if (Object.keys(data).some(key => !allowed.has(key))) {
           throw new Problem(400, 'UNKNOWN_FIELD', '未知的任务参数');

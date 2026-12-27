@@ -66,7 +66,7 @@ function signals(data) {
   for (const event of data.events) {
     const { payload: p, event_type: type } = event;
     const title = type === 'alert.raised' ? names[p.source] + '告警 · ' + p.code :
-      type === 'job.step' ? '步骤 ' + p.step + ' · ' + phaseLabel(p.phase) + ' · ' + p.code :
+      type === 'job.step' ? '步骤 ' + p.step + ' · ' + (p.phase === 'review' ? '复核' : phaseLabel(p.phase)) + ' · ' + p.code :
         '终端结束 · ' + reasons[p.reason];
     const info = ['游标 ' + event.cursor];
     if (type === 'alert.raised' && p.archived === false) info.push('归档失败');

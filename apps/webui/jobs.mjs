@@ -21,6 +21,8 @@ const errors = {
   HOST_DENIED: 'Host 尚未同意恢复派发', HOST_ADMISSION: '目标已有待接纳任务',
   COMMAND_EVIDENCE: '命令自检、镜像或当前能力证据不一致', QUARANTINED: '模拟通路核验失败',
 };
+const reviewStage = { preflight: '核对计划', maintenance: '检查维护', recover: '重置通路',
+  select: '选路', identity: '核验身份', release: '释放通路' };
 const active = job => ['queued', 'running'].includes(job.status);
 const phaseName = job => active(job) && job.cancel_requested ? '等待安全停止' : status[job.status];
 const name = item => `MCU ${String(item.node_id).padStart(2, '0')} · ${item.board_id} / ${item.mcu_slot}`;
@@ -77,6 +79,7 @@ export class Jobs {
     $('#submit-plan').onclick = () => this.run(() => this.submit());
     $('#cancel-job').onclick = () => this.run(() => this.action('cancel'));
     $('#review-job').onclick = () => this.run(() => this.action('review', {
+      service_id: this.snapshot.service_id, revision: this.job.revision,
       plan_digest: this.job.plan_digest, confirmed: $('#confirm-review').checked,
     }));
     $('#confirm-review').onchange = () => this.controls();
@@ -116,8 +119,10 @@ export class Jobs {
     if (this.page === 'history' && online && !this.busy) {
       if (rejoined) return this.history(this.current);
       const record = snapshot.jobs.find(j => j.job_id === this.current);
-      if (this.job && !this.loading && record && record.revision !== this.job.revision) {
-        this.history(record.job_id, true);
+      if (this.job && !this.loading && record && BigInt(record.revision) > BigInt(this.job.revision)) {
+        // A new incident invalidates the previous confirmation immediately,
+        // even while the GET for its detailed evidence is still in flight.
+        this.history(record.job_id, this.job.status !== 'needs_review');
       }
     }
   }
@@ -145,8 +150,10 @@ export class Jobs {
   }
 
   matchesSelection() {
-    return !!this.job && this.page === 'history' && this.job.job_id === this.current &&
-      $('#job-selector').value === this.current;
+    if (!this.job || this.page !== 'history' || this.job.job_id !== this.current ||
+        $('#job-selector').value !== this.current) return false;
+    const latest = this.snapshot.jobs.find(j => j.job_id === this.current);
+    return !latest || BigInt(latest.revision) <= BigInt(this.job.revision);
   }
 
   controls() {
@@ -160,7 +167,8 @@ export class Jobs {
     $('#job-selector').disabled = disabled;
     for (const input of document.querySelectorAll('#pick-targets input')) input.disabled = disabled;
     const locked = disabled || !this.matchesSelection();
-    $('#download-job').disabled = !this.matchesSelection();
+    $('#download-job').disabled = locked;
+    for (const button of document.querySelectorAll('#job-items button')) button.disabled = locked;
     $('#cancel-job').disabled = locked || !!this.job?.cancel_requested;
     $('#confirm-review').disabled = locked;
     $('#review-job').disabled = locked || !$('#confirm-review').checked;
@@ -299,8 +307,18 @@ export class Jobs {
 
   async action(action, data) {
     if (!this.online || !this.matchesSelection()) return;
-    const job = await this.api(`/jobs/${this.job.job_id}/${action}`, { ...this.precondition, ...data });
-    this.showJob(job);
+    const { version, current } = this;
+    if (action === 'review') $('#confirm-review').checked = false;
+    try {
+      const job = await this.api(`/jobs/${current}/${action}`, { ...this.precondition, ...data });
+      if (this.version === version) this.showJob(job);
+    } catch (error) {
+      if (this.version !== version) return;
+      // A failed read-only review can itself have committed a newer audit
+      // step. Reload the report even if its event was missed while busy.
+      if (action === 'review' && this.online) await this.history(current);
+      throw error;
+    }
   }
 
   options(id, job) {
@@ -348,14 +366,26 @@ export class Jobs {
       if (item.admission?.accepted) row.append(el('small', item.admission.code === 'UNMANAGED' ?
         '此目标未由 Host 管理，已退出维护。' : '本次模拟 Host 已接纳 · 当次维护代次 ' + item.admission.host_generation));
       if (item.error) row.append(el('small', `${errors[item.error] ?? '异常'} · ${item.error}`, 'job-error'));
+      const fault = item.route_fault;
+      if (fault && (fault.code !== 'REVIEW_REQUIRED' || fault.actual_uid !== fault.expected_uid)) {
+        row.append(el('small', `故障时回读 · 预期 ${fault.expected_uid ?? '未知'} · 观测 ${fault.actual_uid ?? '未知'} · ${fault.code}`, 'job-error'));
+      }
+      const attempts = item.steps.filter(s => s.phase === 'review' && s.code !== 'IDENTITY_RECHECKED');
+      if (attempts.length) {
+        const { code, generation, evidence } = attempts.at(-1);
+        const observed = evidence.route_fault;
+        const message = [`复核失败 ${attempts.length} 次`, '最近一次' + reviewStage[evidence.stage],
+          generation === null ? '未重新选路' : '路由代次 ' + generation,
+          observed && observed.code !== 'REVIEW_REQUIRED' ? observed.code : code];
+        if (observed) message.push('预期 ' + (observed.expected_uid ?? '未知'), '观测 ' + (observed.actual_uid ?? '未知'));
+        const note = el('small', null, 'job-error job-review-error');
+        note.append(...message.map(text => el('span', text)));
+        row.append(note);
+      }
       const review = item.steps.at(-1);
       if (review?.code === 'IDENTITY_RECHECKED') {
         row.append(el('small', `仅复核身份 · 路由代次 ${review.evidence.generation} · 未重新写入` +
           (item.failed_maintenance ? '，复核后仍处于维护' : '')));
-      }
-      const fault = item.route_fault;
-      if (fault && (fault.code !== 'REVIEW_REQUIRED' || fault.actual_uid !== fault.expected_uid)) {
-        row.append(el('small', `故障时回读 · 预期 ${fault.expected_uid ?? '未知'} · 观测 ${fault.actual_uid ?? '未知'} · ${fault.code}`, 'job-error'));
       }
       list.append(row);
     }
@@ -369,7 +399,7 @@ export class Jobs {
   }
 
   download(item) {
-    if (!this.matchesSelection() || (item && !this.job.items.includes(item))) return;
+    if (!this.online || this.busy || !this.matchesSelection() || (item && !this.job.items.includes(item))) return;
     const report = item ? { ...this.job, items: [item], report_target: item.target_id } : this.job;
     const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');

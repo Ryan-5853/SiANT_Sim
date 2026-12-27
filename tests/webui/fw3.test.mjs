@@ -130,7 +130,15 @@ test('FW3 write timeout survives restart and holds the group until explicit revi
   assert.equal(next.manager.router.adapter.history.length, 0);
   await next.request('/sessions', { target_id: 'sim-a', role: 'console', queue: false }, 409);
   assert.equal((await next.request('/deployments', body, 202)).job_id, job.job_id);
-  await next.request(path + '/review', { confirmed: true, plan_digest: 'bad' }, 409);
+  const review = { confirmed: true, plan_digest: plan.plan_digest };
+  const service_id = next.manager.cluster.serviceId, revision = stopped.revision;
+  for (const invalid of [{ confirmed: false }, { plan_digest: 'bad' }, { revision }, { service_id },
+    { revision: 0, service_id }, { revision, service_id: randomUUID() }]) {
+    await next.request(path + '/review', { ...review, ...invalid }, 409);
+  }
+  await next.request(path + '/review', { ...review, target_id: 'sim-c' }, 400);
+  assert.deepEqual(await next.request(path), stopped);
+  assert.equal(next.manager.router.adapter.history.length, 0);
   assert.equal(next.manager.router.status().fault.target_id, 'sim-b');
   await next.request(path + '/review', { confirmed: true, plan_digest: plan.plan_digest });
   next.advance();

@@ -2,7 +2,7 @@
 
 ## 运行与复现
 
-在仓库根目录运行。启动管理服务需要 Linux、Node.js 22.15+、npm 和 ws 8.23.3。模拟更新、外设预览和完整测试还需要 Python 3.10+、仓库中的 `tools/firmware` 和 `configs` 样例。运行 `npm test` 需要 Playwright 1.59.1 与匹配的 Chromium。使用已有仿真结果和运行常规网页测试均无需构建模拟器、交叉编译器、探针或实板。
+在仓库根目录运行。启动管理服务需要 Linux、Node.js 22.15+、npm 和 ws 8.23.3。模拟更新、外设预览和完整测试还需要 Python 3.10+、仓库中的 `tools/firmware`、`firmware` 源码和 `configs` 样例。运行 `npm test` 需要 Playwright 1.59.1 与匹配的 Chromium。使用已有仿真结果和运行常规网页测试均无需构建模拟器、交叉编译器、探针或实板。
 
 Linux 已验证 Node.js 24.24.0、npm 11.21.3、Chromium 147.0.7727.15。项目依赖固定在 [package-lock.json](../../apps/manager/package-lock.json)。静态网页无需打包或公网 CDN。
 
@@ -61,7 +61,7 @@ Linux 第一次终端浏览器测试未能创建第二个标签页，改用显�
 | `POST /api/v1/deployments` | 传 `preview_id`、`plan_digest` 和 `idempotency_key`。相同键与内容返回已有任务，同键异计划拒绝 |
 | `GET /api/v1/jobs/{id}` | 完整步骤、错误、模拟校验和自检证据。快照显示最近 25 批摘要，事件为 `job.changed` |
 | `POST /api/v1/jobs/{id}/cancel` | 安全停止当前批次后续目标 |
-| `POST /api/v1/jobs/{id}/review` | 传 `confirmed=true`、`plan_digest`，只读复核模拟目标与制品 |
+| `POST /api/v1/jobs/{id}/review` | 传 `confirmed=true`、`plan_digest`，网页另传本次 `service_id` 和任务 `revision`。只读复核模拟目标与制品 |
 | `POST /api/v1/jobs/{id}/retry` | 先指定 `retry_of` 重新预检，按提交接口传三项引用，建立关联任务 |
 
 所有 POST 仍要求与页面同源，带 `mode=mock` 和 `inventory_revision`。一个队列串行独占一组模拟调试资源。演示默认每 400 ms 调度下一阶段，用于观察交互行为，不代表目标耗时。队列替身首轮 29 项测试通过。合入 FW3 后 Linux `npm test` 34 项通过、0 失败、0 跳过。新增实际 CLI 与 HTTP 的五目标更新、幂等、非正常自检、取消和 SQLite 重启隔离，浏览器验证刷新恢复、UID 故障、重试选择与单目标报告下载。截图为 `preview.png`、`jobs.png`、`jobs-mobile.png`。
@@ -103,8 +103,13 @@ ctest --test-dir tests/webui/build -R 'webui.offline|integration.report' --outpu
 运行 `node --test tests/webui/lifecycle.test.mjs`。整个用例只使用一个临时 SQLite 目录、同一回环端口、独立 Node 管理进程和 Linux Chromium。中断控制只存在于测试子进程，管理服务没有对应 HTTP 操作。测试结束关闭浏览器与管理进程并清理临时数据库。
 
 1. 先提交 A、B、C 和另一批 B、D。FW3 模拟执行器返回 B 写入完成的测试回执时，在管理服务保存回执前终止进程。旧桌面页重连、新开 320 × 720 页接管。服务均只知道 B 写入结果未知，禁止换路和再次提交新计划。
-2. 窄屏用键盘确认只读复核，核对页面、逐步记录、目标事件和持久路由中的新代次。复核刚落盘、旧批次还未出队时再次终止进程。重启后验证 B 留在维护、旧计划失效、D 未执行。
-3. 用 Tab、空格、Home、End 和 Enter 选任务、去掉 C、重新预检并只重试 B。在模拟 Host 接纳后申请 B 的独立控制台，再释放。正常退出和重启后核对原审计、旧批次以及重试回执，幂等重放不创建新写入。截图位于 `tests/webui/test-results/lifecycle-*.png`。
+2. 首次重启时只在测试子进程中改变 B 的路由回读 UID。旧桌面与窄屏页分别确认原故障，窄屏页执行只读复核。新故障 `READBACK_FAILED` 只追加到 B，保留原 `RESTART_UNKNOWN`、原选择代次、A 的成功记录及 C 的未执行状态。核对告警及路由审计。桌面页收到新修订后，在详细记录加载完成前就应清除确认并禁止旧报告下载。刷新后导出整批和单板 JSON，与服务端记录逐字段对照。
+3. 再次终止进程，恢复正常模拟器。重启后保留失败记录，拒绝上一进程的确认。窄屏用键盘重新确认只读复核，对照页面、逐步记录、目标事件和持久路由中的新代次。复核成功落盘、旧批次还未出队时再次终止进程。重启后验证 B 留在维护、旧计划失效、D 未执行。
+4. 用 Tab、空格、Home、End 和 Enter 选任务、去掉 C、重新预检并只重试 B。在模拟 Host 接纳后申请 B 的独立控制台，再释放。正常退出和重启后核对原审计、旧批次以及重试回执，幂等重放不创建新写入。截图位于 `tests/webui/test-results/lifecycle-*.png`。
+
+每次有效复核若失败，在原目标的 `steps` 中追加 `phase=review` 记录。`code` 保留操作错误，`evidence.stage` 标明预检、维护、恢复通路、选路、身份或释放阶段。仅当本次重新选路时，才记录新 `generation` 和对应的 `evidence.route_fault`。成功另记 `IDENTITY_RECHECKED`，原部署结果与先前失败仍可查。页面显示失败次数和最近一次详情，全部记录可在整批或单板报告中查看。
+
+为兼容原有本机调用，未传 `service_id` 和 `revision` 时沿用原计划确认约定。网页始终成对传递。只传一项、任一值不符、确认无效或计划摘要不一致时拒绝操作，不新增复核记录。可用 `node --test --test-concurrency=1 tests/webui/jobs.test.mjs tests/webui/fw3.test.mjs tests/webui/lifecycle.test.mjs` 复查。
 
 ## UI3 · 维护隔离回归
 

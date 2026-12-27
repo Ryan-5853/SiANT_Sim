@@ -822,6 +822,73 @@ test('deployment keeps the first failing route readback across isolation and a l
   }
 });
 
+test('failed reviews append only their own stage and fresh route evidence without renewing consent', t => {
+  const { queue, firmware, router, cluster, journal, preview, request, finish } = rig(t);
+  const { job_id, plan_digest } = queue.submit(request(preview({ scenario: 'write_timeout' })));
+  finish();
+  const original = queue.get(job_id);
+  assert.equal(original.items[1].write_unknown, true);
+  const confirm = () => ({ confirmed: true, plan_digest, service_id: cluster.serviceId, revision: queue.get(job_id).revision });
+  const reject = (stage, code, routeCode) => {
+    const request = confirm();
+    const prior = queue.get(job_id);
+    const before = router.status().generation;
+    assert.throws(() => queue.review(job_id, request), { code });
+    const now = queue.get(job_id);
+    const attempt = now.items[1].steps.at(-1);
+    assert.equal(attempt.code, code);
+    assert.equal(attempt.phase, 'review');
+    assert.equal(attempt.evidence.stage, stage);
+    assert.equal(attempt.evidence.service_id, request.service_id);
+    assert.equal(attempt.evidence.hardware_verified, false);
+    if (routeCode) {
+      assert.notEqual(attempt.generation, before);
+      assert.equal(attempt.generation, router.status().generation);
+      assert.equal(attempt.evidence.route_fault.generation, attempt.generation);
+      assert.equal(attempt.evidence.route_fault.code, routeCode);
+    } else {
+      assert.equal(attempt.generation, null);
+      assert.equal(attempt.evidence.route_fault, undefined);
+      assert.equal(router.status().generation, before);
+    }
+    assert.equal(router.status().fault.job_id, job_id);
+    assert.equal(cluster.get('sim-b').maintenance, true);
+    assert.equal(BigInt(now.revision), BigInt(prior.revision) + 1n);
+    assert.throws(() => queue.review(job_id, request), { code: 'STALE_REVIEW' });
+    assert.deepEqual(queue.get(job_id), now);
+    now.items[1].steps.pop();
+    assert.deepEqual({ ...now, revision: prior.revision }, prior);
+  };
+  const revision = firmware.revision;
+  firmware.revision = 'other';
+  reject('preflight', 'FIRMWARE_CHANGED');
+  firmware.revision = revision;
+  router.adapter.fault = 'offline';
+  reject('recover', 'UNKNOWN');
+  router.adapter.fault = null;
+  const invoke = firmware.stage.bind(firmware);
+  firmware.stage = (...args) => {
+    const result = invoke(...args);
+    if (args[0] === 'identity') result.evidence.actual_uid = 'UNTRUSTED_DIAGNOSTIC';
+    return result;
+  };
+  reject('identity', 'COMMAND_EVIDENCE', 'REVIEW_REQUIRED');
+  assert.doesNotMatch(JSON.stringify(journal.history()), /UNTRUSTED_DIAGNOSTIC/);
+  firmware.stage = invoke;
+  const release = router.adapter.disconnect.bind(router.adapter);
+  router.adapter.disconnect = () => { throw new Error('test-only disconnect failure'); };
+  reject('release', 'QUARANTINED', 'RELEASE_UNKNOWN');
+  router.adapter.disconnect = release;
+  const retried = queue.get(job_id).items[1];
+  const reviewed = queue.review(job_id, confirm());
+  assert.deepEqual(reviewed.items[1].steps.slice(0, -1), retried.steps);
+  assert.equal(reviewed.items[1].steps.at(-1).code, 'IDENTITY_RECHECKED');
+  assert.equal(reviewed.items[1].error, original.items[1].error);
+  assert.deepEqual(reviewed.items[1].route_fault, original.items[1].route_fault);
+  assert.equal(firmware.calls.filter(([phase,id]) => phase === 'writing' && id === 'sim-b').length, 1);
+  assert.equal(reviewed.items[2].phase, 'not_run');
+});
+
 test('losing host maintenance after selection stops dispatch and blocks review until synchronized', t => {
   const { cluster, queue, router, preview, request, firmware } = rig(t);
   const job = queue.submit(request(preview({ target_ids: ['sim-a', 'sim-b'] })));
@@ -835,6 +902,9 @@ test('losing host maintenance after selection stops dispatch and blocks review u
   assert.equal(router.status().fault.job_id, job.job_id);
   const review = () => queue.review(job.job_id, { confirmed: true, plan_digest: job.plan_digest });
   assert.throws(review, { code: 'HOST_PENDING' });
+  const denied = queue.get(job.job_id).items[0].steps.at(-1);
+  assert.equal(denied.evidence.stage, 'maintenance');
+  assert.equal(denied.generation, null);
   cluster.host.availability('sim-a', true);
   review();
   assert.equal(router.status().fault, null);

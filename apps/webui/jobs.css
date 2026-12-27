@@ -35,6 +35,7 @@
 .job-phase[data-phase="not_run"], .job-phase[data-phase="skipped"] { background: #edf0f4; color: var(--muted); }
 .job-phase[data-phase="failed"], .job-phase[data-phase="review"] { background: #ffedef; color: #b72942; }
 .job-row .job-error { color: #b72942; }
+.job-review-error { display: flex; flex-wrap: wrap; gap: 1px 10px; }
 #review-note { margin-top: 14px; }
 #plan .job-controls, #job-history .job-controls { margin-top: 15px; }
 #digest { font-family: var(--mono); max-width: 74%; }
@@ -53,7 +54,7 @@
   #jobs .sim { padding-inline: 6px; }
   .job-row { grid-template-columns: 1fr auto; }
   #plan-items .job-row b, #job-items .job-row button { grid-column: 1/-1; justify-self: start; }
-  #job-items .job-row button { grid-row: 4; padding-left: 0; }
+  #job-items .job-row button { order: 1; padding-left: 0; }
   #catalog, #job-summary { padding: 11px; }
   .job-totals { display: grid; grid-template-columns: repeat(3,1fr); gap: 3px 8px; }
   .job-controls label { font-size: 12px; }

@@ -13,6 +13,14 @@ const ready = page => page.locator('#connection.connected').waitFor();
 const disconnected = page => page.locator('#connection:not(.connected)').waitFor();
 const matching = (page, selector, hasText) => page.locator(selector).filter({ hasText }).waitFor();
 
+async function download(page, button) {
+  const ready = page.waitForEvent('download');
+  await button.click();
+  let raw = '';
+  for await (const chunk of await (await ready).createReadStream()) raw += chunk.toString();
+  return JSON.parse(raw);
+}
+
 async function key(page, selector, press = 'Enter') {
   await page.locator(selector).waitFor();
   for (let i = 0; i < 50; i++) {
@@ -113,7 +121,7 @@ test('process death after mock write and after review requires fresh consent fro
     await disconnected(old);
     assert.ok(await old.isDisabled('#cancel-job'));
 
-    await start('review');
+    await start('bad-uid');
     await ready(old);
     await matching(old, '#job-items', '模拟写入结果未知');
     await capture(old, 'lifecycle-recovered');
@@ -141,11 +149,98 @@ test('process death after mock write and after review requires fresh consent fro
     const marker = phone.locator('#jobs .sim');
     assert.ok(await marker.evaluate(el => el.getBoundingClientRect().top >= 0));
     await capture(phone, 'lifecycle-review-mobile');
+    // Another browser already confirmed the original incident. Hold its
+    // next detail read so an obsolete report cannot be used in the gap.
+    await old.check('#confirm-review');
+    const read = Promise.withResolvers();
+    await old.route('**/api/v1' + jobPath, route => read.resolve(route), { times: 1 });
+    const rejected = phone.waitForResponse(r => r.url().endsWith(jobPath + '/review'));
+    await key(phone, '#review-job:enabled');
+    const response = await rejected;
+    assert.equal(response.status(), 409);
+    assert.equal((await response.json()).code, 'QUARANTINED');
+    const confirmation = response.request().postDataJSON();
+    assert.equal(confirmation.revision, held.revision);
+    assert.equal(confirmation.service_id, recovered.service_id);
+    const pending = await read.promise;
+    await matching(old, '#job-summary', '正在读取任务');
+    assert.ok(!(await old.isChecked('#confirm-review')));
+    assert.ok(await old.isDisabled('#review-job'));
+    assert.ok(await old.isDisabled('#download-job'));
+    assert.equal(await old.locator('#job-items button').count(), 0);
+    await pending.continue();
+
+    const failed = await api(jobPath);
+    const row = failed.items[1], attempt = row.steps.at(-1);
+    assert.equal(failed.revision, String(BigInt(held.revision) + 1n));
+    assert.equal(failed.status, 'needs_review');
+    assert.deepEqual(failed.counts, held.counts);
+    assert.deepEqual(failed.items[0], held.items[0]);
+    assert.deepEqual(failed.items[2], held.items[2]);
+    assert.deepEqual({ ...row, steps: row.steps.slice(0,-1) }, held.items[1]);
+    assert.equal(attempt.phase, 'review');
+    assert.equal(attempt.code, 'QUARANTINED');
+    assert.notEqual(attempt.generation, row.generation);
+    assert.deepEqual(attempt.evidence, {
+      stage: 'select', service_id: recovered.service_id, simulated: true, hardware_verified: false,
+      route_fault: { generation: attempt.generation, code: 'READBACK_FAILED', actual: 'sim-b',
+        expected_uid: 'DEMO-UID-B', actual_uid: 'DEMO-UID-MISMATCH' },
+    });
+    const rejectedStep = (await api('/targets/sim-b/history')).events.find(e =>
+      e.event_type === 'job.step' && e.job_id === held.job_id && e.payload.phase === 'review');
+    assert.equal(rejectedStep.payload.generation, attempt.generation);
+    assert.equal(rejectedStep.payload.step, row.steps.length);
+    const faults = (await api('/targets/sim-b/alerts')).records;
+    assert.equal(faults.filter(f => f.code === 'READBACK_FAILED' && f.generation === attempt.generation &&
+      f.job_id === held.job_id).length, 1);
+    assert.equal((await api(jobPath + '/review', confirmation, 409)).code, 'STALE_REVIEW');
+    assert.deepEqual(await api(jobPath), failed);
+    for (const page of [old,phone]) {
+      await matching(page, '#job-items', 'READBACK_FAILED');
+      assert.ok(!(await page.isChecked('#confirm-review')));
+      assert.ok(await page.isDisabled('#review-job'));
+      assert.ok(await page.isHidden('#retry-job'));
+    }
+    assert.ok(await phone.locator('.job-review-error').evaluate(note => {
+      note.scrollIntoView({ block: 'center' });
+      const row = note.closest('.job-row');
+      return note.scrollWidth <= note.clientWidth &&
+        row.querySelector('button').getBoundingClientRect().top >= note.getBoundingClientRect().bottom;
+    }));
+    await capture(phone, 'lifecycle-rejected-mobile');
+    await old.reload();
+    await ready(old);
+    await old.click('#last-job');
+    await matching(old, '#job-items', 'DEMO-UID-MISMATCH');
+    await capture(old, 'lifecycle-rejected-reload');
+    assert.deepEqual(await download(old, old.locator('#download-job')), failed);
+    assert.deepEqual(await download(phone, phone.locator('#job-items button').nth(1)),
+      { ...failed, items: [row], report_target: 'sim-b' });
+
+    // A second process loss cannot hide the failed review or change the
+    // meaning of the previous write. Its old confirmation cannot select.
+    await stop('SIGKILL');
+    await disconnected(phone);
+    await start('review');
+    await ready(phone);
+    await matching(phone, '#job-items', 'DEMO-UID-MISMATCH');
+    assert.deepEqual(await api(jobPath), failed);
+    assert.deepEqual((await api('/targets/sim-b/alerts')).records, faults);
+    const stale = { ...confirmation, revision: failed.revision };
+    assert.equal((await api(jobPath + '/review', stale, 409)).code, 'STALE_REVIEW');
+    assert.deepEqual(await api('/deployments', first.data, 202), failed);
+    assert.equal((await api('/snapshot')).routers[0].fault.job_id, first.job.job_id);
+    assert.ok(await phone.isDisabled('#review-job'));
+    await key(phone, '#confirm-review', 'Space');
     const accepted = phone.waitForResponse(r => r.url().endsWith(jobPath + '/review'));
     await key(phone, '#review-job:enabled');
     const reviewed = await (await accepted).json();
     await matching(phone, '#job-items', '仅复核身份');
+    assert.deepEqual(reviewed.items[1].steps.slice(0, -1), row.steps);
+    assert.equal(reviewed.items[1].write_unknown, true);
+    assert.equal(reviewed.items[1].error, 'RESTART_UNKNOWN');
     const step = reviewed.items[1].steps.at(-1);
+    assert.notEqual(step.generation, attempt.generation);
     assert.equal(step.generation, step.evidence.generation);
     assert.notEqual(step.generation, held.items[1].generation);
     await matching(phone, '#job-items', '路由代次 ' + step.generation);
@@ -153,6 +248,8 @@ test('process death after mock write and after review requires fresh consent fro
     const event = history.events.find(e => e.event_type === 'job.step' &&
       e.job_id === held.job_id && e.payload.code === 'IDENTITY_RECHECKED');
     assert.equal(event?.payload.generation, step.generation);
+    assert.ok(history.routes.some(r => r.phase === 'isolated' && r.code === 'READBACK_FAILED' &&
+      r.actual_uid === 'DEMO-UID-MISMATCH' && r.generation === attempt.generation && r.job_id === held.job_id));
     assert.deepEqual(history.routes.filter(r => r.phase === 'held' && r.job_id === held.job_id)
       .map(r => r.generation), [step.generation, held.items[1].generation]);
     assert.equal(reviewed.items[1].failed_maintenance, true);

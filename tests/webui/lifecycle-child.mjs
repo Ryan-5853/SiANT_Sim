@@ -9,7 +9,7 @@ import { Journal } from '../../apps/manager/jobs/journal.mjs';
 import { Firmware } from '../../apps/manager/jobs/firmware.mjs';
 
 const [action, port] = process.argv.slice(2);
-assert.ok(process.send && ['interrupt', 'review', 'resume'].includes(action));
+assert.ok(process.send && ['interrupt', 'bad-uid', 'review', 'resume'].includes(action));
 assert.equal(dirname(process.cwd()), fileURLToPath(new URL('./test-results', import.meta.url)));
 assert.match(basename(process.cwd()), /^lifecycle-\w{6}$/);
 
@@ -30,6 +30,9 @@ const manager = createManager({
   journal: new Journal('mock.sqlite'), firmware: action === 'interrupt' ? new Interrupted() : undefined,
   tickMs: action === 'resume' ? 2000 : 0, stageMs: 100,
 });
+// The original inventory stays intact. Only this process's independent
+// selector will report an unexpected UID on the first review after restart.
+if (action === 'bad-uid') manager.router.adapter.keys.get('demo/willow').uid = 'DEMO-UID-MISMATCH';
 process.once('SIGTERM', () => manager.stop());
 if (action === 'interrupt') process.once('message', command => {
   assert.equal(command, 'advance');
