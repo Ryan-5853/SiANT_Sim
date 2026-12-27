@@ -1277,3 +1277,26 @@ done
 ```
 
 每个 RX 单独输出 `summary.json`、`evidence.json` 和 `checkpoints.bin`。将 `--output` 改为 `--verify` 重新执行并核对三份文件。该独立实验不注册为默认 CTest，不发布测试镜像，未获得实物验证、物理接口授权或部署资格。
+
+#### 加强计划核对后的独立复验
+
+仿真侧 `046e563` 在执行前核对节点、阶段依赖、DDR 来源、权重片段与写回目标。Linux 端使用独立入口 `tests/firmware/port/test_packed19_v2.py`，只接受这版的 Release 测试引擎。旧入口继续只接受 `97d53fd`。两者均需显式指定引擎和未合并方案的首位置读回文件。
+
+在含计划核对提交 `046e563` 和此独立入口的检出目录，用全新构建目录重建测试程序。环境变量、参考文件和 Linux 工具版本同前。下列两个输出目录必须尚不存在。
+
+```sh
+cmake -S . -B "$checked_build" -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build "$checked_build" --target siant-packed-feedback --parallel 1
+for rx in 0 2; do
+  python3 -I -B -S tests/firmware/port/test_packed19_v2.py \
+    --st-root "$st" --suite "$suite" --wheel "$wheel" --manifest "$manifest" \
+    --packed-feedback "$checked_build/bin/siant-packed-feedback" --rx "$rx" \
+    --reference "$b/auto-first-rx0/checkpoints.bin" --output "$b/packed-v2-rx$rx"
+done
+```
+
+- 每个 RX 用相同的四个 CPU 模型从复位向量启动。隔离环境有 47 个文件，逐个核对新版引擎、运行配置和入口。将复用的 `fixtures/packed19_entry.py` 对应至原入口名，其余 44 个文件组成的路径到摘要映射必须与同 RX 的 `778ce00` 对照相同。原方案的检查点、旧实验报告和对照摘要均留在隔离环境外。
+- `summary.json` 和 `evidence.json` 同时记录 `plan_revision`、`engine_build` 和 `v1_control`。对照中 `inputs_sha256` 是上述 44 项的路径到 SHA-256 映射的摘要，`audit_sha256`、`result_sha256`、`coverage_sha256` 分别覆盖原始链接及启动审查、全部运行观察与故障记录、独立算出的载入覆盖。计算时采用 `json.dumps(value, sort_keys=True, indent=2, allow_nan=False)` 末尾加一个换行的 UTF-8 编码。嵌套的 `v1_control.evidence_sha256` 标识当时的 Unix Makefiles 对照文件。顶层 `summary.json` 的 `evidence_sha256` 标识本次实际生成的报告。
+- 将 `--output` 改为 `--verify` 时须指定原路由和同一份引擎。复核将重新执行并比较所有输出文件。已确认的两种链接顺序分别记录为 `unix_makefiles`、`ninja`。跨版本、跨 RX、跨引擎摘要的报告均不能互相替代。
+
+两路在新计划核对下仍逐字节读回相同的 588,288 B。另用 Full 仿真档案的首位置比较请求、应答、KV、logits、检查点和计数，共 17 项相符。两路各自的 3,521 条载入记录、首张权重末片短 1 B 的响应和重发行为也与 V1 一致。范围仍限于单次 `prefill 504`，不证明四核 M7 运行了完整 512 位置。该实验使用模拟授权和外设，未验证实物时延或外部协议，不提供固件包。
