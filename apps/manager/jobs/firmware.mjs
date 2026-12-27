@@ -68,7 +68,9 @@ export function validateArtifact(item, artifact, catalog) {
       artifact.build_id !== catalog.build_id || artifact.simulated !== true || artifact.deployable !== false ||
       !/^[0-9a-f]{64}$/.test(artifact.image_sha256) || !/^[0-9a-f]{64}$/.test(artifact.input_sha256) ||
       !Number.isSafeInteger(artifact.image_bytes) || artifact.image_bytes <= 0 ||
-      artifact.image_bytes > flash.bytes || artifact.format !== 'siant-mock-text-v1' || !artifact.flash ||
+      !Number.isSafeInteger(flash.bytes) || !Number.isSafeInteger(flash.device_bytes) ||
+      flash.bytes > flash.device_bytes || artifact.image_bytes > flash.bytes ||
+      artifact.format !== 'siant-mock-text-v1' || !artifact.flash ||
       Object.keys(flash).some(key => JSON.stringify(artifact.flash[key]) !== JSON.stringify(flash[key])) ||
       !Array.isArray(artifact.affected_sectors) || !artifact.affected_sectors.length ||
       artifact.affected_sectors.some(n => !Number.isInteger(n) || n < 0 || n >= sectorCount ||

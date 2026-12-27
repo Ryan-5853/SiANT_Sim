@@ -20,9 +20,11 @@ export function checkStage(item, phase, e) {
     e.hardware_verified === false && e.target_id === item.target_id && e.node_id === item.node_id &&
     String(e.generation) === item.generation && e.build_id === artifact.build_id &&
     e.image_sha256 === artifact.image_sha256);
+  // The probe observes device capacity, even when only part of it is an application partition.
   if (phase === 'identity') requireProof(e.actual_uid === item.expected_uid && e.expected_uid === item.expected_uid &&
     item.actual_uid === item.expected_uid && e.part === item.part && e.board_revision === item.board_revision &&
-    e.matches === 1 && e.boost === false && e.flash_bytes === artifact.flash.bytes && e.partition === '00');
+    e.matches === 1 && e.boost === false && e.partition === '00' &&
+    Number.isSafeInteger(e.flash_bytes) && e.flash_bytes === artifact.flash.device_bytes);
   if (phase === 'writing') requireProof(e.write_started === true && e.write_completed === true &&
     e.bytes_written === artifact.image_bytes && isDeepStrictEqual(e.affected_sectors, artifact.affected_sectors));
   if (phase === 'verify') requireProof(e.content_verified === true && e.readback_sha256 === artifact.image_sha256);

@@ -15,7 +15,7 @@ import { focusedJob } from '../../apps/webui/jobs.mjs';
 class Probe {
   calls = [];
   revision = 'demo-report';
-  flash = { origin: 0x08000000, bytes: 524288, sector_bytes: 131072, reserved_sectors: [] };
+  flash = { origin: 0x08000000, bytes: 524288, device_bytes: 524288, sector_bytes: 131072, reserved_sectors: [] };
 
   catalog() {
     return {
@@ -45,7 +45,7 @@ class Probe {
     };
     if (phase === 'identity') Object.assign(evidence, {
       expected_uid: item.expected_uid, actual_uid: item.actual_uid, part: item.part,
-      board_revision: item.board_revision, flash_bytes: this.flash.bytes, partition: '00', matches: 1, boost: false,
+      board_revision: item.board_revision, flash_bytes: this.flash.device_bytes, partition: '00', matches: 1, boost: false,
     });
     if (phase === 'writing') Object.assign(evidence, { write_started: true, write_completed: true,
       bytes_written: artifact.image_bytes, affected_sectors: artifact.affected_sectors });
@@ -380,6 +380,52 @@ test('a cancelled retry cannot put a previously failed node back in service', t 
   queue.submit(request(preview({ target_ids: ['sim-b'] }), 'retry-complete'));
   finish();
   assert.equal(cluster.get('sim-b').maintenance, false);
+});
+
+test('reserved sectors shrink the application without changing the device identity', t => {
+  const { queue, firmware, request, preview, finish, cluster } = rig(t);
+  const target = { target_ids: ['sim-a'] };
+  Object.assign(firmware.flash, { bytes: 262144, reserved_sectors: [2, 3] });
+  const id = queue.submit(request(preview(target))).job_id;
+  finish();
+  const item = queue.get(id).items[0];
+  assert.equal(item.writes, 1);
+  assert.equal(item.steps.find(s => s.phase === 'identity').evidence.flash_bytes, 524288);
+  assert.equal(item.artifact.flash.bytes, 262144);
+  assert.equal(versionState(cluster.get('sim-a'), cluster.clock()), 'verified');
+
+  const baseline = firmware.stage.bind(firmware);
+  for (const invalid of [{ image_bytes: 262145 }, { affected_sectors: [0, 2] }]) {
+    firmware.stage = (...args) => {
+      const result = baseline(...args);
+      Object.assign(result.artifact, invalid);
+      return result;
+    };
+    assert.throws(() => preview({ target_ids: ['sim-b'] }), { code: 'INCOMPATIBLE' });
+  }
+  firmware.stage = baseline;
+  for (const total of [undefined, 131072]) {
+    firmware.flash.device_bytes = total;
+    assert.throws(() => preview({ target_ids: ['sim-b'] }), { code: 'INCOMPATIBLE' });
+  }
+});
+
+test('an application length reported as the physical capacity is rejected before writing', t => {
+  const { queue, firmware, request, preview, finish, cluster } = rig(t);
+  Object.assign(firmware.flash, { bytes: 262144, reserved_sectors: [2, 3] });
+  const stage = firmware.stage.bind(firmware);
+  firmware.stage = (...args) => {
+    const result = stage(...args);
+    if (args[0] === 'identity') result.evidence.flash_bytes = firmware.flash.bytes;
+    return result;
+  };
+  const id = queue.submit(request(preview({ target_ids: ['sim-a'] }))).job_id;
+  finish();
+  const item = queue.get(id).items[0];
+  assert.equal(item.error, 'COMMAND_EVIDENCE');
+  assert.equal(item.writes, 0);
+  assert.equal(firmware.calls.at(-1)[0], 'identity');
+  assert.equal(cluster.host.submit('sim-a'), null);
 });
 
 test('a successful flag cannot override contradictory readback, identity or pool evidence during admission', t => {

@@ -554,6 +554,12 @@ node --test --test-concurrency=1 \
   tests/webui/{browser,jobs,router,route-audit}.test.mjs
 ```
 
+### 器件容量与应用分区
+
+模拟身份回读 `flash_bytes` 要与 `artifact.flash.device_bytes` 的器件总容量一致。镜像大小、受影响扇区仍受 `artifact.flash.bytes` 的应用分区和保留扇区限制。固定样例两者同为 524,288 B。测试另用 262,144 B 的应用分区并保留扇区 2、3，确保合法身份可完成模拟流程，容量报告错误会在进入模拟写入前被拒绝。
+
+`node --test --test-name-pattern='reserved sectors shrink|physical capacity' tests/webui/jobs.test.mjs` 同时检查总量缺失、总量小于应用分区、镜像超界和选中保留扇区。测试不改变登记样例或支持的设备类型。
+
 ### 任务切换与请求乱序
 
 任务选择改变时，管理台立即撤下原任务的停止、复核、接纳、重试和导出入口。收到对应任务号、模拟模式与清单版本相符的详情后才显示新任务。切回其他任务会使未返回的请求失效。读取错误时可点“任务记录”重新读取当前选择。断线清除勾选的复核与接纳确认，重连后重新核对当前任务。
