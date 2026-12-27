@@ -277,3 +277,26 @@ if(SIANT_STREAM_TIMING_DIR AND SIANT_STREAM_PLAN_SHA256)
                 --check "${SIANT_STREAM_TIMING_DIR}" --plans-sha256 "${SIANT_STREAM_PLAN_SHA256}")
     set_tests_properties(p6.stream_timing_evidence PROPERTIES LABELS "p6;model-assets" TIMEOUT 120)
 endif()
+
+# Closed W4A8 pilot. Only this private session object calls the checked test
+# transform. Its class and free functions have distinct names, even when
+# siant_core is shared or all symbols are loaded. Do not patch core sources.
+add_library(siant-packed-session OBJECT ../../src/runtime/session.cpp)
+target_compile_definitions(siant-packed-session
+    PUBLIC Session=PackedSession infer=packed_infer greedy=packed_greedy
+    PRIVATE plan_step=packed_plan_step)
+target_link_libraries(siant-packed-session PUBLIC siant_core)
+
+add_library(siant-packed-plan STATIC packed_plan.cpp)
+target_link_libraries(siant-packed-plan PUBLIC siant_core)
+add_executable(siant-packed-feedback feedback_engine.cpp)
+target_compile_definitions(siant-packed-feedback PRIVATE make_layout=packed_layout)
+add_executable(siant-packed-run packed_run.cpp)
+foreach(target IN ITEMS siant-packed-feedback siant-packed-run)
+    target_link_libraries(${target} PRIVATE siant-packed-session siant-packed-plan)
+endforeach()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    foreach(target IN ITEMS siant-packed-session siant-packed-plan siant-packed-feedback siant-packed-run)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+    endforeach()
+endif()
