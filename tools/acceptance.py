@@ -186,6 +186,8 @@ def run(args):
                     "integration.board_sensitivity", "integration.board_sensitivity_archive",
                     "integration.board_sensitivity_independent", "p5.f32_rows", "p5.f32_rows_m7", "integration.feedback_routes_archive",
                     "integration.resume_reference", "integration.resume_accounting", "integration.resume_c",
+                    "p5.ordered_ops", "integration.ordered_hooks", "integration.ordered_archive",
+                    "integration.ordered_replay",
                     "integration.double_archive", "integration.double_replay",
                     "integration.native_report", "integration.native_capture", "integration.native_witness",
                     "firmware.steady_ingress", "integration.generation_review", "integration.flash_range"}

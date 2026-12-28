@@ -275,6 +275,16 @@ add_test(NAME integration.link_map
 set_tests_properties(integration.link_map PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
 set(SIANT_H723_SUITE "" CACHE PATH "Optional complete eight-project Linux HAL archive")
 set(SIANT_FEEDBACK_RUNS "" CACHE PATH "Optional live five-route reference archive (runs directory)")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    find_program(ORDERED_HOST_CC cc)
+    if(ORDERED_HOST_CC)
+        add_test(NAME p5.ordered_ops
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${PROJECT_SOURCE_DIR}/tests/simulator/ordered_ops.py"
+                --source "${suite}/ordered_ops.c")
+        set_tests_properties(p5.ordered_ops PROPERTIES LABELS "p5;integration;reference" TIMEOUT 60)
+    endif()
+endif()
+set(SIANT_ORDERED_DIR "" CACHE PATH "Optional intervention studies of F32 arithmetic order")
 set(SIANT_NATIVE_ORACLE_PYTHON "" CACHE FILEPATH "Optional CPU-only Transformers 4.52.4 environment")
 set(SIANT_DOUBLE_REPORT "" CACHE FILEPATH "Optional double-precision controls for the native F32 path")
 set(SIANT_NATIVE_MODEL_SOURCE "" CACHE PATH "Local, locked SmolLM2 BF16 source")
@@ -294,6 +304,29 @@ if(SIANT_NATIVE_ORACLE_PYTHON AND SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_R
         COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/test_native_capture.py"
             --source "${SIANT_NATIVE_MODEL_SOURCE}" --runs "${SIANT_FEEDBACK_RUNS}"
             --greedy "${SIANT_CONTEXT_GREEDY_DIR}" --sha256 "${d5_digest}")
+    if(SIANT_ORDERED_DIR)
+        if(NOT ORDERED_HOST_CC)
+            message(FATAL_ERROR "The ordered arithmetic study requires native Linux and cc")
+        endif()
+        set(order_args --archive "${SIANT_ORDERED_DIR}"
+            --uncached-sha256 640c4fc7dea2ac61b9c2c95082cc393c2422c21eb54d4b9b6d60b83ef50c8722
+            --cached-sha256 055f0ecaaabf6e442d70b8eba4787d9f27ffd57e7519c6a8c55feda81898febd)
+        add_test(NAME integration.ordered_archive
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_ordered_capture.py" ${order_args}
+                --original "${d5_report}" --negative)
+        set_tests_properties(integration.ordered_archive PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 90)
+        add_test(NAME integration.ordered_hooks
+            COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/test_ordered_capture.py")
+        add_test(NAME integration.ordered_replay
+            COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/replay_ordered_capture.py" ${order_args}
+                --source "${SIANT_NATIVE_MODEL_SOURCE}" --runs "${SIANT_FEEDBACK_RUNS}"
+                --greedy "${SIANT_CONTEXT_GREEDY_DIR}")
+        set_tests_properties(integration.ordered_hooks integration.ordered_replay PROPERTIES
+            LABELS "p5;integration;model-assets;reference" RUN_SERIAL TRUE
+            ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;HF_HUB_OFFLINE=1;TRANSFORMERS_OFFLINE=1")
+        set_tests_properties(integration.ordered_hooks PROPERTIES TIMEOUT 120)
+        set_tests_properties(integration.ordered_replay PROPERTIES TIMEOUT 3600)
+    endif()
     if(SIANT_MODEL_DIR AND SIANT_DOUBLE_REPORT)
         set(double_sha "95d8d02c0994d8a6a0d2bceac1c853415a787a17ea44643a07e53783a8649447")
         add_test(NAME integration.double_archive

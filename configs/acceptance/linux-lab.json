@@ -20,6 +20,7 @@
     "MODEL_DIR": "out/models/93efa2f097d5",
     "NATIVE_MODEL_SOURCE": "out/models/sources/smollm2-135m-93efa2f097d5",
     "NATIVE_ORACLE_PYTHON": "build/model-oracle/bin/python",
+    "ORDERED_DIR": "runs/d5-ordered-512",
     "OSPI_BOARDS_DIR": "out/st/h723ze-suite-v3/ospi",
     "OSPI_SENSITIVITY_DIR": "runs/014c282/ospi",
     "PAIRED_BASELINE_DIR": "runs/122044e/extended",
