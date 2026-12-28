@@ -12,6 +12,7 @@ import { PreviewService } from './preview.mjs';
 import { openFeedback } from './feedback.mjs';
 import { openSimulation } from './simulation.mjs';
 import { loadCubeReport } from './cubemx-report.mjs';
+import { loadResourceReview } from './resource-review.mjs';
 import { CubeBuilds } from './cubemx-builds.mjs';
 import { parseObject } from './report-files.mjs';
 
@@ -24,6 +25,7 @@ const routes = new Map([
   ['/configuration.mjs', 'configuration.mjs'], ['/configuration.css', 'configuration.css'],
   ['/cubemx.mjs', 'cubemx.mjs'], ['/cubemx.css', 'cubemx.css'],
   ['/cubemx-builds.mjs', 'cubemx-builds.mjs'],
+  ['/resource-review.mjs', 'resource-review.mjs'], ['/resource-review.css', 'resource-review.css'],
   ['/boot-review.mjs', 'boot-review.mjs'], ['/boot-review.css', 'boot-review.css'],
   ['/feedback.mjs', 'feedback.mjs'], ['/feedback.css', 'feedback.css'],
   ['/simulation.mjs', 'simulation.mjs'], ['/simulation.css', 'simulation.css'],
@@ -71,11 +73,12 @@ async function body(req, limit = 8192) {
 
 export function createManager({
   cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation, cubeReport,
-  cubeRoot, cubeRunner, cubeClocks, feedback, hostSession, hostPollMs = 5000,
+  cubeRoot, cubeRunner, cubeClocks, cubeResources, feedback, hostSession, hostPollMs = 5000,
 } = {}) {
   const reports = openSimulation(simulation);
   const archive = openFeedback(feedback);
   const cube = loadCubeReport(cubeReport, cubeClocks);
+  const resourceReview = loadResourceReview(cubeResources, cube);
   const steady = hostSession === undefined ? null : new SteadyHost(hostSession, cluster);
   const previews = new PreviewService();
   const builds = new CubeBuilds(cube, previews, cluster.serviceId, cubeRoot, cubeRunner);
@@ -124,7 +127,11 @@ export function createManager({
         throw new Problem(404, 'NO_RUN', '没有此项离线报告');
       }
       if (path === '/api/v1/firmware/cubemx-report') {
-        return json(res, { ...cube, service_id: cluster.serviceId, mode: 'mock' });
+        return json(res, { ...cube, service_id: cluster.serviceId, mode: 'mock',
+          ...(resourceReview && { resource_index_sha256: resourceReview.index_sha256 }) });
+      }
+      if (path === '/api/v1/firmware/cubemx-resources' && resourceReview) {
+        return json(res, { ...resourceReview, service_id: cluster.serviceId, mode: 'mock' });
       }
       if (path === '/api/v1/snapshot') return json(res, cluster.snapshot());
       if (path === '/api/v1/routers') return json(res, cluster.routers);
@@ -272,6 +279,7 @@ export function createManager({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: '8787' }, simulation: { type: 'string' }, 'cubemx-report': { type: 'string' },
+    'cubemx-resources': { type: 'string' },
     'host-session': { type: 'string' }, feedback: { type: 'string' }, 'cubemx-root': { type: 'string' }, 'cubemx-clocks': { type: 'string' },
   } });
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
@@ -279,6 +287,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const manager = createManager({
     journal: defaultJournal(), simulation: values.simulation, feedback: values.feedback, cubeReport: values['cubemx-report'],
+    cubeResources: values['cubemx-resources'],
     hostSession: values['host-session'], cubeRoot: values['cubemx-root'], cubeClocks: values['cubemx-clocks'],
   });
   console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));

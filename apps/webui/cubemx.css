@@ -1,3 +1,4 @@
+@import url('/resource-review.css');
 #board-scope { margin-top: 6px; }
 #board-scope summary, .cube-section summary { cursor: pointer; color: #195db7; }
 .cube-head, .cube-pins > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; }

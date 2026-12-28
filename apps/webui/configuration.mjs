@@ -1,4 +1,5 @@
 import { cubeEvidence } from './cubemx.mjs';
+import { reviewPicker } from './resource-review.mjs';
 import { RebuildPanel } from './cubemx-builds.mjs';
 
 const $ = selector => document.querySelector(selector);
@@ -92,7 +93,10 @@ export class Configuration {
         $('#configuration .toolbar .sim').textContent = '锁定样例 · 离线';
         $('.cube-head h3').textContent = '归档与工程重建';
       }
-      outlet.replaceChildren(cubeEvidence(data, this.report, this.build));
+      const evidence = cubeEvidence(data, this.report, this.build);
+      const current = () => version === this.readVersion && this.online && this.service === data.service_id;
+      outlet.replaceChildren(data.resource_index_sha256
+        ? reviewPicker(this.api, current, data, this.report, evidence) : evidence);
     } catch {
       if (version === this.readVersion) outlet.replaceChildren(el('p', '证据不可用或管理服务已切换，请重新读取。'));
     }

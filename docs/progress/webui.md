@@ -109,6 +109,27 @@ ctest --test-dir tests/webui/build -R 'webui.offline|integration.report' --outpu
 
 原生面板接入后，Linux `npm test` 共 39 项通过、0 失败、0 跳过。HTTP 返回的 JSON 已逐字段比对命令行输出，另测不受支持的输入、冲突、低波特率、恢复样例、配置下载和任务隔离。`firmware.preview` 与 `integration.report` 两项 CTest 均通过。浏览器截图为 `configuration.png` 和 `configuration-mobile.png`。
 
+## FW4 · H723ZE 资源复核
+
+从「外设配置预览 → Linux CubeMX 证据 → 资源复核」进入。需要 Linux、本机管理服务及已登记摘要的资源包，不需要启动 CubeMX、编译器、探针或设备。页面只读，不改变原生配置、工程重建、模拟更新计划或路由归属。
+
+```sh
+# 单独加载资源包
+node apps/manager/server.mjs --port 8787 --cubemx-resources "$RESOURCES"
+# 同时对照 8 工程的原始套件
+node apps/manager/server.mjs --port 8787 --cubemx-report "$SUITE" --cubemx-resources "$RESOURCES"
+# 合成边界及旧版兼容测试
+node --test --test-concurrency=1 tests/webui/resource-review.test.mjs
+# 真实资料与浏览器联调，SIANT_WEBUI_SUITE 选填
+SIANT_WEBUI_CUBE_RESOURCES="$RESOURCES" SIANT_WEBUI_SUITE="$SUITE" node --test --test-concurrency=1 tests/webui/resource-review.test.mjs
+```
+
+- `$RESOURCES` 为本机的 `siant.h723.resources.v1` 目录。服务仅在启动时读取 `index.json`、`routes/{summary,snapshots,exact}.json` 和 `memory/{summary,evidence}.json`。索引完整摘要由发布审核登记在 [resource-review.mjs](../../apps/manager/resource-review.mjs) 中。未登记、损坏、缺件、符号链接、多重硬链接、非普通文件、摘要错配或显式指定了不匹配套件时拒绝载入。浏览器不能提交路径或更改信任摘要。更换本机资料后需重启服务。
+- 省略 `--cubemx-resources` 时，原有单工程、启动包与 Linux 套件的界面和 API 保持兼容。启用后 `GET /api/v1/firmware/cubemx-report` 提供资源索引摘要，`GET /api/v1/firmware/cubemx-resources` 返回已核对的只读摘要视图。服务断线、换代或响应不属于同一索引时清除旧视图。搭配 `--cubemx-report` 时，`$SUITE` 必须是同一份完整 Linux 套件，8 组 BIN、ELF、HEX 和 MAP 摘要分别相符。
+- 引脚页可按针脚、脚号或信号查找 58 个 LQFP144 物理引脚上的 67 条 USART3 与 OCTOSPIM 复用候选。PB10 的 AF7 与 AF9 不能同时生效。按映像切换可区分归档已选、未选择该复用、未采集端口。12 个映像共 36 份软件 MMIO 快照，原生和 HAL 命令、自检各有 RX0 与 RX2，含启动后、发送中、DMA 完成、串口完成。基础板与 OSPI 各两份只记录启动后。请求编号按 8 位读取，未使能流仍须核对，不能由请求分配推断数据传输。
+- 布局页覆盖 10 份 ELF 的 116 节，显示运行地址、加载地址、对齐、Flash 尾部、DTCM 堆栈预留与对齐占位、AXI 与 DMA 分区尾部。未划分的区域不外推为零或全部可用。两个临时 `auto` 映像在 main 中插入测试调用，Flash 可用尾部另扣 4 B 返回槽，链接器单字节越界案例以物理区域限额计算。栈峰值未知。
+- 两组只共享 8 个 BIN 身份。另 4 个原生映像没有本包中的 ELF 预算，2 个临时启动映像没有本包中的 UART/DMA 快照。该页不重新读取 ELF，也不向设备读取寄存器，不据此判断 PCB、实物连通性或带宽，不赋予部署或交还 Host 的资格。真实包 UI 测试在 `tests/webui/test-results/fw4-resource-*.png` 记录桌面及手机证据。
+
 ## UI3 · 队列接管与写入复核
 
 - 每颗 MCU 的预检用 `observed_job_id` 绑定最近已通过、完成隔离复核或失败后留在维护的任务。以 SQLite 作业插入顺序和唯一任务号为准，时间相同、两次写入结果都未知或两次 UID 相同也能区分。原任务的写入代次保持不变，身份复核步骤及事件使用复核当次的路由代次。
