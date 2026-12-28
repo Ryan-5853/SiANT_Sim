@@ -106,5 +106,31 @@ class Sources(unittest.TestCase):
         self.assertEqual((folder/"index.json").read_bytes(), raw)
 
 
+    def test_all_queries(self):
+        ids = list(range(512))
+        old = dict(precision="w4a8", weights_sha256="w", manifest_sha256="m", trajectory_sha256="t",
+                   input_ids_sha256="i", probe_stdin_sha256="stdin", probe_stdout_sha256="stdout",
+                   rows_sha256={}, batches=74496, att_steps=11520, att_ends=4608,
+                   selections=[{"blocks": [dict(node_batches=[117, 123, 129])]}])
+        rows = [dict(position=i, input_id=i, batches=132+9*(i//128), att_steps=9*(i//128+1),
+                     att_ends=9, max_abs_ordered=0., sha256=render.sha(str(i).encode())) for i in ids]
+        aggregate = render.sha(b"".join(bytes.fromhex(r["sha256"]) for r in rows))
+        full = dict(old, checked_heads=4608, checked_states=11520, checked_binary32=1972736,
+                    four_stdout_sha256="stdout", fp64_samples=old["selections"],
+                    positions=rows, positions_sha256=aggregate)
+        result = render.all_queries(full, old, ids)
+        self.assertEqual(result[384], [159, 36, rows[384]["sha256"]])
+        for obj, key, value in [
+            (rows[0], "position", 1), (rows[255], "input_id", 254), (rows[384], "att_steps", 27),
+            (rows[4], "att_ends", 8), (rows[383], "batches", 159), (rows[508], "max_abs_ordered", 1e-21),
+            (rows[3], "sha256", rows[4]["sha256"]), (full, "four_stdout_sha256", "other"),
+            (full, "positions", rows[:-1]), (full, "fp64_samples", []), (full, "checked_heads", 36),
+            (full, "checked_binary32", 1972735), (full, "trajectory_sha256", "mismatch"),
+            (old["selections"][0]["blocks"][0], "node_batches", [117, 124, 129]),
+        ]:
+            with self.subTest(key=key), patch.dict(obj, {key: value}), self.assertRaises(ValueError):
+                render.all_queries(full, old, ids)
+
+
 if __name__ == "__main__":
     unittest.main()

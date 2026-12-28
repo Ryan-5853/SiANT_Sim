@@ -810,18 +810,58 @@ PROJECTION = "f6c9890bca1e3f4817037e15a64825ffa7ad7a43806a347a65c5e418ddc7a2c4"
 COMPACT = "511756bc38bf5c7fa9575a371b5641701961ee257ab485ccd8ed5df61664069a"
 
 
+ALL_ATTENTION = "c8088a6fb194c94f651afe36a834f52d20012f3dc0018a1d615b280b07ca7f8a"
+
+
+def all_queries(full, original, ids):
+    keys = ("precision", "weights_sha256", "manifest_sha256", "trajectory_sha256",
+            "input_ids_sha256", "probe_stdin_sha256", "rows_sha256", "batches", "att_steps", "att_ends")
+    require(all(full[k] == original[k] for k in keys) and full["fp64_samples"] == original["selections"]
+            and full["four_stdout_sha256"] == original["probe_stdout_sha256"], "four-query projection")
+    records = full["positions"]
+    require(len(records) == len(ids) == 512, "full query count")
+    aggregate = hashlib.sha256()
+    steps = heads = batches = 0
+    for p, (record, token) in enumerate(zip(records, ids, strict=True)):
+        blocks = p//128+1
+        require(record["position"] == p and record["input_id"] == token
+                and record["att_steps"] == 9*blocks and record["att_ends"] == 9
+                and record["batches"] == 132+9*(blocks-1) and record["max_abs_ordered"] == 0
+                and re.fullmatch(r"[0-9a-f]{64}", record["sha256"]), f"query {p}")
+        steps += record["att_steps"]
+        heads += record["att_ends"]
+        batches += record["batches"]
+        aggregate.update(bytes.fromhex(record["sha256"]))
+    require(aggregate.hexdigest() == full["positions_sha256"], "query digests")
+    require(steps == full["checked_states"] == full["att_steps"] == 11520
+            and heads == full["checked_heads"] == full["att_ends"] == 4608
+            and batches == full["batches"] == 74496
+            and 512*640 + steps*66 + heads*192 == full["checked_binary32"] == 1972736, "full coverage")
+    for sample in original["selections"]:
+        # Validate the node sequence used to label all positions against the four detailed traces.
+        blocks = sample["blocks"]
+        for i, block in enumerate(blocks):
+            expected = [117+(3+3*len(blocks))*node+3*i for node in range(3)]
+            require(block["node_batches"] == expected, "query batches")
+    return [[r["batches"], r["att_steps"], r["sha256"]] for r in records]
+
+
 def kernel_records(runs, cases):
     attention = read(runs/"5fcc95c/quantized-attention.json", ATTENTION)
+    full = read(runs/"d6e585a/quantized-attention-all.json", ALL_ATTENTION)
+    require(full["schema"] == "siant-quantized-attention-all-1" and full["ordered_bitwise_equal"] is True
+            and all(full[k] == attention[k] for k in ("model_id", "revision", "positions", "kv_block",
+                    "query_heads", "kv_heads", "dim", "plans_sha256", "norm_policy", "scope")), "full probe")
     projection = read(runs/"a7d608e/quantized-projections.json", PROJECTION)
     require(attention["schema"] == "siant-quantized-attention-1" and attention["ordered_bitwise_equal"]
             and attention["positions"] == 512 and attention["kv_block"] == 128 and
             projection["schema"] == "siant-quantized-projections-1" and projection["bitwise_equal"]
             and projection["position"] == 0 and projection["token"] == 504, "kernel scope")
-    for data in (projection, attention):
+    for data in (projection, attention, full):
         require(data["layer"] == 0 and data["schedule"] == "paired" and data["nodes"] == 4
                 and data["measured_hardware"] is False, "layer-0 scope")
     items = []
-    for fmt, a, b in zip(("w8a8", "w4a8"), attention["cases"], projection["cases"], strict=True):
+    for fmt, a, b, c in zip(("w8a8", "w4a8"), attention["cases"], projection["cases"], full["cases"], strict=True):
         key = "canonical-" + fmt
         host = cases[key, "paired"]
         ids = host["input_ids"]
@@ -853,11 +893,12 @@ def kernel_records(runs, cases):
             targets.append(dict(label=label, rows=proj["rows"], columns=proj["columns"],
                                 scale=score(proj["activation_scale_f32le"]), first=proj["first_dot"],
                                 last=proj["last_dot"], samples=proj["sample_rows"], codes=proj["sampled_codes"]))
-        items.append(dict(key=key, checked=a["checked_binary32"], states=a["checked_states"],
-                          heads=a["checked_heads"], steps=a["att_steps"], batches=a["batches"],
+        items.append(dict(key=key, checked=c["checked_binary32"], states=c["checked_states"],
+                          queries=all_queries(c, a, ids), aggregate=c["positions_sha256"],
+                          heads=c["checked_heads"], steps=a["att_steps"], batches=a["batches"],
                           samples=a["selections"], weights=a["weights_sha256"], trajectory=a["trajectory_sha256"],
                           targets=targets, replayed=b["replayed_batches"]))
-    return dict(cases=items, attention=ATTENTION, projection=PROJECTION)
+    return dict(cases=items, attention=ATTENTION, projection=PROJECTION, full=ALL_ATTENTION)
 
 
 def digest_records(runs, cases):

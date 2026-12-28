@@ -365,7 +365,7 @@ const palette = ['#1655ce','#00786b','#9551aa','#bf5426','#53677a'];
 const leg = pairs => `<div class="leg">${pairs.map(([name,color])=>`<span><b style="background:${color}"></b>${name}</span>`).join('')}</div>`;
 const opt = (pairs,key) => pairs.map(([v,title])=>`<option value="${v}"${v==key?' selected':''}>${title}</option>`).join('');
 const select = (key,title,items,v) => `<label>${title}<select id="${key}">${opt(items,v)}</select></label>`;
-const pos = {decoder:511,timing:128,native:37};
+const pos = {decoder:511,timing:128,native:37,kernels:128};
 let modelKey=keys[0], sched=modes[0], timingKey=keys[0], speed=64;
 let page='review';
 const segs=D.runtime.filter(a=>a.kind==='segment'), series=D.runtime.filter(a=>a.kind==='continuous');
@@ -892,7 +892,7 @@ function kernelsPage(){
   <div class="section-title"><h2>可见范围和分块</h2>
    <div class="ctl">${select('kernelModel','精度',k.cases.map(r=>[r.key,model(r.key)]),'canonical-w8a8')}</div>
   </div>
-  <div class="jump"><span class="label">查询位置</span>${k.cases[0].samples.map(s=>`<button data-query="${s.position}">${s.position}</button>`).join('')}</div>
+  ${controls('kernels')}
   <div id="attentionRange" aria-live="polite"></div>
  </div>
  <div id="kernelFacts" class="metrics brief"></div>
@@ -900,10 +900,11 @@ function kernelsPage(){
   <article class="card"><h2>每块结束后核对什么</h2>
    <p>9 个查询头分成 3 组。每组共享一对键和值。第一块初始化累加器，后续块延续上一次的最大值、指数和与 64 维加权和。</p>
    <div id="attentionBlocks"></div>
-   <p class="sub">批号从 1 起算，限当前输入。FP32 有序参考逐位检查所选位置的全部头，另核对 512 行键、值和旋转表。</p>
+   <p class="sub">批号从 1 起算，限当前输入。按每组的查询头和分块数还原批号，与四个详细样本交叉检查。</p>
   </article>
   <article class="card"><h2>换用双精度完整求和</h2>
-   <p>将当前可见的所有键一次送入双精度 Softmax。下表标出每种算法与有序单精度输出相差最大的分量。</p>
+   <p>从四个复算位置中选一个，查看两种双精度算法与有序单精度输出相差最大的分量。</p>
+   <div class="jump"><span class="label">双精度样本</span>${k.cases[0].samples.map(s=>`<button data-query="${s.position}">${s.position}</button>`).join('')}</div>
    <div id="attentionError"></div>
    <p class="sub">第一行沿用已旋转的查询和键，第二行直接按相对角计算。这两个差值只用于诊断，<a href="#native">原生 F32 的超差</a>仍单独计数。</p>
   </article>
@@ -914,11 +915,15 @@ function kernelsPage(){
   <div id="kernelProof"></div>
  </article>
  <p class="notice">这个实验使用固定输入，检查范围止于第 0 层对应的算子。它没有运行整套模型的选词流程。<a href="#decoder">查看四节点输出</a></p>`;
- showKernel(128);
+ move("kernels",pos.kernels);
 }
 function showKernel(p){
  const item=D.kernels.cases.find(r=>r.key===$('kernelModel').value);
- const s=item.samples.find(v=>v.position===p), n=p+1;
+ const anchor=item.samples.find(v=>v.position===p), n=p+1;
+ const [batches,steps,pin]=item.queries[p], count=steps/9;
+ const s=anchor||{blocks:Array.from({length:count},(_,i)=>({
+   first:i*128,count:Math.min(128,n-128*i),node_batches:[0,1,2].map(node=>117+(3+3*count)*node+3*i)
+ }))};
  $('attentionRange').dataset.position=p;
  document.querySelectorAll('[data-query]').forEach(el=>el.setAttribute('aria-pressed',String(+el.dataset.query===p)));
  const bands=Array.from({length:4},(_,i)=>{
@@ -929,22 +934,27 @@ function showKernel(p){
  $('attentionRange').innerHTML=`<div class="kvbands">${bands.join('')}</div>
  <p class="kvnote">词元 ID <b>${D.host[item.key].steps[p][0]}</b>，可读 <b>${n}</b> 行。${s.blocks.length===1?'只需一个块。':`第 ${s.blocks.length} 块接着处理 ${s.blocks.at(-1).count} 行，沿用前一块的状态。`}</p>`;
  $('kernelFacts').innerHTML=[
-  metric('当前查询',s.blocks.length+' 个块',s.blocks.length*9+' 次头状态核对','tint'),
-  metric('4 个查询位置',item.states+' 份状态',item.heads+' 个头输出，逐位一致'),
-  metric('逐位对照',fmt(item.checked)+' 项','含 512 个位置的键和值'),
+  metric('当前查询',s.blocks.length+' 个块',steps+' 份头状态，'+batches+' 批','tint'),
+  metric('512 个查询位置',fmt(item.states)+' 份状态',fmt(item.heads)+' 个头输出，逐位一致'),
+  metric('逐位对照',fmt(item.checked)+' 项','含 Q、K、V、旋转表和头输出'),
   metric('执行到头输出',fmt(item.batches)+' 批',fmt(item.steps)+' 次 ATT_STEP')
  ].join('');
  $('attentionBlocks').innerHTML=table('当前可见块',['位置范围','状态','节点 0 / 1 / 2 的批号'],
    s.blocks.map((b,i)=>tr([b.first+'–'+(b.first+b.count-1),i?'延续':'初始化',b.node_batches.join(' / ')],i===s.blocks.length-1)));
- $('attentionError').innerHTML=table('双精度对照',['计算方式','最大绝对差','查询头','通道'],
-   [s.direct_fp64,s.relative_angle_fp64].map((e,i)=>tr([i?'相对角':'固定旋转',e.max_abs.toExponential(4),e.head,e.lane])));
+ $('attentionError').innerHTML=anchor?table('双精度对照',['计算方式','最大绝对差','查询头','通道'],
+   [s.direct_fp64,s.relative_angle_fp64].map((e,i)=>tr([i?'相对角':'固定旋转',e.max_abs.toExponential(4),e.head,e.lane]))):
+   `<p class="notice">位置 ${p} 的 ${steps} 份分块状态与 9 个头输出均逐位一致。该位置没有双精度复算数据。</p>`;
  $('projectionRows').innerHTML=table('位置 0 的整数计算',['投影','行 × 列','激活尺度','首行点积','末行点积','抽查行数','展开码数'],
    item.targets.map(a=>tr([a.label,a.rows+' × '+a.columns,a.scale.toPrecision(7),fmt(a.first),fmt(a.last),a.samples.length,fmt(a.codes)])));
+ const opened=!!$('kernelProof').querySelector('details[open]');
  $('kernelProof').innerHTML=proof('查看算子样本与来源',
   item.targets.map(a=>`<p class="hint">${a.label} 抽查行号　${a.samples.join(' · ')}</p>`).join('')+
-  digest('投影摘要',D.kernels.projection)+digest('注意力摘要',D.kernels.attention)+
+  digest('投影摘要',D.kernels.projection)+digest('四位置诊断',D.kernels.attention)+
+  digest('全部查询',D.kernels.full)+digest('512 条查询的顺序摘要',item.aggregate)+
+  digest('位置 '+p+' 的查询和可见前缀',pin)+
   digest('对应的宿主 C 轨迹',item.trajectory)+digest('权重',item.weights)+
-  digest('位置 '+p+' 的块状态',s.sha256.states)+digest('位置 '+p+' 的头输出',s.sha256.heads));
+  (anchor?digest('位置 '+p+' 的块状态',s.sha256.states)+digest('位置 '+p+' 的头输出',s.sha256.heads):''));
+ if(opened)$('kernelProof').querySelector('details').open=true;
 }
 function ledgerPage(){
  const l=D.ledger,z=l.receipt;
@@ -1102,7 +1112,7 @@ function irqTable(){
 }
 
 const handlers={review,decoder,sampling:samplingPage,timing:timingPage,gaps:gapPage,kernels:kernelsPage,ledger:ledgerPage,quality:qualityPage,native:nativePage,board:boardPage};
-const refresh={decoder:updateDecoder,timing:timeGraph,native:updateNative};
+const refresh={decoder:updateDecoder,timing:timeGraph,native:updateNative,kernels:()=>showKernel(pos.kernels)};
 function move(view,p){
  if(!Number.isInteger(p))p=pos[view];
  p=pos[view]=Math.max(0,Math.min(511,p));
@@ -1145,7 +1155,7 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
  const id=e.target.id, v=e.target.value;
  if(id===page+'Num')move(page,e.target.valueAsNumber);
- if(id==='kernelModel')showKernel(+$('attentionRange').dataset.position);
+ if(id==='kernelModel')showKernel(pos.kernels);
  if(id==='ledgerModel'||id==='ledgerMode')updateLedger();
  if(id==='samplingCase')updateSampling();
  if(['gapFmt','gapRate','gapSize'].includes(id))updateGaps();
@@ -1165,7 +1175,7 @@ document.addEventListener('click',e=>{
  }
  if(!b)return;
  const a=b.dataset;
- if(a.query!==undefined)showKernel(+a.query);
+ if(a.query!==undefined)move('kernels',+a.query);
  if(a.ledgerStep!==undefined)showLedger(+a.ledgerStep);
  if(a.caseMode!==undefined){$('ledgerMode').value=a.caseMode;updateLedger()}
  if(a.sentence!==undefined)showSentence(+a.sentence);

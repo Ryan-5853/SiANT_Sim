@@ -83,8 +83,31 @@ try {
         assert.ok((await contentOf('#attentionError')).includes(s.relative_angle_fp64.max_abs.toExponential(4)));
         await layout('kernels');
       }
+      assert.equal(c.queries.length,512);
+      for(const p of [0,3,126,129,255,256,383,384,510]){
+        await go('kernels',p);
+        const [batches,states,digest]=c.queries[p];
+        assert.equal(await page.locator('#attentionBlocks tbody tr').count(),1+Math.floor(p/128));
+        assert.equal(await page.locator('#attentionError table').count(),0);
+        assert.ok((await contentOf('#attentionError')).includes('该位置没有双精度复算数据'));
+        assert.ok((await contentOf('#kernelFacts')).includes(states+' 份头状态，'+batches+' 批'));
+        assert.ok((await contentOf('#kernelFacts')).includes('1,972,736 项'));
+        assert.ok((await page.locator('#kernelProof').textContent()).includes(digest));
+        assert.deepEqual(await page.locator('#attentionRange .kvcell strong').allTextContents(),
+          [0,128,256,384].map(start=>start<=p?Math.min(128,p+1-start)+' 行':'未读'));
+        await layout('kernels');
+      }
+      await page.locator('#kernelsRange').press('End');
+      assert.equal(await page.inputValue('#kernelsNum'),'511');
+      assert.ok(await page.locator('#kernels [data-step="1"]').isDisabled());
+      assert.equal(await page.locator('#attentionError tbody tr').count(),2);
+      await page.locator('#kernelsRange').press('Home');
+      assert.equal(await page.inputValue('#kernelsNum'),'0');
+      assert.ok(await page.locator('#kernels [data-step="-1"]').isDisabled());
     }
     await page.locator('#kernelProof summary').click();
+    await go('kernels',1);
+    assert.equal(await page.locator('#kernelProof details[open]').count(),1);
     await layout('kernels');
     await nav('ledger');
     for (const key of data.keys){
