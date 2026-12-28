@@ -1171,3 +1171,36 @@ taskset -c 9 nice -n 14 python3 -B tests/simulator/wave_gap.py \
 ```
 
 复核模式不重跑 512 个位置。要验证每一帧的原字节，须重新运行生成命令。`index.json` 的 `columns` 定义每个 `values` 向量的列顺序，`streams` 为按逻辑批次排列的含 CRC 双向原始工作帧串联摘要，均排除建链。`--check` 严格绑定生成该索引的原始 ELF。检查断言编入的 `__FILE__` 可能包含绝对源码路径，异目录构建即使源码一致，ELF 和索引也可能不同。独立重建时逐字节比较四份报告，再逐字段比对两个索引中除 `engine_sha256` 外的全部内容，分别登记两份 ELF 及其对应的原始索引，不能替换或重签旧索引。
+
+## D7 首板命令停等的离线取样核验
+
+[ack_samples.py](../../tests/simulator/ack_samples.py) 补充 [H723 §5](../STM32H723.md#5-上板标定交付物) 中命令往返到下一批可发之间的取样。原 `trace_audit.py` 校验既定合成轨迹，`wave_gap` 试验给每次成功应答施加假设的 Δ。本入口只检查离线观测的自洽性，不连接硬件、不规定板端日志格式、不生成成本表或调度选择阈值。当前结果只有合成样本。
+
+### 取样与时钟
+
+1. 一份输入对应一轮连续成功工作批次、一组固定条件和一个运行代。先分开单端与多端竞争、帧长、工作负载、缓存、中断、时钟、正式样本和留出轨迹，分别保留原始仪器数据和时钟校正依据。`conditions` 记录板号、硅版本、固件、构建、日期、缓存、中断、名义 `baud`、保守速率上界 `max_baud`、共同单调时基 `clock` 和每个时间标记的最大绝对误差 `error_ns`。使用同一时间原点的非负整数纳秒，误差应含时间量化、校时漂移及观测扰动。跨端点未对齐时不得填写相同 `clock`。
+2. `nodes` 为每个 MCU 给出 `endpoint`、`first_seq`、`last_seq`、独立的 `counter` 及 `max_hz`。`rows` 按请求首位升序排列，可交错并发。每行绑定同一 `run`、`source`、`role`，只接收 `attempts=1`。`wire` 保留完整 `request_hex`、`response_hex`，`tx_ns` 和 `rx_ns` 各记从首起始位到最后停止位结束的区间。按 [ISA §2](../ISA.md#2-传输帧) 检查长度、版本、CRC、指令头、运行代、连续序列和成功应答完整内容。实际物理耗时与 8N1 名义串行分列，按 `max_baud` 和时间误差检查不可能的短帧。建链、HALT、重传和故障单列保留，不能删除后拼接为一次连续成功采样。工具不校核指令操作数、内存、完整计划或仪器来源。
+3. `device` 可空。需要 DWT 时，在本节点收到完整请求后、开始应答前包围所测操作，记录同一 `counter` 的原始 32 位 `start` 和 `stop`。按模 2³² 求差。考虑相位，在外部处理时间加两倍误差后按 `max_hz` 向上取整所得周期上界必须小于一圈，且差值须大于零、不超过上界。仅给出本地周期，不能把各节点原始 DWT 当作对齐时间，不能将已包含在命令往返内的 CPU、WAIT 或 MDMA 时间再加一次。
+4. `host` 与 `wire` 必须同一时基。记收到成功应答末位为 A，`verified_ns` 为验收完成，`published_ns` 为真正对其他批次发布完成的时刻 P。`ack_activity` 在 [A,P) 中依序列出有观测依据的 `[类别,起点,终点]`，`local` 限端点独占的新增处理，`shared` 占用唯一共享主控，`queue` 与 `blocked` 为发布前排队与阻塞。空白自动记 `ack.unknown`。没有特定活动证据时给空数组，不能仅因串口空闲就标 `local`。
+5. 记同端点下一请求首位为 N。在这条**下一请求**的 `host` 中，`parents` 列出采样内其他 MCU 前驱的 `[endpoint,seq]`，`external_ready_ns` 记录其余前驱含 Fabric 和输入的最晚就绪，`port_ready_ns` 为端口重启后持续就绪的时刻。`backpressure_ns` 逐段列出 [A,N) 内发送受阻的实际半开区间，允许中途解除再阻塞。`dispatch_ns` 依次为可派发批次入队、共享主控开始、服务结束，入队必须晚于或等于本端 P 及所有前驱发布。单次派发服务须连续且与所有端点的共享服务互斥。空反压数组与时间零须有明确无阻塞或已就绪的依据。取样缺门控证据、端口多次重新初始化或多线程派发时不能套用此简化口径。
+
+### 如何读报告
+
+- 每个后继的 `after_previous.partition_ns` 对 [A,N) 取所有边界切片，同时存在的原因用 `+` 并列。只有这些互斥切片相加才等于 `gap_ns`。`publication_ns` 单独计算 P−A。`local_only_ns` 只累计明确的本地活动中未被前驱、端口或反压覆盖的片段，`local_overlap_ns` 是余下的有标记本地片段。它们不能直接给出消除某个环节后的端到端节省，排队或仲裁可能改变。`ack.unknown` 存在时保留已观测部分，若 A 与 P 同刻但时标误差非零，也标为未分辨。这两类过渡不给本地独占总量的区间，不参与本地分位数。
+- `host_queue_busy_ns` 由入队等待与实际共享服务区间求交，未解释部分另记 `host_queue_unattributed_ns`。等待其他前驱后到入队之间的空白为 `admission_unknown`。`first_eligible_ns` 与 `stable_eligible_ns` 分别给出第一次可发、持续可发的时刻，`ready_idle_ns` 累加已可发却未发出的时间，扣除中途新增的反压。不要把整段排队或重新使能费用回填到前述 Δ。
+- 物理间隙和发布间隙按两端时间误差给出保守区间。本地独占量另按活动片段和反压片段各两个边界、最晚前驱与端口合并的一个边界累计误差上限，再受本地总时长和发布间隙约束。`groups` 按端点及前后指令条数分组，取每端点去掉 `discard_per_endpoint` 次过渡后的样本，`median_twice` 除以 2 得中位数，P95 取升序第 ⌈0.95n⌉ 项。按手册建议每个固定点先预热 10 次，再取至少 100 次有效过渡，检查每项 `samples`。全无有效本地标记的指标为 `null`。
+- `synthetic` 与 `unverified_capture`、`characterization` 与 `holdout` 不得混入同一输入。`capture_sha256` 绑定原始文件字节，`--check` 从该文件重算并逐字节比较报告。标签与散列不证明物理来源或留出独立性，须另存采集链和分组依据。`fit_eligible` 与 `hardware_verified` 恒为假。
+
+### Linux 复核
+
+```sh
+python3 -B tests/simulator/ack_samples_test.py
+d=$(mktemp -d)
+python3 -B tests/simulator/ack_samples.py --example "$d/sample.json"
+python3 -B tests/simulator/ack_samples.py --input "$d/sample.json" --output "$d/report.json"
+python3 -B tests/simulator/ack_samples.py --input "$d/sample.json" --check "$d/report.json"
+```
+
+示例与报告均只写新文件。两端点的线间隙同为 100 µs，发布同为 60 µs。端点 0 暴露的本地处理为 60 µs，后续主控派发 40 µs。端点 1 的 60 µs 本地处理全与其他前驱、端口或反压重合，另有 10 µs 主控排队、20 µs 派发和 10 µs 可发空闲。排队的 10 µs 恰好由端点 0 服务覆盖，同时仍有反压，只计一次。
+
+合成输入 3,236 B，SHA-256 为 `c3dc90ecef0e8f64d0e90d3382e61e481ca1a5b4a223c82e8e6b240017b3b69f`。报告 4,225 B，SHA-256 为 `8c8db4f6c098529375b16fc636679240fc7ed4d5f1a2919bd06e13bcdf2eb8e2`。普通及 `-O` 模式各通过 11 项测试，含 250 条短时间线逐纳秒复算、10 次预热后 100 次合成过渡、DWT 回绕与相位、16 条指令、重复反压、零间隙、部分证据、共享服务冲突、报文与文件篡改。未执行新的模型长测。
