@@ -560,6 +560,23 @@ if(SIANT_REFERENCE_PYTHON)
     endif()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME integration.rebuild_cleanup
+        COMMAND "${Python3_EXECUTABLE}" -IB "${PROJECT_SOURCE_DIR}/tests/webui/rebuild-cleanup.py")
+    set_tests_properties(integration.rebuild_cleanup PROPERTIES LABELS "integration;offline;ui-jobs" TIMEOUT 60)
+    if(SIANT_NATIVE_ORACLE_PYTHON)
+        set(layer24_env "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;TOKENIZERS_PARALLELISM=false;HF_HUB_OFFLINE=1;TRANSFORMERS_OFFLINE=1")
+        add_test(NAME integration.layer24_guards
+            COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/test_layer24_intervention.py")
+        set_tests_properties(integration.layer24_guards PROPERTIES LABELS "p5;integration;reference"
+            ENVIRONMENT "${layer24_env}" TIMEOUT 120)
+        if(SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_RUNS AND SIANT_MODEL_DIR)
+            add_test(NAME integration.layer24_replay
+                COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/layer24_intervention.py"
+                    --images "${SIANT_MODEL_DIR}" --source "${SIANT_NATIVE_MODEL_SOURCE}" --runs "${SIANT_FEEDBACK_RUNS}")
+            set_tests_properties(integration.layer24_replay PROPERTIES LABELS "p5;integration;reference;model-assets"
+                ENVIRONMENT "${layer24_env}" TIMEOUT 600)
+        endif()
+    endif()
     add_test(NAME integration.generation_replay_guards
         COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_replay_smollm2_generation.py")
     add_test(NAME integration.native_phase_guards
