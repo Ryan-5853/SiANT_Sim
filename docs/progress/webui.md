@@ -136,6 +136,21 @@ node apps/manager/verify-evidence.mjs \
 - 成功时退出码为 0，标准输出只有一行 schema 为 `siant-evidence-check-v1` 的 JSON。`manifest_sha256`、`review_sha256`、`full_sha256` 分别对应 Host 清单、HAL 审核文件和 Full 参考。`attention_format` 可为 `original` 或 `shared`。`records`、`routes`、`segments`、`sessions` 分别为 218、24、216、8。`continuous` 按 `steady4x`、`steady8x` 排列，包含模型及通路、512 步、508 次选词、整程报告和核对回执摘要。`receipt_sha256` 即 Host 清单中该会话的 `review_sha256`。失败时退出码非零，原因写到标准错误。核对范围限于软件模拟，不能据此认定可部署或实板通过。
 - 2026-12-28 在 Linux 独立副本运行 `node --test tests/webui/verify-evidence.test.mjs`，两项通过。合成反例覆盖缺少整程、总数不变但独立通路缺失、错绑报告、回执和步数不一致、扩大硬件结论、缺失或重复参数。另在无 `node_modules` 的临时副本中将合成八路导出与 218 条合成 HAL 联合核对，逐项验证 312 个载荷路径和两路回执摘要。合成数据只进入独立测试，正式 CLI 正例等待正式两档及审核摘要。
 
+### 在浏览器中核对交付档案
+
+另用 [verify-delivery.mjs](../../tests/webui/verify-delivery.mjs) 做离线交付验收。命令沿用上述四个参数，使用管理台已安装的 ws、Playwright 和本机 Chromium 缓存。仅显式执行，常规 `*.test.mjs` 不会加入这项真实档案测试。
+
+```sh
+node tests/webui/verify-delivery.mjs \
+  --feedback "$runs" --host-archive "$bundle" \
+  --host-archive-sha256 "$HOST_ARCHIVE_SHA256" \
+  --hal-review-sha256 "$HAL_REVIEW_SHA256"
+```
+
+- 先执行独立核对，再以同一组输入启动只监听本机回环的管理服务。对照清单、原始审核索引和服务接口后，在浏览器中切换八个 Host 会话，并逐一选择六组模型、24 条通路的全部 218 条记录。两条整程均在 1440 和 320 像素宽度核对详情及对应的 Host 记录，检查双向跳转。
+- 独立段按模型、调度和 RX 分开计算。完整覆盖的通路为配对 F32 RX2、W4A8 RX2、W8A8 RX0，各含 37 条独立段，覆盖 512 个位置。其余 21 路各有五条独立段，覆盖九个位置。每条通路内部去重后总计 1,725 个位置，重叠 27 次。两条整程单独计数。核对位置 511 的默认选择、各边界和最后三个位置的筛选结果，避免把整程、同段和相邻段混为一条记录。
+- 成功时输出原核对结果加 `browser` 字段的一行 JSON。退出时关闭 Chromium、回环服务和内存数据库。不产生截图或持久任务库。2026-12-28 单核临时验证中，合成的八路 Host 和 218 条记录通过浏览器检查，另用独立校验函数载入真实 217 条中间记录并逐项复查页面，两轮分别约 12 秒、11 秒，数据库写入均为零。另以合成接口核对全部 218 条记录，更改一条 MCU 帧数后按预期拒绝。两轮浏览器测试只核实页面行为，未替代完整交付命令的正式验收。正式入口没有阶段预览或自选信任摘要的选项。
+
 ## UI1 · 四板五节点
 
 - 集群 LAB-01 全部为合成观测。B01 有两个槽位，另三板各一颗。按整板和节点合并选中集合，基于稳定目标 ID 去重。支持搜索、状态筛选、版本差异、单颗详情、按需刷新和原始字段查询。MCU 03 仅保留历史 REPORT，串口用途未知，禁止自动探测。MCU 04 显示模拟故障。温度、缺失的运行版本如实留空。

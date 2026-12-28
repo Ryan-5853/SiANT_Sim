@@ -75,14 +75,18 @@ export function verifyEvidence({ feedback, hostArchive, hostArchiveSha256, halRe
     ...deliveryCounts(archive, host) };
 }
 
+export function parseEvidenceArgs(args = process.argv.slice(2)) {
+  const keys = ['feedback', 'host-archive', 'host-archive-sha256', 'hal-review-sha256'];
+  const options = Object.fromEntries(keys.map(name => [name, { type: 'string', multiple: true }]));
+  const { values } = parseArgs({ args, options });
+  for (const key of keys) requireEvidence(values[key]?.length === 1, '--' + key + ' 必须指定且只出现一次');
+  const [feedback, hostArchive, hostArchiveSha256, halReviewSha256] = keys.map(key => values[key][0]);
+  return { feedback, hostArchive, hostArchiveSha256, halReviewSha256 };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const keys = ['feedback', 'host-archive', 'host-archive-sha256', 'hal-review-sha256'];
-    const options = Object.fromEntries(keys.map(name => [name, { type: 'string', multiple: true }]));
-    const { values } = parseArgs({ options });
-    for (const key of keys) requireEvidence(values[key]?.length === 1, '--' + key + ' 必须指定且只出现一次');
-    const [feedback, hostArchive, hostArchiveSha256, halReviewSha256] = keys.map(key => values[key][0]);
-    console.log(JSON.stringify(verifyEvidence({ feedback, hostArchive, hostArchiveSha256, halReviewSha256 })));
+    console.log(JSON.stringify(verifyEvidence(parseEvidenceArgs())));
   } catch (error) {
     console.error('交付核对失败，' + error.message);
     process.exitCode = 1;
