@@ -33,6 +33,26 @@ class Design(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan.selected(scores)
 
+    def test_disjoint_splits_and_reuse(self):
+        partitions = {"samples": (8, 74), "holdout": (24, 284), "calibration": (24, 306), "selection": (12, 129)}
+        ids = {}
+        index = 100
+        for name, (count, size) in partitions.items():
+            lengths = [size//count + int(i < size % count) for i in range(count)]
+            ids[name] = [[index+i]*(length+1) for i, length in enumerate(lengths)]
+            index += count
+        first = plan.lock.PROMPT + [7042, 30]
+        ids["samples"][1].extend([101]*(len(ids["samples"][0])-len(first)))
+        ids["samples"][0] = first
+        self.assertEqual(plan.overlap(ids), dict(sentences=0, equal_inputs=0, longest_common_token_span=0))
+        shared = ids["selection"][0]
+        self.assertEqual(len(shared), len(ids["holdout"][-1]))
+        ids["holdout"][-1] = shared[:-1] + [0]
+        self.assertEqual(plan.overlap(ids)["equal_inputs"], 1)
+        ids["holdout"][-1] = shared
+        with self.assertRaisesRegex(ValueError, "reused sentence"):
+            plan.overlap(ids)
+
     def test_token_weighting_and_alignment(self):
         digest = "a"*64
         def record(labels, divergence=None):
