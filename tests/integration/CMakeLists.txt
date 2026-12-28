@@ -312,23 +312,59 @@ endif()
 add_test(NAME integration.quality_guards
     COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_quality_audit.py")
 set_tests_properties(integration.quality_guards PROPERTIES LABELS "p5;p6;integration;offline" TIMEOUT 30)
+add_test(NAME integration.quality_restore_guards
+    COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_quality_restore.py")
+set_tests_properties(integration.quality_restore_guards PROPERTIES LABELS "p5;p6;integration;offline" TIMEOUT 30)
+
+# A corpus, older reports and six images may be restored independently of SIANT_MODEL_DIR.
+set(SIANT_QUALITY_MODELS "" CACHE PATH "Root with the D5 source, images, calibration and historical reports")
 set(SIANT_QUALITY_REPORT "" CACHE FILEPATH "Optional fixed and held-out SmolLM2 metrics")
-if(SIANT_QUALITY_REPORT)
-    if(NOT SIANT_MODEL_DIR)
-        message(FATAL_ERROR "SIANT_QUALITY_REPORT needs SIANT_MODEL_DIR and its sibling calibration profiles")
+if(SIANT_QUALITY_REPORT AND NOT SIANT_QUALITY_MODELS)
+    message(FATAL_ERROR "SIANT_QUALITY_REPORT requires an explicit SIANT_QUALITY_MODELS root")
+endif()
+if(SIANT_QUALITY_MODELS)
+    set(restore_args --models "${SIANT_QUALITY_MODELS}")
+    if(SIANT_QUALITY_REPORT)
+        list(APPEND restore_args --report "${SIANT_QUALITY_REPORT}")
     endif()
-    get_filename_component(quality_models "${SIANT_MODEL_DIR}" DIRECTORY)
-    set(quality_args --models "${quality_models}" --sha256 "f6233e7d1a0d7f2c6a354c0919161bc3de49932633a7c634706c4add1ce23d5b")
+    add_test(NAME integration.quality_restore
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_quality_restore.py" ${restore_args})
+    set_tests_properties(integration.quality_restore PROPERTIES LABELS "p5;p6;integration;model-assets"
+        FIXTURES_SETUP quality_inputs TIMEOUT 120)
+endif()
+if(SIANT_QUALITY_REPORT)
+    set(quality_args --models "${SIANT_QUALITY_MODELS}" --sha256 "f6233e7d1a0d7f2c6a354c0919161bc3de49932633a7c634706c4add1ce23d5b")
     add_test(NAME integration.quality_archive
         COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_quality_audit.py"
             --check "${SIANT_QUALITY_REPORT}" ${quality_args})
-    set_tests_properties(integration.quality_archive PROPERTIES LABELS "p5;p6;integration;model-assets" TIMEOUT 120)
+    set_tests_properties(integration.quality_archive PROPERTIES LABELS "p5;p6;integration;model-assets"
+        FIXTURES_REQUIRED quality_inputs FIXTURES_SETUP quality_report TIMEOUT 120)
     if(SIANT_NATIVE_ORACLE_PYTHON)
         add_test(NAME integration.quality_replay
             COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/test_quality_audit.py" --replay ${quality_args})
         set_tests_properties(integration.quality_replay PROPERTIES LABELS "p5;p6;integration;model-assets"
             ENVIRONMENT "OMP_NUM_THREADS=2;MKL_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;HF_HUB_OFFLINE=1;TRANSFORMERS_OFFLINE=1;TOKENIZERS_PARALLELISM=false"
-            TIMEOUT 2400 RUN_SERIAL TRUE)
+            FIXTURES_REQUIRED quality_report TIMEOUT 2400 RUN_SERIAL TRUE)
+    endif()
+endif()
+
+if(SIANT_REFERENCE_PYTHON)
+    set(sampling "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/test_smollm2_run.py")
+    set(sampling_env "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;TOKENIZERS_PARALLELISM=false")
+    add_test(NAME integration.sampling_guards COMMAND ${sampling})
+    set_tests_properties(integration.sampling_guards PROPERTIES LABELS "p5;integration;reference"
+        ENVIRONMENT "${sampling_env}" TIMEOUT 60)
+    if(SIANT_MODEL_DIR)
+        add_test(NAME integration.sampling_runs
+            COMMAND ${sampling} --images "${SIANT_MODEL_DIR}" --simulator "${simulator}")
+        set_tests_properties(integration.sampling_runs PROPERTIES LABELS "p5;integration;model-assets"
+            ENVIRONMENT "${sampling_env}" TIMEOUT 600)
+    endif()
+    if(SIANT_FEEDBACK_RUNS AND SIANT_QUALITY_MODELS)
+        add_test(NAME integration.sampling_history
+            COMMAND ${sampling} --historical "${SIANT_FEEDBACK_RUNS}/d4273f8" --models "${SIANT_QUALITY_MODELS}")
+        set_tests_properties(integration.sampling_history PROPERTIES LABELS "p5;integration;model-assets"
+            ENVIRONMENT "${sampling_env}" TIMEOUT 600)
     endif()
 endif()
 if(SIANT_NATIVE_ORACLE_PYTHON AND SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_RUNS AND SIANT_CONTEXT_GREEDY_DIR)

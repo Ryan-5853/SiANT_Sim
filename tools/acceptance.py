@@ -208,6 +208,8 @@ def execute(args, output, work, ui):
                     "integration.irq19", "p6.wave_overlap", "integration.wave_guards",
                     "integration.wave_archive", "integration.wave_replay",
                     "integration.sequential_guards", "integration.sequential_archive", "integration.sequential_replay",
+                    "integration.quality_restore_guards", "integration.quality_restore",
+                    "integration.sampling_guards", "integration.sampling_history", "integration.sampling_runs",
                     "integration.quality_guards", "integration.quality_archive", "integration.quality_replay",
                     "integration.ordered_replay",
                     "integration.double_archive", "integration.double_replay",
