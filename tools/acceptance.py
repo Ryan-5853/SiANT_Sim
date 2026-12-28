@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
+import time
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -106,6 +108,78 @@ def reconcile(inventory, report, web):
     return totals
 
 
+class CommandScope:
+    """Own only the children of the dedicated, single-threaded Linux CLI process."""
+    def __init__(self):
+        import ctypes
+        # A test or a browser may start its own session. Orphans from these tests
+        # must come back to this process before we can discard its private build.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+        self.children = Path("/proc/thread-self/children")
+        self.children.read_text()
+        self.requested = None
+        for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, self.request)
+
+    def request(self, signum, _frame):
+        # Never unwind a Popen constructor or interrupt TemporaryDirectory cleanup.
+        self.requested = self.requested or signum
+
+    def finish(self):
+        """Reap a stopped command, including detached workers adopted as it exits."""
+        start = time.monotonic()
+        sent = set()
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if pid:
+                sent.discard(pid)
+                continue
+            elapsed = time.monotonic()-start
+            if elapsed > 5:
+                raise RuntimeError("test workers still running after cancellation")
+            for ident in self.children.read_text().split():
+                # Check parentage with waitpid, not a system-wide process search.
+                # No other thread reaps this child between the check and signal.
+                pid = int(ident)
+                try:
+                    if os.waitpid(pid, os.WNOHANG)[0]:
+                        sent.discard(pid)
+                        continue
+                    if pid not in sent:
+                        os.kill(pid, signal.SIGTERM)
+                        sent.add(pid)
+                    elif elapsed >= 1:
+                        os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, ChildProcessError):
+                    continue
+            time.sleep(.025)
+        if self.requested:
+            raise SystemExit(128+self.requested)
+
+    def run(self, command, **kwargs):
+        if self.requested:
+            self.finish()
+        child = subprocess.Popen(command, start_new_session=True, **kwargs)
+        try:
+            while not self.requested:
+                try:
+                    return child.wait(timeout=.15)
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            # Reap helpers before allowing the next step to use the workspace.
+            try:
+                self.finish()
+            finally:
+                child.poll()
+
+
 def run(args):
     require(sys.platform == "linux", "Linux required")
     preset = args.preset
@@ -119,8 +193,15 @@ def run(args):
     # Retain receipts and failure logs outside the optional scratch area.
     # Only a private, newly created directory is managed by TemporaryDirectory.
     scope = TemporaryDirectory(dir=output, prefix="work-") if args.compact else nullcontext(output)
+    manager = getattr(args, "manager", None)
     with scope as work:
-        summary = execute(args, output, Path(work), ui)
+        try:
+            summary = execute(args, output, Path(work), ui)
+        finally:
+            if manager is not None:
+                manager.finish()
+    if manager is not None and manager.requested:
+        raise SystemExit(128+manager.requested)
     if args.compact:
         summary["compact"] = True
     emit(output/"acceptance.json", summary)
@@ -150,9 +231,11 @@ def execute(args, output, work, ui):
     def step(name, command):
         print(name, flush=True)
         with (output/(name+".log")).open("xb") as log:
-            result = subprocess.run(command, cwd=src, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=subprocess.STDOUT)
-        require(result.returncode == 0, f"{name} failed ({result.returncode}), see {output}/{name}.log")
+            options = dict(cwd=src, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            manager = getattr(args, "manager", None)
+            code = (manager.run(command, **options) if manager is not None else
+                    subprocess.run(command, **options).returncode)
+        require(code == 0, f"{name} failed ({code}), see {output}/{name}.log")
 
     git = ["git", "-C", str(ROOT)]
     require((ROOT/".git").exists(), "run from a local SiANT Git checkout")
@@ -227,7 +310,7 @@ def execute(args, output, work, ui):
                     "integration.quality_restore_guards", "integration.quality_restore",
                     "integration.sampling_guards", "integration.sampling_history", "integration.sampling_runs",
                     "integration.quality_guards", "integration.quality_archive", "integration.quality_replay",
-                    "integration.offline_review_guards",
+                    "integration.acceptance_cancel", "integration.offline_review_guards",
                     "p5.attention_all_probe", "integration.quant_attention_all_guards", "integration.quant_attention_all",
                     "p5.attention_probe", "integration.quant_attention_guards", "integration.quant_attention",
                     "p5.quant_probe", "integration.quant_projection_guards", "integration.quant_projection",
@@ -264,6 +347,9 @@ if __name__ == "__main__":
     p.add_argument("--inputs", type=Path, help="override configs/acceptance/linux-lab.json with a trusted local map")
     p.add_argument("--rebuild", action="store_true", help="also run three serial Linux CubeMX generation tests")
     try:
-        run(p.parse_args())
-    except (OSError, ValueError, KeyError, TypeError, ET.ParseError, subprocess.SubprocessError) as exc:
+        args = p.parse_args()
+        require(sys.platform == "linux", "Linux required")
+        args.manager = CommandScope()
+        run(args)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, ET.ParseError, subprocess.SubprocessError) as exc:
         sys.exit(f"acceptance: {exc}")

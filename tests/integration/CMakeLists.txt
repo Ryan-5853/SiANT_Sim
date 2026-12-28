@@ -5,6 +5,12 @@ set(simulator "${CMAKE_BINARY_DIR}/bin/siant-sim")
 set(suite "${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(SIANT_GIT_PROGRAM git)
+    if(SIANT_GIT_PROGRAM)
+        add_test(NAME integration.acceptance_cancel
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_acceptance_cancel.py")
+        set_tests_properties(integration.acceptance_cancel PROPERTIES LABELS "integration;offline" TIMEOUT 90)
+    endif()
     add_test(NAME integration.offline_review_guards
         COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_offline_review.py")
     set_tests_properties(integration.offline_review_guards PROPERTIES LABELS "integration;offline" TIMEOUT 30)
