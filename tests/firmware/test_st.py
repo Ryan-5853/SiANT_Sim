@@ -65,6 +65,46 @@ class Vendor(unittest.TestCase):
                 self.assertEqual(table[pin]["package_pin"], number)
                 self.assertEqual(table[pin]["af"], "GPIO_AF7_USART3")
 
+    def test_reserved_uart_options_are_not_assignments(self):
+        # Both automatic and explicit assignment, including a user-provided
+        # label that happens to have the same spelling as an internal owner.
+        path = ROOT/"configs/targets/node0.json"
+        target = json.loads(path.read_bytes())
+        board = json.loads((path.parent/target["board"]).read_bytes())
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/"firmware.json").write_bytes((path.parent/target["firmware"]).read_bytes())
+            target.update(board="board.json", firmware="firmware.json")
+            (base/"target.json").write_text(json.dumps(target))
+            board["command"]["rx"]["pin"] = "auto"
+            for name in ("led", "command.tx"):
+                board["reserved_pins"] = {"PC10": name, "PD9": "console.rx"}
+                (base/"board.json").write_text(json.dumps(board))
+                raw = subprocess.check_output([CLI, "verify-st", "--vendor-root", VENDOR,
+                                               "--target", base/"target.json"])
+                report = json.loads(raw)
+                pins = report["pin_table"]
+                chosen = {pin: item["signal"] for pin, item in pins.items()
+                          if item["selected"] and item["signal"].startswith("USART3_")}
+                self.assertEqual(chosen, {"PD8": "USART3_TX", "PB11": "USART3_RX"})
+                for pin, owner in board["reserved_pins"].items():
+                    self.assertEqual(report["resources"]["pins"][pin], owner)
+                    self.assertFalse(pins[pin]["selected"])
+                blocked = [p["blocked_by"] for p in report["data_candidates"]["pin_options"] if p["pin"] == "PC10"]
+                self.assertEqual(blocked, [name])
+
+    def test_uart_claim_must_match_assignment(self):
+        mcu, gpio, _ = read_db(VENDOR)
+        for tx in ("PD8", "PB10", "PC10"):
+            for rx in ("PD9", "PB11", "PC11"):
+                r = candidate(dict(tx_pin=tx, rx_pin=rx))["resources"]
+                table = pins(mcu, gpio, r)
+                self.assertEqual({p for p, item in table.items()
+                                  if item["selected"] and item["signal"].startswith("USART3_")}, {tx, rx})
+                r["pins"][tx] = "led"
+                with self.assertRaises(Invalid):
+                    pins(mcu, gpio, r)
+
     def test_wrong_irq_and_af_are_detected(self):
         mcu, gpio, _ = read_db(VENDOR)
         r = candidate(dict(tx_pin="PC10", rx_pin="PC11", rx_stream=7, uart_source="PCLK1"))["resources"]

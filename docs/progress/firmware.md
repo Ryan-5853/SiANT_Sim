@@ -1358,3 +1358,21 @@ python3 -I -B -S tests/firmware/port/test_recover19.py \
 以上试验沿用前文的 Linux H723ZE 归档和工具，`$full` 表示 canonical W4A8 Full 原始档目录。普通引擎限已核验的 Unix Makefiles 或 Ninja Release 构建。使用新目录，输出 `summary.json`、`evidence.json` 和 `checkpoints.bin`。将 `--output` 换为 `--verify` 可用相同来源重新运行并逐字节核对。只在临时目录链接测试 ELF，退出即清理。
 
 这些试验不提供量产身份、租约撤销协议、故障后的实物重建策略、真实上电复位或掉电取证。中断仍由模型按向量投递，未测实际异常压栈、抢占、链路抖动、板上功耗或带宽，不能用宿主运行耗时推算芯片性能。测试结果无部署或 Host 放行资格。
+
+### UART 引脚归属和完整 DMAMUX 请求号
+
+原 `verify-st` 的 `pin_table[引脚].selected` 曾把所有有占用者的 USART3 候选都算作本串口已选。现在该字段根据实际解析出的 RX/TX 引脚设置，同时核对 `resources.pins` 中的占用者。保留标签本身不能选中 USART 引脚。已验证三种收脚和三种发脚的九个组合、保留标签与内部名称重名、自动择脚、错误占用者。默认 node0 和样例 .ioc 的 `verify-st` 输出与修正前逐字节一致。
+
+`tests/firmware/test_routes_exact.py` 在 Linux 重建旧 `test_routes.py` 的全部镜像和观察值，再独立核对寄存器。原夹具和历史快照不变。已验证的 Linux v3 归档重建出原 `summary.json` 和 `snapshots.json`，后者 SHA-256 为 `899b9cab1c918229bda5e3cae4bcf5394ed4e28fad53650993342477b3fdc548`。用 `--reference` 可强制逐字节比较这两份旧文件。省略它也会完整重建。新目录额外保存 `exact.json`，含候选、观察阶段、实选信号、按故障分类的拒绝计数和读取程序摘要。
+
+- H723 的 `DMAMUX_CxCR_DMAREQ_ID` 在固定 CMSIS 头文件中为 `0xff`。旧观察结果有完整寄存器，原局部检查使用了低七位。当前审查读取全部八位，两个有效通道必须分别为 45 和 46，其他 14 路必须为零，本实验不启用同步和事件功能。每个阶段分别把请求号 45 改为 173、46 改为 174，72 个反例全部拒绝。
+- 固定封装 XML 与 GPIO 数据库给出 6 个 USART3 和 61 个 OCTOSPIM 复用候选。检查 MODER、AFR 和实选端口时钟，禁止额外映射同信号，包括 PC10 AF9 的 IO1 与 PC11 AF9 的 NCS。标为 `_C` 的候选用于检测潜在冲突，其模拟开关和物理连通性仍待查证。
+- HAL 观察覆盖 GPIO A–G。原生观察只捕获 A–D，另要求 E–G 的时钟均关闭，不推断其寄存器值。12 个镜像共 36 个观察阶段，在副本逐项激活额外映射、去掉原映射、修改请求号和门控等，2,644 个反例全部拒绝。没有修改设备、引脚配置或原始快照。
+
+```sh
+python3 -I -B -S tests/firmware/test_routes_exact.py \
+  --st-root "$st" --suite "$suite" --wheel "$wheel" \
+  --reference "$routes" --output "$b/exact-routes"
+```
+
+`$routes` 为原始路由检查的两份 JSON 所在目录。设置 `SIANT_FW_ST_ROOT`、`SIANT_H723_SUITE` 和 `SIANT_FW_UNICORN_WHEEL` 即可运行独立 CTest `firmware.routes_exact`。该测试沿用 Linux 归档并在本地私有目录编译和执行模型，不重新启动 CubeMX。结论仅适用于指定归档、固定实验接线和合成 MMIO。

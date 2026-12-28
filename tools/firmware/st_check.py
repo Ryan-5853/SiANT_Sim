@@ -66,11 +66,16 @@ def pins(mcu, gpio, resources):
             af = gpio.findtext(path)
             require(af == "GPIO_AF7_USART3", pin + ".af")
             item["af"] = af
+            # A reserved pin can have a user-supplied owner, even the same
+            # label as an internal owner. Only the actual UART chooses a pad.
+            direction = signal.removeprefix("USART3_").lower()
+            item["selected"] = resources["uart"][direction]["pin"] == pin
         evidence[pin] = item
     for direction in ("tx", "rx"):
         entry = resources["uart"][direction]
         pin = entry["pin"]
-        require(pin in PINS[direction] and entry["af"] == 7 and evidence[pin]["selected"], pin)
+        require(pin in PINS[direction] and entry["af"] == 7 and evidence[pin]["selected"]
+                and resources["pins"].get(pin) == "command." + direction, pin)
     return evidence
 
 

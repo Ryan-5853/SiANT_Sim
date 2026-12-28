@@ -113,6 +113,12 @@ if(SIANT_FW_UNICORN_WHEEL)
            "${CMAKE_CURRENT_SOURCE_DIR}/test_routes.py" --wheel "${SIANT_FW_UNICORN_WHEEL}" ${siant_route_extras})
   set_tests_properties(firmware.routes PROPERTIES LABELS "${siant_route_labels}" TIMEOUT 420 PROCESSORS 2
                        ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
+  if(SIANT_H723_SUITE)
+    add_test(NAME firmware.routes_exact COMMAND "${Python3_EXECUTABLE}" -I -B -S
+             "${CMAKE_CURRENT_SOURCE_DIR}/test_routes_exact.py" --wheel "${SIANT_FW_UNICORN_WHEEL}" ${siant_route_extras})
+    set_tests_properties(firmware.routes_exact PROPERTIES LABELS "${siant_route_labels}" TIMEOUT 450 RUN_SERIAL TRUE
+                         ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
+  endif()
   set(siant_clock_extras "")
   set(siant_clock_labels "firmware;offline;fw-build;fw-boot;fw-clock")
   if(SIANT_FW_ST_ROOT)
