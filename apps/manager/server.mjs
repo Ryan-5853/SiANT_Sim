@@ -119,11 +119,15 @@ export function createManager({
         throw new Problem(404, 'NO_FEEDBACK', '没有此项生成记录');
       }
       if (path === '/api/v1/simulation' || path.startsWith('/api/v1/simulation/')) {
-        if (path === '/api/v1/simulation') return json(res, reports.index);
+        // All snapshots, including nested pages, are immutable for this manager's lifetime.
+        const snapshot = data => json(res, { ...data, service_id: cluster.serviceId });
+        if (path === '/api/v1/simulation') {
+          return reports.index.available ? snapshot(reports.index) : json(res, reports.index);
+        }
         const run = /^\/api\/v1\/simulation\/runs\/([a-z0-9-]{1,48})$/.exec(path);
-        if (run && reports.runs.has(run[1])) return json(res, reports.runs.get(run[1]));
+        if (run && reports.runs.has(run[1])) return snapshot(reports.runs.get(run[1]));
         const key = path.slice('/api/v1/simulation/'.length);
-        if (reports.extras.has(key)) return json(res, reports.extras.get(key));
+        if (reports.extras.has(key)) return snapshot(reports.extras.get(key));
         throw new Problem(404, 'NO_RUN', '没有此项离线报告');
       }
       if (path === '/api/v1/firmware/cubemx-report') {

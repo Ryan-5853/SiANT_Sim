@@ -315,14 +315,19 @@ function costPanel(profile, defaults, fit = false) {
 }
 
 function sourceLabel(data) {
-  const fit = data.kind === 'calibration';
-  const experimental = data.kind === 'qwen';
+  const fit = data?.kind === 'calibration';
+  const experimental = data?.kind === 'qwen';
   const owner = experimental ? 'siant-qwen' : fit ? 'siant-fit' : 'siant-sim';
   $('#report-owner').textContent = owner;
   $('#report-foot').textContent = owner + ' · 只读报告';
   $('#source').textContent = fit ? '校准 · 只读' : '仿真 · 只读';
   $('#simulation-view h1').textContent = fit ? '成本校准' : '仿真结果';
   $('[data-scroll="simulation-view"]').textContent = fit ? '样本摘要' : '运行摘要';
+  if (!data) {
+    $('#simulation-view .page-heading p').textContent = '仿真归档 · 来源待核对';
+    $('#side-source').textContent = 'siant-sim · 只读报告';
+    return;
+  }
   if (experimental) {
     $('#side-source').textContent = 'Qwen · 扩展实验';
     $('#simulation-view h1').textContent = 'Qwen 文本实验';
@@ -444,7 +449,11 @@ function showComparison(report, data, api, current) {
   report.append(chart, detail);
 }
 
-export async function showSimulation(api, current) {
+let readRevision = 0;
+
+export async function showSimulation(request, active) {
+  const revision = ++readRevision;
+  const current = () => revision === readRevision && active();
   const report = $('#simulation-report');
   const connection = $('#connection');
   const reload = $('#read-report');
@@ -453,9 +462,28 @@ export async function showSimulation(api, current) {
   connection.textContent = '读取中';
   $('#simulation-nav').hidden = true;
   report.replaceChildren();
+  sourceLabel(null);
   try {
-    const data = await api('/simulation');
+    const data = await request('/simulation');
     if (!current()) return;
+    // IDs, virtual times and even interval counts can recur in unrelated runs.
+    // Bind every lazy read to this index, including reads nested inside a run.
+    const api = async path => {
+      let result;
+      try { result = await request(path); }
+      catch (error) { if (error.code !== 'NO_RUN') throw error; }
+      if (!current()) throw new Error();
+      if (typeof data.service_id === 'string' && data.service_id && result?.service_id === data.service_id) return result;
+      ++readRevision;
+      const focused = report.contains(document.activeElement);
+      sourceLabel(null);
+      $('#simulation-nav').hidden = true;
+      connection.classList.remove('connected');
+      connection.textContent = '来源待核对';
+      report.replaceChildren(el('p', 'panel run-empty', '无法确认详情与总览来自同一次载入，请重读摘要。'));
+      if (focused) reload.focus();
+      throw new Error();
+    };
     sourceLabel(data);
     if (data.available) {
       $('[data-scroll="run-detail"]').hidden = !['comparison', 'design'].includes(data.kind);

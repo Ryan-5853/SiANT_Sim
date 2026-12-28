@@ -18,6 +18,8 @@ test('round selector serves independent integer-nanosecond tracks and a compact 
     const url = base + '/rounds/' + i;
     const r = await (await fetch(url)).json();
     const timeline = await (await fetch(url + '/timeline')).json();
+    assert.equal(r.service_id, index.service_id);
+    assert.equal(timeline.service_id, index.service_id);
     assert.equal(r.repetition, i);
     assert.equal(timeline.sim_time_ns, i * 100000000);
     const first = timeline.tracks[0];

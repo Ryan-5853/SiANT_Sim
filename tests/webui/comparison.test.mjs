@@ -57,9 +57,11 @@ test('only registered run IDs can be read, nothing from the comparison drives a 
   t.after(() => service.stop());
   const url = base + '/api/v1/simulation';
   const result = await (await fetch(url)).json();
+  assert.equal(result.service_id, service.cluster.serviceId);
   assert.equal(result.results.length, 8);
   for (const item of result.results) {
     const r = await (await fetch(url + '/runs/' + item.id)).json();
+    assert.equal(r.service_id, result.service_id);
     assert.equal(r.id, item.id);
     assert.equal(r.sim_time_ns, item.sim_time_ns);
   }

@@ -1,7 +1,7 @@
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { fixture } from './report-fixture.mjs';
 
-export function sweep(t, details = true) {
+export function sweep(t, details = true, ddrWait = 50000) {
   const { directory, manifest, result } = fixture(t);
   unlinkSync(directory + '/manifest.json');
   unlinkSync(directory + '/result.json');
@@ -24,7 +24,7 @@ export function sweep(t, details = true) {
         windows_per_node: pipeline ? 2 : 1, window_count: windows, window_budget_bytes: windows * 65536,
         macs: 4096 ** 2, gemv_calls: 256, command_bytes: 1000, control_bytes: 5000,
         request_frames: 500, response_frames: 500, ddr_read_bytes: 16826400, ddr_write_bytes: 16384,
-        ddr_busy_ns: 60000000, ddr_wait_ns: 50000, control_busy_ns: 5600, control_wait_ns: 0,
+        ddr_busy_ns: 60000000, ddr_wait_ns: ddrWait, control_busy_ns: 5600, control_wait_ns: 0,
         cpu_busy_ns: time * node_count / 4, dma_busy_ns: time * node_count / 2, overlap_ns: 0,
         wait_ns: 0, window_occupancy_fraction: 0.5, max_axi_bytes: 65536, max_dtcm_bytes: 4096,
         ddr_utilization: 60000000 / time, cpu_utilization: 0.25, dma_utilization: 0.5,

@@ -582,6 +582,60 @@ test('resource timeline keeps round identity, exact intervals and keyboard navig
   assert.equal(await page.locator('.event-detail').count(), 0);
 });
 
+test('restarting with a same-name simulation cannot mix the old comparison with new details', async t => {
+  // Both archives are valid in isolation and reuse every ID and virtual duration.
+  const a = sweep(t), b = sweep(t, true, 2500000);
+  const { page, base, restart } = await open(t, 390, 844, a.directory, '/#/simulation');
+  const wait = page.locator('.pair-line').filter({ hasText: 'DDR 累计等待' }).locator('.picked');
+  await page.locator('#run-detail .run-meta').waitFor();
+  assert.equal(await wait.innerText(), '0.050 ms');
+  assert.equal(await restart({ simulation: b.directory }), base);
+  await page.locator('[data-run="serial-1"]').press('Enter');
+  await page.locator('#run-detail .run-meta, #simulation-report > .run-empty').first().waitFor();
+  assert.equal(await page.locator('#sim-traffic').count(), 0);
+  assert.equal(await page.locator('.compare-cost').count(), 0);
+  assert.match(await page.locator('#simulation-report').innerText(), /重读摘要/);
+  assert.equal(await page.locator('#connection.connected').count(), 0);
+  assert.ok(await page.locator('#read-report').evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Enter');
+  await page.locator('#run-detail .run-meta').waitFor();
+  assert.equal(await wait.innerText(), '2.500 ms');
+  await page.locator('[data-run="serial-1"]').press('Enter');
+  await page.locator('.run-meta h2').filter({ hasText: 'serial-1' }).waitFor();
+  assert.match(await page.locator('#sim-traffic').innerText(), /2\.500\s+ms/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test('a late timeline from a replaced service cannot invalidate a newer reread', async t => {
+  const { page, restart } = await open(t, 1240, 840, rounds(t).directory, '/#/simulation');
+  const toggle = page.locator('#sim-timeline summary');
+  await toggle.waitFor();
+  await restart({ simulation: rounds(t).directory });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const timeline = '**/api/v1/simulation/timeline';
+  await page.route(timeline, async route => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const pending = page.waitForRequest(timeline);
+  const late = page.waitForResponse(timeline);
+  await toggle.press('Enter');
+  await pending;
+  try {
+    await page.locator('#read-report').press('Enter');
+    await page.locator('#sim-timeline:not([open]) summary').waitFor();
+  } finally {
+    release();
+  }
+  await (await late).finished();
+  await toggle.press('Enter');
+  await page.locator('.timeline-board').waitFor();
+  assert.equal(await page.locator('#connection.connected').count(), 1);
+  assert.equal(await page.locator('.round-picker select').inputValue(), '3');
+});
+
 test('comparison switches among eight diagnostics without mixing selected resources', async t => {
   const real = process.env.SIANT_WEBUI_COMPARISON;
   const { page, service } = await open(t, 1440, 960, real || sweep(t).directory, '/#/simulation');
