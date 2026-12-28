@@ -56,6 +56,7 @@ class Decoder(unittest.TestCase):
         return run
 
     def config(self):
+        self.partial_outputs()
         self.ex["model"] = "missing/manifest.json"
         self.assertIn("model:", self.invoke(2)["error"])
         # The final position can produce one ID but cannot consume it.
@@ -157,6 +158,82 @@ class Decoder(unittest.TestCase):
         self.hw["command"]["max_records"] = 7
         self.assertIn("max_records", self.invoke(2, schedule="paired")["error"])
 
+    def partial_outputs(self):
+        from siant_decoder import pending_outputs
+
+        output = self.root / "stream"
+        output.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "truncated native output"):
+            with pending_outputs(output) as stage:
+                (stage / "batches.jsonl").write_bytes(b"{}\n")
+                (stage / "validation.json").write_bytes(b'{"steps":[')
+                self.assertFalse((output / "validation.json").exists())
+                raise RuntimeError("truncated native output")
+        self.assertEqual(list(output.iterdir()), [])
+
+        # Simulate another writer reaching the output directory while
+        # the native process is still running. Never remove its file.
+        sentinel = output / "validation.json"
+        with self.assertRaises(FileExistsError):
+            with pending_outputs(output) as stage:
+                for name in ("plan.json", "result.json", "validation.json"):
+                    (stage / name).write_bytes(b"{}")
+                sentinel.write_bytes(b"keep me")
+        self.assertEqual(list(output.iterdir()), [sentinel])
+        self.assertEqual(sentinel.read_bytes(), b"keep me")
+
+    def truncated_native(self):
+        from runpy import run_path
+        from siant_decoder import run_decoder
+
+        # Use the normal image verifier. Only the native child is replaced
+        # with a process returning EOF or a torn JSON record, both exit 0.
+        save = run_path(str(BINARY))["save"]
+        for i, source in enumerate(("pass", "print('{')")):
+            folder = self.root / f"truncated {i}"
+            folder.mkdir()
+            manifest = dict(experiment=dict(self.ex, trace=True), hardware=self.hw)
+            with self.assertRaises(RuntimeError):
+                run_decoder(folder, Path(self.ex["model"]), manifest,
+                            lambda *_: [sys.executable, "-c", source], save)
+            self.assertEqual({p.name for p in folder.iterdir()}, {"manifest.json", "result.json"})
+            self.assertEqual(read(folder / "result.json")["status"], "INTERNAL")
+
+    def timeout_boundary(self):
+        # Derive the exact accepted budget from the real final first-bit
+        # timestamp. This is a single fixed position, with no model sampling.
+        options = dict(prompt_ids=[504], forced_ids=[], max_new_tokens=0, mode="timing",
+                       schedule="paired", max_retries=0)
+        baseline = self.invoke(0, timeout_ns=1 << 60, ledger="full", **options)
+        with (self.folder / "batches.jsonl").open() as f:
+            last = max(json.loads(line)["tx"]["start_ns"] for line in f)
+        limit = (1 << 64) - 1 - last
+        boundary = self.invoke(0, timeout_ns=limit, ledger="digest", **options)
+        for key in ("sim_time_ns", "batch_count", "batches_sha256", "batches_bytes",
+                    "nodes", "positions", "primary_ns"):
+            self.assertEqual(boundary[key], baseline[key])
+        self.assertFalse(any(p.name.startswith(".decoder-") for p in self.folder.iterdir()))
+
+        # A second invocation cannot replace any existing artifact.
+        before = {p.name: p.read_bytes() for p in self.folder.iterdir()}
+        p = subprocess.run([BINARY, "--experiment", "experiment.json", "--output", self.folder],
+                           cwd=self.root, capture_output=True, timeout=15)
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.folder.iterdir()})
+
+        for n, prompt in ((0, [504]), (1 << 64, [504]), ((1 << 64)-1, [504]), (limit+1, [504]),
+                          (limit, [504, 3575])):
+            with self.subTest(timeout=n, prompt=prompt):
+                # At the limit position zero completes. The next position
+                # overflows later, after a full ledger segment was written.
+                failed = self.invoke(2, timeout_ns=n, ledger="full", trace=len(prompt) == 1,
+                                     **dict(options, prompt_ids=prompt))
+                self.assertIn("overflow" if 0 < n < 1 << 64 else "timeout_ns", failed["error"])
+                self.assertEqual({p.name for p in self.folder.iterdir()},
+                                 {"manifest.json", "result.json"})
+                self.assertEqual(read(self.folder / "manifest.json").get("mode"), "timing"
+                                 if 0 < n < 1 << 64 else None)
+
     def handshake(self):
         options = dict(prompt_ids=[504], forced_ids=[], max_new_tokens=0, mode="timing",
                        ledger="digest", trace=True, max_retries=0)
@@ -173,6 +250,8 @@ class Decoder(unittest.TestCase):
             self.assertEqual(read(self.folder / "validation.json")["steps"], [])
 
     def assets(self):
+        self.truncated_native()
+        self.timeout_boundary()
         self.handshake()
         self.ex.update(prompt_ids=[504], forced_ids=[], max_new_tokens=1)
         self.assertIn("precision", self.invoke(2, precision="w4a8")["error"])

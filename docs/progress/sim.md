@@ -1228,3 +1228,21 @@ ctest --test-dir "$b" --output-on-failure -R '^(p1\.(fill|replay)|p2\.gemv|p3\.i
 python3 -B tests/simulator/decoder.py "$b/bin/siant-sim" configs/experiments \
     out/models/93efa2f097d5 Decoder.handshake
 ```
+
+## 外部 decoder 流的完整性与超时上界
+
+曾在 `timeout_ns=18446744073709551615` 时复现配置错误。首批以外的计时器从请求首位开始，首位时刻加超时预算超出 64 位范围，原生进程在写出模型头后报错。原来的 `validation.json` 此时只含 `{"steps":[`。修复后，批次、轨迹和校验报告先在本次输出目录下的私有临时子目录中流式写入。只有原生尾记录、退出状态和文件写入都完成后，才逐文件发布，`result.json` 最后出现。正常终结的 TIMEOUT 仍保留完整失败轨迹。
+
+- 在支持硬链接的 Linux 文件系统上，发布同一目录树中的已关闭文件，无须另复制整份账本。正式路径若已存在则拒绝覆盖。发布是逐文件的，不能把整个目录当作一次原子操作。只有看到完整的结果文件才能读取归档。正常异常退出清理临时子目录，强制杀死进程或掉电仍可能留下 `.decoder-*`，不要把它当成完整实验。
+- 输入不合法或模拟时钟溢出保留清单和 `CONFIG` 诊断。缺少原生结尾或截断的 JSON 即使子进程退出 0 也报 `INTERNAL`，不发布半截校验文件。无模型短测试额外覆盖中途抛错及其他写入者先占目标文件，已有内容逐字节不变。
+
+四节点 lab-4、W8A8、paired、Timing、`prompt_ids=[504]`、`forced_ids=[]`、`max_new_tokens=0`、无重传。以 `2^60` ns 正常预算从原始账本实取最后一次命令首位时间 1,504,669,414 ns。该单位置的最大可用预算为 `2^64−1−1504669414=18446744072204882201` ns。正常预算与这个上界均用时 1,505,306,554 ns，共 9,586 批，账本 14,418,343 B，SHA-256 均为 `9ad3a9e3c7a404dc05e1c54d3153e338197e31e86467fce2ec45b505f18d47bf`，与修复前一致。此界仅适用于该计划。
+
+0、2⁶⁴、2⁶⁴−1、上界加 1 均被拒绝。保留上述上界、再输入第二位置 3575 时，第一位置已输出，第二位置才出现溢出，也只留下两份可读取的诊断文件。Linux 复核通过独立配置测试和三项使用已核验映像的短测试，真实模型只执行固定位置 Timing 或启动探测，未运行新的长测。
+
+```sh
+b=build/release
+ctest --test-dir "$b" --output-on-failure -R '^p5\.decoder_config$'
+python3 -B tests/simulator/decoder.py "$b/bin/siant-sim" configs/experiments \
+    out/models/93efa2f097d5 Decoder.truncated_native Decoder.timeout_boundary Decoder.handshake
+```

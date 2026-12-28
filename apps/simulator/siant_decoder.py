@@ -9,7 +9,8 @@ import sys
 import tempfile
 from statistics import median
 from collections import Counter, defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 from siant_image import load_manifest
 from siant_language import compact, describe_access, host_events, norm_traffic
@@ -549,15 +550,49 @@ def run_once(folder, manifest, spec, argv, repetition, trace, save):
     return code, *result
 
 
+@contextmanager
+def pending_outputs(folder):
+    """Keep incomplete streams private and publish the result marker last."""
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".decoder-") as pending:
+        stage = Path(pending)
+        yield stage
+        # The preflight avoids partial publication for known conflicts.
+        # Exclusive links also protect files created after this check,
+        # without making another copy of a potentially large batch log.
+        files = sorted(stage.iterdir(), key=lambda p: (p.name == "result.json", p.name))
+        for item in files:
+            target = folder / item.name
+            if target.exists() or target.is_symlink():
+                raise FileExistsError(target)
+        for item in files:
+            (folder / item.name).hardlink_to(item)
+
+
 def run_decoder(folder, path, manifest, native_arguments, save):
-    ex, hw = manifest["experiment"], manifest["hardware"]
+    ex = manifest["experiment"]
     try:
         spec = load_manifest(path, verify_image=True)
     except (ValueError, OSError) as error:
         raise ValueError(f"model: {error}") from error
     if ex["precision"] != spec["precision"]:
         raise ValueError("experiment.precision differs from model precision")
-    argv = native_arguments(ex, hw, path.parent / spec["image"]["file"])
+    argv = native_arguments(ex, manifest["hardware"], path.parent / spec["image"]["file"])
+    # A native configuration failure can occur after the header, or even
+    # after earlier positions were streamed. Only publish closed reports
+    # once the footer and process status have both been accepted.
+    with pending_outputs(folder) as stage:
+        try:
+            code, run = archive_decoder(stage, manifest, spec, argv, save)
+        except (RuntimeError, json.JSONDecodeError, UnicodeError) as error:
+            save(folder / "manifest.json", manifest)
+            save(folder / "result.json", dict(status="INTERNAL", error=str(error)))
+            raise RuntimeError(str(error)) from error
+    print(f"{ex['id']} {ex['mode']} {run['status']} {run['sim_time_ns']} ns")
+    return code
+
+
+def archive_decoder(folder, manifest, spec, argv, save):
+    ex = manifest["experiment"]
     runs = []
     with ExitStack() as stack:
         trace = Trace(stack, folder) if ex["trace"] else None
@@ -577,5 +612,4 @@ def run_decoder(folder, path, manifest, native_arguments, save):
     save(folder / "result.json", run)
     save(folder / "summary.json", compact(run))
     save(folder / "validation-summary.json", report)
-    print(f"{ex['id']} {ex['mode']} {run['status']} {run['sim_time_ns']} ns")
-    return code
+    return code, run
