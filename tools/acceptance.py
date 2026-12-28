@@ -287,7 +287,7 @@ def execute(args, output, work, ui):
                     "integration.feedback_hal_rx0", "integration.feedback_hal_rx2",
                     "integration.feedback_512_guards", "integration.feedback_512_prefix",
                     "firmware.resume", "firmware.resume_mmio", "firmware.steady", "firmware.ospi_reset19", "firmware.ospi_handoff19",
-                    "p7.link_trace", "integration.link_trace_archive",
+                    "p7.link_trace", "p7.link_ambiguity", "integration.link_trace_archive",
                     "p6.packed_load", "integration.packed_guards", "integration.packed_archive",
                     "integration.packed_replay", "p6.norm_reuse", "integration.norm_guards",
                     "integration.norm_archive", "integration.norm_replay",

@@ -331,6 +331,9 @@ add_test(NAME p7.link_trace
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/link_trace.py"
             "$<TARGET_FILE:siant-link-trace>")
 set_tests_properties(p7.link_trace PROPERTIES LABELS "p7;offline" TIMEOUT 90)
+add_test(NAME p7.link_ambiguity
+    COMMAND "${Python3_EXECUTABLE}" -IBS "${CMAKE_CURRENT_SOURCE_DIR}/test_link_ambiguity.py")
+set_tests_properties(p7.link_ambiguity PROPERTIES LABELS "p7;offline" TIMEOUT 30)
 
 # Isolated W8A8 paired experiment. Keep the production Session, frame
 # planners, and the earlier W4A8 study untouched.
