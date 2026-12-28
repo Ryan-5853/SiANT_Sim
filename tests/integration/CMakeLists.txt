@@ -483,6 +483,45 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 900 RUN_SERIAL TRUE)
         endif()
     endif()
+    add_test(NAME integration.norm_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_norm_host.py" -v)
+    set_tests_properties(integration.norm_guards PROPERTIES LABELS "p6;p7;fw-replay;integration" TIMEOUT 30)
+    set(SIANT_NORM_DIR "" CACHE PATH "Optional W8A8 residual reuse archive")
+    if(SIANT_NORM_DIR)
+        if(NOT SIANT_FEEDBACK_RUNS OR NOT SIANT_MODEL_DIR)
+            message(FATAL_ERROR "Set SIANT_FEEDBACK_RUNS and SIANT_MODEL_DIR to check the W8A8 archive")
+        endif()
+        set(norm_args --runs "${SIANT_FEEDBACK_RUNS}" --bundle "${SIANT_NORM_DIR}"
+            --weights "${SIANT_MODEL_DIR}/w8a8/weights.bin"
+            --sha256 "9e61d357d0ff7bc4e233b09f6823f929768e356962619953c0bb311b1c8a295c")
+        add_test(NAME integration.norm_archive
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_norm_bundle.py" ${norm_args} --negative)
+        set_tests_properties(integration.norm_archive PROPERTIES
+            LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 240)
+        if(TARGET siant-norm-check AND TARGET siant-fw-replay)
+            add_test(NAME integration.norm_replay
+                COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_norm_bundle.py" ${norm_args}
+                        --build "${CMAKE_BINARY_DIR}")
+            set_tests_properties(integration.norm_replay PROPERTIES
+                LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 900 RUN_SERIAL TRUE)
+        endif()
+    endif()
+    set(SIANT_SERVICE_DIR "" CACHE PATH "Optional generated service and retained-SRAM evidence")
+    if(SIANT_SERVICE_DIR)
+        if(NOT SIANT_FEEDBACK_RUNS)
+            message(FATAL_ERROR "Set SIANT_FEEDBACK_RUNS to cross-check service evidence")
+        endif()
+        set(service_image "")
+        if(SIANT_MODEL_DIR)
+            set(service_image --weights "${SIANT_MODEL_DIR}/w4a8/weights.bin")
+        endif()
+        add_test(NAME integration.service_archive
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_service_archive.py"
+                    --runs "${SIANT_FEEDBACK_RUNS}" --bundle "${SIANT_SERVICE_DIR}" ${service_image}
+                    --sha256 "571ac494ed8c008923d8a1e1c1a2df765464771933ad33515c4ecf66ba47462c" --negative)
+        set_tests_properties(integration.service_archive PROPERTIES
+            LABELS "p7;fw-replay;model-assets;integration" TIMEOUT 240)
+    endif()
     add_test(NAME integration.generation_review
         COMMAND "${Python3_EXECUTABLE}" -I -B -S "${suite}/test_review_generation.py")
     set_tests_properties(integration.generation_review PROPERTIES LABELS "p7;fw-replay;integration" TIMEOUT 30)
