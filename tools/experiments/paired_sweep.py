@@ -12,7 +12,7 @@ import sys
 
 from design_sweep import (Case, IDS, PROMPT, REVISION, aggregate, canonical, cases, execute,
                           ledger, require, small, summarize)
-from siant_image import checked_open
+from siant_image import DIGESTS, MODEL, WEIGHTS, checked_open
 
 ORIGINAL = {c.key: c for c in cases("extended")}
 MODES = ("smoke", "core", "extended")
@@ -62,16 +62,62 @@ def plan(scope):
     return pairs, anchors, selected
 
 
+def check_inputs(work, case, item, summary):
+    """Bind retained inputs to the verified run, without following historical paths."""
+    manifest, digest = small(work / "run/manifest.json")
+    require(digest == item["manifest_sha256"], f"{case.key} manifest changed")
+    for key in ("hardware", "experiment"):
+        archived, _ = small(work / (key + ".json"))
+        require(canonical(archived) == canonical(manifest[key]), f"{case.key} changed {key}")
+
+    ex, model = manifest["experiment"], manifest["model"]
+    # design_sweep records this relative to the *original* experiment. It is
+    # provenance only. Resolving it from the moved archive could select a
+    # different model or break offline checks when the weights are absent.
+    ref = ex["model"]
+    require(isinstance(ref, str) and ref and not Path(ref).is_absolute(), f"{case.key} model reference")
+    precision = case.precision
+    expected = dict(file="weights.bin", bytes=WEIGHTS[precision], sha256=DIGESTS[precision])
+    require(model["model_id"] == MODEL and model["precision"] == precision
+            and canonical(model["image"]) == canonical(expected), f"{case.key} image identity")
+
+    plan, _ = small(work / "run/plan.json")
+    expected = dict(model=model, workload=ex["workload"], hardware_id=manifest["hardware"]["id"],
+                    isa_version=manifest["hardware"]["isa_version"], batches_file="batches.jsonl")
+    for field in ("schedule", "norm_policy", "windows_per_node", "batch_count"):
+        expected[field] = summary[field]
+    require(summary["batches_file"] == expected["batches_file"] and
+            canonical({k: plan[k] for k in expected}) == canonical(expected), f"{case.key} plan identity")
+    # Compact evidence drops the batch ledger. Verify the stored partition
+    # and token order without claiming to reconstruct the omitted frames.
+    first = 1
+    for pos, (slot, token) in enumerate(zip(plan["positions"], summary["input_ids"], strict=True)):
+        last = slot["last_batch"]
+        wanted = dict(position=pos, input_id=token, phase="prefill" if pos < len(PROMPT) else "decode",
+                      after_position=pos-1 if pos else None, first_batch=first, last_batch=last)
+        require(type(last) is int and first <= last and canonical(slot) == canonical(wanted),
+                f"{case.key} plan position {pos}")
+        first = last + 1
+    require(first == summary["batch_count"] + 1, f"{case.key} plan extent")
+
+
 def compact(directory, case):
     """Check image, ordered CPU evidence, session, plan and any retained ledger."""
     work = directory / case.key
-    item, _ = small(work / "verified.json")
     run = work / "run"
+    for folder in (work, run):
+        require(not folder.is_symlink() and folder.is_dir(), f"{case.key} expected local {folder.name} directory")
+    item, _ = small(work / "verified.json")
     row = summarize(case, run, item["ledger_sha256"])
     require(canonical(item) == canonical(row[0]), f"{case.key} stale verification")
-    summary, _ = small(run / "summary.json")
-    if (run / "batches.jsonl").exists():
-        count, digest = ledger(run / "batches.jsonl")
+    summary, digest = small(run / "summary.json")
+    require(digest == item["summary_sha256"], f"{case.key} summary changed")
+    check_inputs(work, case, item, summary)
+    batches = run / "batches.jsonl"
+    require(not batches.is_symlink(), f"{case.key} linked ledger")
+    if batches.exists():
+        require(batches.is_file(), f"{case.key} expected a regular ledger")
+        count, digest = ledger(batches)
         require(digest == item["ledger_sha256"] and count == summary["batch_count"], "ledger mismatch")
     return row, summary
 

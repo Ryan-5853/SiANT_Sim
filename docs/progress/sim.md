@@ -268,6 +268,37 @@ ctest --test-dir build/release -R p6.paired_scan --output-on-failure --no-tests=
 - paired 仅接受二或四节点且每节点两扇窗口。二节点若用默认 64 KiB 窗口再让每节点常驻 31 个归一化增益，AXI 超过 256 KiB，已用真实入口检查拒绝路径。二节点的三种增益对照都用 32 KiB 窗口，resident 的峰值为 227,840 B。
 - 测试用的 [53 点参考表](../../tests/simulator/paired_w8_reference.csv) 保留参数、帧摘要和关键计数。`p6.paired_scan` 核设计矩阵，`p6.paired_scan_assets` 用真实权重执行两组并检查拒绝与篡改，`p6.paired_scan_evidence` 复核原 43 点和新 53 点的完整证据目录。新报告含 `metrics.csv`、`comparisons.csv`、`paired.json`，本次 paired.json 的 SHA-256 为 `c1bef6172c2533b4334406d3c9e588df9de6c959b15eb3d9a9462236830b53cc`。不同生成目录或构建版本会改变元数据哈希，表内数值及帧摘要可直接复测。
 
+### P6 成对扫描的离线迁移复核
+
+`tools/experiments/paired_sweep.py --audit` 同时复核原 43 点基准和 53 点成对扫描。每个设计的 `experiment.json`、`hardware.json` 必须与已绑定的 `run/manifest.json` 内容一致。实验的 `model` 字段保存生成时相对该实验目录的原始路径。搬迁归档时保留这个字符串，审计不会按新工作目录或旧相对地址查找权重。模型身份继续由固定模型名、修订、精度、映像文件名、字节数、SHA-256 和当次独立 CPU 对照绑定。重新执行实验仍需单独提供相符的真实映像。
+
+审计还核对 `run/plan.json` 中的模型、硬件 ID、ISA、调度、窗口、归一化策略、账本文件名、输入词元次序、前驱位置和连续批次区间。每个设计目录及其 `run` 目录必须保留在指定档案内，不允许通过内部软链借用旧树。紧凑归档可省略整份 `batches.jsonl`。若保留，则必须是本地普通文件并通过原帧数和摘要检查。没有逐批文件时，只能检验已存分段的一致性、数量和既有帧摘要，无法由摘要还原逐帧内容。
+
+**复现的迁移错误。** 在 Linux 将已有两点 smoke 样本的 19 份文件移至不同深度、带空格的新目录。旧版 `7dcd8eb` 的审计程序 SHA-256 为 `44051da5dc32f639d2b636edfab7bb3b56ca2c461898864223cea188dab4f838`。两版均接受正常移动的档案。下列每种改动独立进行，恢复原件后再运行下一项。
+
+| 副本中单独改动的内容 | 旧版退出码 | 修复后退出码 |
+|---|---:|---:|
+| 模型相对路径、pipeline 改 paired、4 节点改 8 节点，各一项 | 0 | 2 |
+| 计划中的硬件 ID、账本地址，各一项 | 0 | 2 |
+| 设计目录、运行目录各自软链到旧树，另有一项悬空账本链接 | 0 | 2 |
+| 恢复全部 19 份文件后与原件逐字节一致 | 0 | 0 |
+
+`p6.paired_scan` 另测无映像的正常归档、错误词元和同时改写两处映像标识。配好两个证据目录后的 `p6.paired_scan_evidence` 会只读核对原 43 和新 53 点，再以两点紧凑副本检查搬迁和上述错误，不启动模拟器。实测 24 组配对、5 个独立 8 节点对照及既有 CSV 全部通过。两份顶层索引摘要不变。
+
+| 档案 | SHA-256 |
+|---|---|
+| `runs/122044e/extended/design.json` | `55f8573e7a6dfcaa44108468297fe9919ed575dc96b475040ee53199f31a4632` |
+| `runs/bdca9d5/paired-sweep/paired.json` | `c1bef6172c2533b4334406d3c9e588df9de6c959b15eb3d9a9462236830b53cc` |
+
+```bash
+old="$PWD/runs/122044e/extended"
+new="$PWD/runs/bdca9d5/paired-sweep"
+python3 -B tools/experiments/paired_sweep.py --audit --baseline "$old" --output "$new"
+python3 -B tests/simulator/paired_scan.py "$new" "$old" Sweep.matrix Sweep.invalid Sweep.evidence
+```
+
+Python 3.10 的 `p6.paired_scan`、`p6.paired_scan_evidence`、`p6.ospi_sensitivity` 通过 3/3。上面的 3 组 Python 测试在 3.12、3.13 均通过。历史运行资产和既有试验参数没有改动。
+
 ## Qwen3.5 受限前缀实验
 
 `7840c88` 将 24 层及共享词表头放入一个 MCU0、Fabric128 和两扇独占窗口。输入为已验证的 `qwen-decoder-{w8a8,w4a8}-v1` 目录。省略 `--execution` 时仍执行先前的逐层验证。示例从已配置的 Release 构建树启动，所有输出目录使用新名称。

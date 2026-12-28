@@ -3,6 +3,7 @@ import csv
 from dataclasses import asdict
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,7 @@ class Sweep(unittest.TestCase):
                            text=True, timeout=1800)
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
         self.assertNotIn("Traceback", p.stderr)
+        return p.stderr
 
     def invalid(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
@@ -85,11 +87,88 @@ class Sweep(unittest.TestCase):
             self.command(target, "--scope", "extended", code=2)
             self.assertFalse(target.exists())
 
+            # A detached archive keeps the original locator as data. No
+            # current model file at that relative path is required or opened.
+            point = sweep.ORIGINAL[sweep.HEADLINE]
+            work = Path(tmp)/point.key
+            run = work/"run"
+            run.mkdir(parents=True)
+            hardware, exp = inputs(point, Path(tmp)/"missing/w8a8/manifest.json", work)
+            image = dict(file="weights.bin", bytes=sweep.WEIGHTS["w8a8"], sha256=sweep.DIGESTS["w8a8"])
+            model = dict(model_id=sweep.MODEL, image=image, precision="w8a8")
+            summary = dict(input_ids=[504], windows_per_node=2, schedule="pipeline", norm_policy="stream",
+                           batches_file="batches.jsonl", batch_count=1)
+            slot = dict(position=0, phase="prefill", input_id=504, after_position=None, first_batch=1, last_batch=1)
+            plan = dict(summary, hardware_id=point.key, isa_version=hardware["isa_version"], workload=exp["workload"],
+                        model=model, positions=[slot])
+            manifest = dict(hardware=hardware, experiment=exp, model=model)
+            for path, data in ((work/"hardware.json", hardware), (work/"experiment.json", exp),
+                               (run/"plan.json", plan), (run/"manifest.json", manifest)):
+                path.write_text(json.dumps(data), encoding="utf-8")
+            item = dict(manifest_sha256=sweep.small(run/"manifest.json")[1])
+            sweep.check_inputs(work, point, item, summary)
+            slot["input_id"] = 503
+            (run/"plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "plan position"):
+                sweep.check_inputs(work, point, item, summary)
+            # Even two rehashed matching metadata files cannot substitute
+            # another image for the fixed precision.
+            slot["input_id"] = 504
+            image["sha256"] = sweep.DIGESTS["w4a8"]
+            (run/"plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            (run/"manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            item["manifest_sha256"] = sweep.small(run/"manifest.json")[1]
+            with self.assertRaisesRegex(ValueError, "image identity"):
+                sweep.check_inputs(work, point, item, summary)
+
+    def moved_pair(self, source):
+        """Exercise the actual CLI on just two compact points without copying a ledger or weights."""
+        with tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="moved paired ") as tmp:
+            folder = Path(tmp)/"new root"/"nested"/"audit"
+            for case in sweep.plan("smoke")[2]:
+                work = folder/case.key
+                (work/"run").mkdir(parents=True)
+                for name in ("experiment.json", "hardware.json", "verified.json", "run/manifest.json",
+                             "run/summary.json", "run/validation-summary.json", "run/reference-check.json",
+                             "run/plan.json"):
+                    shutil.copyfile(source/case.key/name, work/name)
+            for name, text in sweep.artifacts(folder, "smoke", (None, {})).items():
+                (folder/name).write_text(text, encoding="utf-8")
+            self.command(folder, "--audit")
+            case = folder/sweep.HEADLINE
+            mutations = (("experiment.json", "model", "../../old/other/manifest.json", "changed experiment"),
+                         ("experiment.json", "schedule", "paired", "changed experiment"),
+                         ("hardware.json", "node_count", 8, "changed hardware"),
+                         ("run/plan.json", "hardware_id", "other", "plan identity"),
+                         ("run/plan.json", "batches_file", "../batches.jsonl", "plan identity"))
+            for name, key, value, message in mutations:
+                path = case/name
+                before = path.read_bytes()
+                with self.subTest(file=name, key=key):
+                    path.write_text(json.dumps(dict(json.loads(before), **{key: value})), encoding="utf-8")
+                    self.assertIn(message, self.command(folder, "--audit", code=2))
+                    path.write_bytes(before)
+            if sys.platform == "linux":
+                for path in (case, case/"run"):
+                    with self.subTest(link=path.name):
+                        local = path.with_suffix(".original")
+                        path.rename(local)
+                        path.symlink_to(source/path.relative_to(folder), target_is_directory=True)
+                        self.assertIn("expected local", self.command(folder, "--audit", code=2))
+                        path.unlink()
+                        local.rename(path)
+                ledger = case/"run/batches.jsonl"
+                ledger.symlink_to("missing-previous-ledger")
+                self.assertIn("linked ledger", self.command(folder, "--audit", code=2))
+                ledger.unlink()
+            self.command(folder, "--audit")
+
     def evidence(self):
         # This test takes the 53- and 43-design directories instead of
         # simulator and model arguments. Both sources stay read-only.
         directory, old = SIMULATOR, IMAGES
         self.command(directory, "--audit", "--baseline", old)
+        self.moved_pair(directory)
         data = json.loads((directory / "paired.json").read_text(encoding="utf-8"))
         self.assertEqual((data["designs"], data["pairs"], data["legacy_verified"]), (53, 24, 43))
         self.assertEqual(data["numeric_elements"], 53 * 8 * 147072)
