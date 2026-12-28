@@ -331,3 +331,31 @@ add_test(NAME p7.link_trace
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/link_trace.py"
             "$<TARGET_FILE:siant-link-trace>")
 set_tests_properties(p7.link_trace PROPERTIES LABELS "p7;offline" TIMEOUT 90)
+
+# Isolated W8A8 paired experiment. Keep the production Session, frame
+# planners, and the earlier W4A8 study untouched.
+add_library(siant-norm-session OBJECT ../../src/runtime/session.cpp)
+target_compile_definitions(siant-norm-session
+    PUBLIC Session=NormSession infer=norm_infer greedy=norm_greedy
+    PRIVATE plan_step=norm_plan_step)
+target_link_libraries(siant-norm-session PUBLIC siant_core)
+add_library(siant-norm-plan STATIC norm_plan.cpp)
+target_link_libraries(siant-norm-plan PUBLIC siant_core)
+add_executable(siant-norm-feedback feedback_engine.cpp)
+target_compile_definitions(siant-norm-feedback PRIVATE make_layout=norm_layout)
+add_executable(siant-norm-run norm_run.cpp)
+add_executable(siant-norm-check norm_check.cpp)
+foreach(target IN ITEMS siant-norm-feedback siant-norm-run siant-norm-check)
+    target_link_libraries(${target} PRIVATE siant-norm-session siant-norm-plan)
+endforeach()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    foreach(target IN ITEMS siant-norm-session siant-norm-plan siant-norm-feedback siant-norm-run siant-norm-check)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+    endforeach()
+endif()
+add_dependencies(siant-norm-check siant-norm-run siant-norm-feedback)
+add_test(NAME p6.norm_reuse
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/norm_check.py"
+            --check "$<TARGET_FILE:siant-norm-check>" --engine "$<TARGET_FILE:siant-norm-run>"
+            --feedback "$<TARGET_FILE:siant-norm-feedback>")
+set_tests_properties(p6.norm_reuse PROPERTIES LABELS "p6;offline" TIMEOUT 240)
