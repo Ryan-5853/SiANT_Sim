@@ -1413,3 +1413,53 @@ python3 -I -B -S tests/firmware/test_image_audit.py \
 设定 `SIANT_FW_ST_ROOT` 和 `SIANT_H723_SUITE` 可运行 `firmware.image_audit`。复建只输出 `summary.json` 和 `evidence.json`。测试用已确认的 GNU Arm 10.3.1、GNU ld 2.38 和 Linux v3 文件，工具、链接布局或测试插入点变化须重新核对。保留原有的 `board_suite` 比对入口与报告，独立测试不改变装载、授权或模拟运行路径。
 
 本次 10 个镜像、116 个非空分配节通过。对字节副本注入 316 项错误，包含额外分配、重复符号、BSS 错位、重叠、异常 PT_LOAD 标志和空洞处理等，均得到预期诊断。另用两条自动启动路线各自完全相同的一组对象重链，先确认成功镜像逐字节一致，再分别在向量、代码、DTCM 池、DTCM 系统区、栈、AXI 和 SRAM2 区补足余量并额外加 1 B。14 次 GNU ld 失败均明确指示对应区超出 1 B。第二次在新临时目录重建，报告逐字节一致。
+
+### 四节点 W8A8 残差本地复用实验
+
+`tests/firmware/port/test_norm19.py` 只用于 `a5cc167` 的 `siant-norm-feedback` 测试引擎。固定 canonical SmolLM2 W8A8、paired、流式增益、四节点和首个输入 ID 504。普通引擎和其它精度不在白名单内。执行一次 prefill，未把首位置的最大 logit 当成五词提示后的生成结果，也没有运行后续位置。
+
+每次从 Linux v3 只读来源重建相应 RX 的自动启动测试 ELF，核对与 `5fe02d5` 的原始测试镜像摘要一致。四个 CPU 模型各自通过向量和 Reset_Handler 启动，测试专用 main 插入点、节点编号、合成授权和 16 帧握手沿用前述边界。M7 通过 USART3 收到实际命令，使用 OCTOSPI1、19 位孔径、24 位命令地址和 MDMA 通路。DDR 和控制端仍由宿主 C 承担。bwrap 单次 600 秒预算内先跑 C 对照，再跑 M7，最后另起会话做错误注入。隔离环境没有原始 Full 记录。所有测试镜像都在临时目录退出时清理。
+
+1. 在 MCU0 上记录 61 组归一化。第一组在 X 中读取反量化词向量，其余 60 组从已有的 Y 原位读写。每组只传入 2,304 字节 G。前驱残差与归一化结果分别 STORE、FLUSH，经实际提交后再检查。独立核对 370 对请求应答及 185 个 MDMA 区间，覆盖词表行、缩放、前驱残差、增益和输出。
+2. 在 `fw_kernel` 实际入口读出 R2 指向的指令、源和增益地址对应的 AXI 数据及有效位。核对增益和源摘要、Y 写回、X 及 G 和 Y 的尾部保护。另在 122 个 FLUSH 后仅在四个节点和窗口都空闲时作只读核验，前后检查合成 SysTick 计数、帧计数、中断、HAL 调用、传输和控制端统计不变。这 281,088 字节不计入 333 个常规检查点，也没有插入新帧。
+3. `norm19_audit.py` 在隔离外从镜像逐行解出词向量和增益，从普通 Full 记录首位置取每层的 h 与 x。按 binary32 每次运算舍入，独立重算各行归一化并按位比较，不折叠正负零。检查点原始字节另存 `checkpoints.bin`。报告在 `result.arm.common.path` 记录选定的原始帧，在 `result.arm.observations` 记录真实执行入口、MDMA 和额外观测计数。
+4. 在独立负例会话重跑到第 175 工作帧，保持源为 Y、将目标改为 Y+4 并重算 CRC。实际应答为 HAZARD，指令下标 1，完成数 0，冲突地址 16,919,684。前一条 LOAD 在整批预检中触发一次非消耗式窗口查询。内核和 DMA 没有执行，本地池与有效位未变。重发得到相同错误，未完成的预留保持不可读。本例终止会话，不据此推断硬件复位或恢复行为。
+
+#### 复现
+
+须使用同时包含测试引擎与该夹具的代码版本。参数 `st`、`suite`、`wheel` 同前，`root` 指向含 `out` 和 `runs` 的本地目录。旧镜像和轮子摘要保持不变。GNU Arm、GNU ld 和宿主编译器版本、构建器及链接顺序都可能影响二进制摘要。代码明确锁定已核对的两份 Release 引擎，更新工具链时须重新审查。未将该长测加入日常 CTest。
+
+```sh
+mkdir -p "$PWD/build"
+d=$(mktemp -d "$PWD/build/norm19-XXXXXXXX")
+export TMPDIR="$d"
+cmake -S . -B "$d/release" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build "$d/release" --target siant-norm-feedback --parallel 1
+for rx in 0 2
+do
+  python3 -I -B -S tests/firmware/port/test_norm19.py \
+    --st-root "$st" --suite "$suite" --wheel "$wheel" --rx "$rx" \
+    --engine "$d/release/bin/siant-norm-feedback" \
+    --manifest "$root/out/models/93efa2f097d5/w8a8/manifest.json" \
+    --reference "$root/runs/accept-0aaad35-20261227/review/streams/canonical-w8a8/reference.bin" \
+    --output "$d/rx$rx"
+done
+```
+
+使用 `--verify` 代替 `--output` 会从新临时目录重新构建和执行，并逐字节核对三个文件。参考文件可为整个 512 位置档案或仅其前 588,288 字节。此入口只核对第一个位置。报告中保留被导入的 `test_chain19.py` 等文件的来源摘要，即使只调整该脚本中无关的允许列表也应保留不同的构建记录。
+
+#### Linux 首位置实测
+
+采用 Ninja Release 引擎 `5d4c362dc613bc1c8768829e302570d021228e6da68cb63b8f3e5e14bd6f15f0` 和原版 `test_chain19.py`（摘要前缀 `2dfd4ecb`）。两路各自使用独立进程。每路的宿主 C、四个 M7 实例和普通 Full 首位置的 588,288 字节全等，top1 为 6515，top2 为 3290。握手后每路执行 9,464 个工作批次，其中 MCU 2,996 个，控制端 6,468 个。累计执行 6,122 次计算内核、5,324 次 DMA 提交、36,606 个分段，读 137,822,788 B，写 1,468,416 B。
+
+| 内容 | 两路 SHA-256 |
+| --- | --- |
+| 333 次常规读回 | `8f89582ce139de75533af48f4266e92c67c89bad9b9cd8f61fbab573135dc062` |
+| 122 次额外观察，按每次残差、归一化结果顺序拼接 | `9770c349f0f70ce0553749c842b458e322cffce9113d225a49f9f71b253257d3` |
+| 工作请求帧 | `7e4ff4ce48830baf21f094f28534263d1a93db6c38faa263937a4d0fd8ca799b` |
+| 工作应答帧 | `b382e5d82587f9301aba8ca7b7d5e53b9e1b13d72774b7414894516e40fbfcf0` |
+| 窗口租约和传输 | `c0da1469a91f6d343339765fc5214c8d4f77f4d9314631df0440682560095449` |
+
+另取 `runs/dc076eb/long/canonical-w8a8-paired.json` 中普通方案的位置 0，工作批次为 9,586，读回摘要与本次相同。该实验在 61 处各省去一次残差预取与 MCU 载入，共少 122 帧、140,544 B 残差载入。两路命令行都拒绝普通引擎、不同精度镜像、不同参考首位置、RX1 和已有输出路径。另对两路报告的内存副本各做 15 个变异检查，包含 CRC、末字节、MDMA 范围、读回次序、指令、增益、内核入口和错误重放，均被拒绝。
+
+本次四个 CPU 实例的最深栈写入均为 1,916 B，只覆盖本次实际路径。USART 中断按向量手工驱动，OCTOSPI 与 MDMA 回调仍通过前台模型驱动。未模拟异常硬件压栈、真实仲裁与缓存时序。尚无实物握手、可部署协议、板级带宽或端到端硬件加速比。报告保持 `physical_protocol=null`、`hardware_verified=false`、`deployable=false`。
