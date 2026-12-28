@@ -1,0 +1,1252 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light">
+<title>SiANT · 四节点推理验收</title>
+<style>
+:root{
+ --ink:#12253b;--ink2:#31455d;--dim:#53677a;--faint:#f0f4f6;--paper:#f6f8fa;--line:#d6e0e6;
+ --blue:#1655ce;--blue2:#1646ad;--mint:#00786b;--warn:#9f3b16;--heat:#bf5426;--deep:#0a2740;
+ font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;
+ color:var(--ink);background:var(--paper);font-size:16px;font-variant-numeric:tabular-nums;line-height:1.65
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,figure,dl,dd{margin:0}
+[hidden]{display:none!important}
+a{color:var(--blue);text-underline-offset:4px}
+a:hover{color:#092a7c}
+button,input,select{font:inherit;color:inherit}
+button,select,input[type=number]{min-height:40px;border:1px solid #b8c8d5;border-radius:7px;background:white;padding:5px 12px;min-width:0;max-width:100%}
+button,select,summary,input[type=range],a{cursor:pointer}
+button:hover,select:hover{border-color:var(--blue);color:var(--blue)}
+button:disabled{color:#7c8995;border-color:#e0e8ef;cursor:default;background:#f6f7f8}
+button[aria-pressed=true],button.primary{background:var(--blue);color:white;border-color:var(--blue)}
+:focus-visible{outline:3px solid #e98611;outline-offset:3px}
+:focus:not(:focus-visible){outline:0}
+input[type=number]{width:85px;text-align:center;padding:4px}
+input[type=range]{accent-color:var(--blue);min-width:72px;flex:1;height:24px}
+button,.tag,.badge,.metric strong,.mono,h1,h2,h3,.label{font-weight:600}
+.shell{width:min(1180px,92%);margin:auto}
+.skip{position:absolute;top:-110px;padding:.7em;background:white;z-index:3}
+.skip:focus{top:6px}
+header{background:var(--deep);color:white}
+.brand,.build,.logo,nav,footer,.line,.row,.section-title,.spread,.flow,.ctl,.leg,.jump{display:flex;align-items:center}
+.brand,footer,.section-title,.spread{justify-content:space-between}
+.brand{min-height:70px}
+.logo{letter-spacing:-.4px;font-size:24px;font-weight:720;gap:12px}
+.logo svg{fill:#fff;width:30px;height:30px}
+.logo span{font-size:15px;color:#c8d8e7;font-weight:470;border-left:1px solid #668096;padding-left:14px;letter-spacing:1px}
+.build{font-family:ui-monospace,Consolas,monospace;color:#a6bdcf;gap:16px;font-size:14px}
+.badge,.tag{letter-spacing:.02em;display:inline-block;border-radius:5px;padding:3px 8px;white-space:nowrap;font-size:13px;line-height:1.65}
+.badge{color:#a1fff0;border:1px solid #508c92;font-family:inherit}
+.navbar{background:white;border-bottom:1px solid var(--line)}
+nav{gap:clamp(20px,4vw,52px);overflow:auto;scrollbar-width:thin}
+nav a{font-size:16px;text-decoration:none;color:var(--ink2);padding:15px 0 12px;border-bottom:3px solid transparent;white-space:nowrap;font-weight:600}
+nav a[aria-current=page]{color:var(--blue);border-color:currentColor}
+main{padding:40px 0 30px;min-height:71vh}
+section{display:grid;gap:20px;grid-template-columns:minmax(0,1fr)}
+footer{border-top:1px solid var(--line);padding:22px 0 36px;color:var(--dim);font-size:14px;gap:14px;flex-wrap:wrap}
+h1{font-size:clamp(30px,3vw,42px);text-wrap:balance;letter-spacing:-.045em;line-height:1.3;font-weight:700}
+h2{font-size:22px;line-height:1.45;letter-spacing:-.025em}
+h3{font-size:17px;line-height:1.5}
+p{color:var(--ink2);max-width:82ch}
+small,.sub,figcaption,.hint{font-size:14px;color:var(--dim)}
+small{display:block}
+.eyebrow{color:var(--blue);font-weight:650;letter-spacing:.08em;font-size:13px}
+.intro{display:grid;gap:9px;margin-bottom:5px}
+.intro p{font-size:16px}
+.card,.notice,.metrics,.grid2,.grid3,.details{min-width:0}
+.card,.metrics{border-radius:12px;background:white;border:1px solid var(--line)}
+.card{padding:clamp(16px,2.1vw,28px);display:grid;align-content:start;gap:17px;grid-template-columns:minmax(0,1fr)}
+.card a,.notice a{font-weight:600}
+.section-title,.spread,.ctl,.leg,.jump{gap:10px;flex-wrap:wrap}
+.grid2,.grid3,.metrics,.focus,.chartLayout{display:grid;gap:18px}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.focus{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}
+.metrics{grid-template-columns:repeat(4,minmax(0,1fr));gap:0;overflow:hidden}
+.metric{padding:20px 24px;display:grid;gap:4px;align-content:start;border-left:1px solid var(--line)}
+.metric:first-child{border-left:0}
+.metric strong{font-size:clamp(26px,2.5vw,34px);line-height:1.35;letter-spacing:-.04em;overflow-wrap:anywhere}
+.metric span{font-weight:570;font-size:14px}
+.metric small{font-size:13px}
+.metric.tint{color:var(--blue2);background:#f0f6ff}
+.metric.danger{color:var(--warn);background:#fff7f1}
+.mono,code,.digest{font-family:ui-monospace,Consolas,monospace}
+.digest,code{overflow-wrap:anywhere;font-size:13px}
+.digest{line-height:1.55;color:var(--ink2)}
+.tag{color:var(--mint);background:#e4f5ef}
+.blue{color:var(--blue2)!important;background:#eaf2ff}
+.warn{color:var(--warn)!important;background:#fff0e5!important}
+.neutral{color:var(--dim);background:var(--faint)}
+.notice{background:#eaf2ff;color:var(--ink);border-radius:8px;padding:15px 18px;font-size:15px;line-height:1.8}
+.notice a{color:inherit}
+.static-note{padding:12px 14px;background:var(--paper);border-radius:6px;font-size:14px;color:var(--dim)}
+.chartLayout{grid-template-columns:minmax(0,1fr) minmax(225px,29%);align-items:center}
+strong.large{display:block;font-size:31px;line-height:1.4}
+.tbl{width:100%;overflow:auto;overscroll-behavior-inline:contain}
+table{width:100%;border-collapse:collapse;text-align:right;font-size:14px}
+th,td{white-space:nowrap;padding:11px 12px;border-bottom:1px solid #e3e9ed}
+th{color:var(--dim);font-weight:600;background:var(--faint);font-size:13px}
+td:first-child,th:first-child{text-align:left}
+tr.marked td{background:#ecf4ff;color:var(--blue2);font-weight:600}
+td.low{color:var(--mint);font-weight:620}
+td.trail{color:var(--warn)}
+tr:last-child td{border-bottom:none}
+td button{padding:1px 9px;font-size:14px;min-height:32px}
+.ctl{font-size:14px}
+.ctl label{display:flex;align-items:center;gap:8px;color:var(--dim);font-weight:570;flex-wrap:wrap}
+select{color:var(--ink)}
+.ctl input[type=number]{color:var(--ink)}
+.jump{gap:6px}
+.jump button{min-height:34px;font-size:13px;padding:2px 9px}
+.jump .label{font-size:13px;color:var(--dim);margin-right:4px}
+.leg{font-size:13px;color:var(--dim);gap:16px}
+.leg b{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:5px;vertical-align:baseline}
+.plot{width:100%;display:block;overflow:visible;touch-action:pan-y}
+.plot text{font-family:inherit;fill:var(--dim);font-size:12px}
+[data-plot]{cursor:crosshair}
+.tape{display:grid;gap:8px}
+.track,.axis{display:grid;align-items:center;grid-template-columns:minmax(115px,170px) minmax(0,1fr) 76px;gap:14px;font-size:14px}
+.track .count{text-align:right;color:var(--ink2)}
+.track .label{font-size:14px}
+.lane{position:relative;display:block;border-radius:4px;overflow:hidden;background:#e7edf2;height:22px}
+.lane i{position:absolute;inset-block:0;min-width:2px}
+.lane em{position:absolute;z-index:2;width:2px;background:#e34b15;top:0;bottom:0;box-shadow:0 0 0 1px white}
+.lane svg{width:100%;height:100%;display:block}
+.axis .scale{display:flex;font-size:12px;color:var(--dim);justify-content:space-between}
+.track button{background:none;text-align:left;padding:3px 0;border:0;color:var(--blue);line-height:1.5;min-height:30px}
+.track button:hover{text-decoration:underline}
+.dl{display:grid;gap:10px}
+.dl .row{align-items:baseline;justify-content:space-between;gap:12px;border-bottom:1px solid #ebeff3;padding-bottom:8px}
+.dl .row:last-child{border:none;padding-bottom:0}
+.dl dt,.dl dd{font-size:14px}
+.dl dt{color:var(--dim)}
+.dl dd{text-align:right;font-weight:600;overflow-wrap:anywhere}
+details{border-top:1px solid #e1e8ed;padding-top:12px}
+details>summary{color:var(--blue);font-size:14px;font-weight:580}
+details[open]>summary{margin-bottom:10px}
+.proof{margin-top:8px}
+.proof span{display:block;color:var(--dim);font-size:13px}
+.flow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.flow>div{position:relative;padding:15px;background:var(--paper);border:1px solid var(--line);border-radius:8px}
+.flow .hot{background:#edf3ff;border-color:#a8c2f6}
+.flow b{font-size:26px;line-height:1.5}
+.flow span{font-size:13px;color:var(--dim)}
+.dot{height:10px;width:10px;background:var(--blue);display:inline-block;border-radius:50%}
+.facts{margin:0;padding-left:21px;display:grid;gap:12px;font-size:15px;line-height:1.75;color:var(--ink2)}
+.facts li::marker{color:var(--blue);font-weight:700}
+.facts strong{color:var(--ink)}
+.rail{border-radius:3px;background:#edf1f7;height:12px;position:relative}
+.rail b{background:var(--blue);display:block;height:100%;border-radius:3px}
+.rail.failed b{background:var(--heat)}
+.layers{display:flex;height:96px;align-items:flex-end;gap:3px}
+.layers>span{background:var(--heat);display:block;flex:1;border-radius:2px 2px 0 0}
+@media(max-width:900px){
+ .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .metric:nth-child(odd){border-left:none}
+ .metric:nth-child(n+3){border-top:1px solid var(--line)}
+ .grid3,.focus,.chartLayout{grid-template-columns:minmax(0,1fr)}
+ .track,.axis{grid-template-columns:126px minmax(0,1fr) 66px;gap:8px}
+ .grid2{gap:12px}
+}
+@media(max-width:700px){
+ .grid2{grid-template-columns:minmax(0,1fr)}
+ .logo{font-size:21px;gap:8px}
+ .logo span{display:none}
+ .brand{min-height:58px}
+ .build{font-size:12px;gap:7px}
+ .badge{font-size:12px;padding:2px 6px}
+ nav{gap:0;justify-content:space-between}
+ nav a{font-size:14px;padding:12px 0 9px}
+ main{padding-top:25px}
+ h1{font-size:28px}
+ h2{font-size:19px}
+ .intro p{font-size:15px}
+ .metrics .metric{padding:15px 12px}
+ .metric strong{font-size:25px}
+ .metric small,.metric span{font-size:12px}
+ .track,.axis{grid-template-columns:99px minmax(0,1fr) 53px;gap:5px}
+ .track .label,.track button,.track .count{font-size:12px;line-height:1.5}
+ .axis .scale{font-size:10px}
+ .lane{height:19px}
+ .ctl input[type=range]{order:5;flex:0 0 100%;margin:6px 0}
+ .flow>div{padding:10px}
+ .flow b{font-size:22px}
+ .flow span{font-size:12px}
+ td,th{padding:9px}
+ .tbl th:first-child,.tbl td:first-child{position:sticky;left:0;z-index:1;background:var(--faint);box-shadow:1px 0 var(--line)}
+ .tbl td:first-child{background:white}
+ .tbl tr.marked td:first-child{background:#ecf4ff}
+ section{gap:14px}
+ .card{gap:14px}
+ footer{font-size:12px;gap:4px}
+ .leg{gap:8px;font-size:12px}
+}
+@media(max-width:370px){
+ nav a{font-size:12px}
+ .logo svg{width:24px}
+ .build{font-size:11px}
+ .track,.axis{grid-template-columns:83px minmax(0,1fr) 47px;gap:4px}
+ .card{padding:13px}
+ .metric strong{font-size:22px}
+ .intro p{font-size:14px}
+}
+
+/* The same scale and origin apply to all bars within each comparison. */
+.scorebars,.stepset,.changes{display:grid;gap:11px;min-width:0}
+.scoreline{display:grid;grid-template-columns:126px minmax(16px,1fr) 74px;gap:13px;align-items:center;font-size:14px}
+.scoreline>span:first-child{font-weight:570}
+.scoreline b{text-align:right;font-size:15px}
+.scoreline .rail{background:#ecf1f5;height:16px;border-radius:3px;overflow:hidden}
+.scoreline .rail i{display:block;height:100%;border-radius:3px}
+.stepset{gap:6px}
+.stepbar{display:grid;grid-template-columns:104px minmax(20px,1fr) 102px;gap:13px;align-items:center;background:transparent;
+         border:1px solid transparent;width:100%;font-size:14px;text-align:left;padding:5px 8px;line-height:1.35}
+.stepbar[aria-pressed=true],.stepbar:focus-visible{background:#f0f6ff;color:var(--ink);border-color:var(--blue)}
+.stepbar>b{text-align:right}
+.stepbar>span:first-child{white-space:nowrap}
+.stepbar .diverge{background:var(--faint);height:16px;position:relative;border-radius:4px}
+.stepbar .diverge:after{content:"";display:block;position:absolute;width:1px;height:140%;top:-20%;left:var(--zero);background:#5b6f86}
+.stepbar i{position:absolute;top:1px;bottom:1px;border-radius:2px;min-width:1px}
+.gain{color:var(--mint)}
+.loss{color:var(--warn)}
+.selected-sentence{display:flex;flex-wrap:wrap;gap:6px}
+.selected-sentence button{padding:4px 5px;font-size:13px;min-width:37px;min-height:36px;background:var(--faint);border-color:transparent}
+.selected-sentence button.gain{background:#def4ed}
+.selected-sentence button.loss{background:#fff0e5}
+.selected-sentence button[aria-pressed=true]{background:var(--ink);color:#fff}
+.selected-sentence button:hover{border-color:var(--blue)}
+.quality-text{min-height:62px;line-height:1.55;font-size:18px;letter-spacing:.005em;overflow-wrap:anywhere}
+.padlet{padding:16px 18px;background:var(--paper);border-radius:9px;min-width:0}
+.brief .metric strong{font-size:clamp(20px,2vw,29px)}
+.tape button{white-space:normal}
+.navbar nav{scroll-padding:16px}
+@media(max-width:920px){
+ .navbar nav{justify-content:flex-start;gap:24px}
+ .navbar nav a{flex:none}
+ .brief .metric strong{font-size:21px}
+}
+@media(max-width:750px){
+ .navbar nav{display:grid;grid-template-columns:repeat(4,1fr);gap:0 9px;overflow:visible;text-align:center;padding:3px 0}
+ .navbar nav a{padding:8px 0 5px;font-size:14px}
+ .navbar nav a[aria-current=page]{background:#f0f6ff}
+ .scoreline{grid-template-columns:88px minmax(10px,1fr) 58px;gap:8px;font-size:12px}
+ .scoreline b{font-size:13px}
+ .stepbar{grid-template-columns:72px minmax(18px,1fr) 81px;gap:7px;font-size:12px;padding:5px 3px}
+ .stepbar .diverge{height:14px}
+ .quality-text{font-size:16px}
+ .padlet{padding:14px}
+ .ctl label{justify-content:space-between}
+ .brief .metric strong{font-size:19px}
+}
+
+.tokens{display:flex;flex-wrap:wrap;gap:11px;margin:20px 0}
+.token{flex:1 1 100px;padding:12px 12px 10px 14px;border:1px solid var(--line);border-top:3px solid var(--tone);border-radius:6px}
+.token span,.token small{display:block;font-size:13px;color:var(--dim)}
+.token strong{display:block;font-size:24px;color:var(--tone);font-variant-numeric:tabular-nums}
+.bright-link{color:var(--blue);font-weight:600}
+@media(min-width:751px) and (max-width:924px){.navbar nav{gap:8px;justify-content:space-between}.navbar nav a{font-size:14px}}
+@media(max-width:460px){.token{flex:1 1 78px;padding:10px 8px}.tokens{gap:7px}.token strong{font-size:20px}}
+@media(max-width:365px){.navbar nav{gap:0 4px}.navbar nav a{font-size:13px}}
+@media print{
+ body,header{background:white!important;color:#111}
+ nav,.ctl,.jump,.skip,.navbar,.badge{display:none}
+ section[hidden]{display:grid!important;break-before:page}
+ .card,.metrics{break-inside:avoid}
+ .shell{width:100%}
+ .tbl{overflow:visible}
+ th,td{font-size:10px;padding:4px}
+ *{print-color-adjust:exact}
+}
+
+.kvbands,.ledgerMeta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.kvcell{display:grid;gap:4px}
+.kvstrip{height:28px;background:#edf1f5;border-radius:5px;overflow:hidden;margin:4px 0}
+.kvstrip i{display:block;height:100%;border-radius:2px}
+.kvstrip .first{min-width:2px;background:var(--blue)}
+.kvstrip .carry{background:#00786b}
+.kvstrip .carry:not([style^="width:0%"]){min-width:2px}
+.kvcell span,.ledgerMeta span{font-size:14px;color:var(--dim)}
+.kvcell strong{font-size:20px;line-height:1.35}
+.kvnote{margin-top:16px}
+.ledgerMeta{padding:17px 19px;background:var(--paper);border-radius:8px}
+.ledgerMeta>div{display:grid;gap:4px}
+.ledgerMeta strong{font-size:clamp(17px,1.6vw,21px);overflow-wrap:anywhere}
+#ledgerDetail{display:grid;gap:18px;min-width:0}
+#ledgerDetail>.proof{margin:0}
+#ledgerTable td:first-child{padding-left:2px}
+#kernels .hint,#kernels .sub{font-size:14px}
+.navbar nav{justify-content:space-between;gap:8px}
+@media(max-width:940px){
+ .ledgerMeta{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:750px){
+ .navbar nav{gap:0 4px;grid-template-columns:repeat(5,minmax(0,1fr))}
+ .kvbands{gap:6px}
+ .kvcell span{font-size:12px;letter-spacing:-.04em}
+ .kvcell strong{font-size:16px}
+}
+@media(max-width:480px){
+ .ledgerMeta{padding:12px;gap:12px 8px}
+ .ledgerMeta span{font-size:12px}
+ .ledgerMeta strong{font-size:16px}
+}
+@media(max-width:365px){
+ .navbar nav a{font-size:12px}
+ .kvcell span{font-size:11px}
+ .ledgerMeta{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#report">跳至报告</a>
+<header>
+ <div class="brand shell">
+  <div class="logo"><svg role="img" aria-label="四节点" viewBox="0 0 32 32"><rect x="1" y="1" width="13" height="13" rx="3"/><rect x="18" y="1" width="13" height="13" rx="3"/><rect x="1" y="18" width="13" height="13" rx="3"/><path fill="#a1fff0" d="m18 21 3-3h10v10l-3 3H18Z"/></svg>SiANT <span>研制记录</span></div>
+  <div class="build"><span id="release"></span><span class="badge">仅软件验证</span></div>
+ </div>
+ <div class="navbar"><nav class="shell" aria-label="报告章节">
+  <a href="#review">总览</a>
+  <a href="#decoder">逐步解码</a>
+  <a href="#sampling">选词规则</a>
+  <a href="#timing">时序对照</a>
+  <a href="#gaps">应答等待</a>
+  <a href="#kernels">注意力</a>
+  <a href="#ledger">账本复核</a>
+  <a href="#quality">量化质量</a>
+  <a href="#native">原生误差</a>
+  <a href="#board">上板准备</a>
+ </nav></div>
+</header>
+<main id="report" class="shell" tabindex="-1">
+ <noscript>请在浏览器中启用 JavaScript。本文件不需要网络连接。</noscript>
+ <div id="error" class="notice warn" role="alert" hidden></div>
+ <section id="review" hidden></section>
+ <section id="decoder" hidden></section>
+ <section id="sampling" hidden></section>
+ <section id="timing" hidden></section>
+ <section id="gaps" hidden></section>
+ <section id="kernels" hidden></section>
+ <section id="ledger" hidden></section>
+ <section id="quality" hidden></section>
+ <section id="native" hidden></section>
+ <section id="board" hidden></section>
+</main>
+<footer class="shell"><span>SiANT-Sim　·　Linux 离线验收</span><span>实板性能与功耗尚无测量记录</span></footer>
+<script type="application/json" id="archive">@@DATA@@</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const D = JSON.parse($('archive').textContent);
+const I = D.info, keys = D.keys, modes=['paired','pipeline'], base=keys.slice(0,3);
+const models=['基础 W4A8','基础 W8A8','基础 F32','均衡 W4A8','均衡 W8A8','拟合 W4A8'];
+const model = k => models[keys.indexOf(k)], mode = m => m === 'paired' ? '成对' : '流水';
+const fmt = n => n.toLocaleString('zh-CN');
+const sec = (v, places=3) => (v/1e9).toFixed(places)+' s';
+const percent = (v,d=1) => (v*100).toFixed(d)+'%';
+const sum = a => a.reduce((s,v)=>s+v,0);
+const bytes = v => v>1e9 ? (v/1e9).toFixed(2)+' GB' : v>=1e6 ? (v/1e6).toFixed(2)+' MB' : fmt(v)+' B';
+const tag = (value,c='') => `<span class="tag ${c}">${value}</span>`;
+const escapeText = v => String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const digest = (name,value) => `<div class="proof"><span>${name}</span><div class="digest">${escapeText(value)}</div></div>`;
+const proof = (name,content) => `<details><summary>${name}</summary>${content}</details>`;
+const intro = (a,b,c) => `<div class="intro"><div class="eyebrow">${a}</div><h1>${b}</h1><p>${c}</p></div>`;
+const metric = (a,b,c,style='') => `<div class="metric ${style}"><span>${a}</span><strong>${b}</strong><small>${c}</small></div>`;
+const list = entries => `<dl class="dl">${entries.map(([k,v])=>`<div class="row"><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
+const table = (heading,columns,rows) => `<div class="tbl" tabindex="0" role="region" aria-label="${heading}"><table aria-label="${heading}"><thead><tr>${columns.map(k=>`<th scope="col">${k}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+const tr = (cells,marked=false) => `<tr class="${marked?'marked':''}">${cells.map(v=>`<td>${v}</td>`).join('')}</tr>`;
+const scales = ['0','128','256','384','511'];
+const axis = `<div class="axis" aria-hidden="true"><span></span><div class="scale">${scales.map(p=>`<span>${p}</span>`).join('')}</div><span></span></div>`;
+const palette = ['#1655ce','#00786b','#9551aa','#bf5426','#53677a'];
+const leg = pairs => `<div class="leg">${pairs.map(([name,color])=>`<span><b style="background:${color}"></b>${name}</span>`).join('')}</div>`;
+const opt = (pairs,key) => pairs.map(([v,title])=>`<option value="${v}"${v==key?' selected':''}>${title}</option>`).join('');
+const select = (key,title,items,v) => `<label>${title}<select id="${key}">${opt(items,v)}</select></label>`;
+const pos = {decoder:511,timing:128,native:37};
+let modelKey=keys[0], sched=modes[0], timingKey=keys[0], speed=64;
+let page='review';
+const segs=D.runtime.filter(a=>a.kind==='segment'), series=D.runtime.filter(a=>a.kind==='continuous');
+const covers = (row,p) => row.lo<=p && row.hi>=p;
+const positions = rows => {
+ const bits=new Set();
+ for(const a of rows) for(let i=a.lo;i<=a.hi;i++) bits.add(i);
+ return bits.size;
+};
+const choose = (k,s,rx,kind) => D.runtime.filter(a=>a.key===k&&a.mode===s&&a.rx===rx&&a.kind===kind);
+const timing = (key,m,r) => D.timing.find(a=>a.key===key&&a.mode===m&&a.speed===r);
+function track(label, rows, color, view, count, hint){
+ const cur=view ? `<em style="left:calc(${(pos[view]+0.5)/5.12}% - 1px)"></em>` : '';
+ const spans=rows.map(a=>`<i style="left:${a.lo/5.12}%;width:${(1+a.hi-a.lo)/5.12}%;background:${color}" title="位置 ${a.lo}–${a.hi}"></i>`).join('');
+ const plot=view ? ` data-plot="${view}"` : '';
+ return `<div class="track"><span class="label">${label}</span><div class="lane"${plot} role="img" aria-label="${hint}">${spans}${cur}</div><span class="count">${count}</span></div>`;
+}
+function controls(view,extra=''){
+ return `<div class="ctl">
+  <button data-step="-1" data-view="${view}" aria-label="上一位置">−1</button>
+  <label>位置<input type="number" id="${view}Num" inputmode="numeric" min="0" max="511" value="${pos[view]}"></label>
+  <button data-step="1" data-view="${view}" aria-label="下一位置">+1</button>
+  <input type="range" id="${view}Range" aria-label="查看位置" min="0" max="511" step="1" value="${pos[view]}">
+  <span class="sub">共 512 步</span></div>
+ <div class="jump"><span class="label">跳转</span>${[0,4,127,128,255,256,383,384,511].map(i=>`<button data-go="${i}" data-view="${view}">${i}</button>`).join('')}${extra}</div>`;
+}
+function axes(width,height,min,max,render,view,label){
+ const L=48,R=width-15,T=16,B=height-32;
+ const x=p=>L+(R-L)*p/511;
+ const y=v=>B-(B-T)*(v-min)/(max-min);
+ const tl=(a,b,at,txt)=>`<text x="${a}" y="${b}" text-anchor="${at}">${txt}</text>`;
+ let grid='';
+ for (let i=0;i<=4;i++){
+  const v=min+(max-min)*i/4;
+  grid+=`<path d="M${L} ${y(v)}H${R}" stroke="#d8e2e9"/>`+tl(L-7,y(v)+4,'end',view==='timing'?v.toFixed(2):v.toFixed(0));
+ }
+ for (let p of [0,128,256,384,511]){
+  grid+=`<path d="M${x(p)} ${T}V${B}" stroke="#d8e2e9" stroke-dasharray="3 4"/>`+tl(x(p),B+21,'middle',p);
+ }
+ const cursor=`<path d="M${x(pos[view])} ${T-4}V${B}" stroke="#172b42" stroke-width="1.4"/>`;
+ return `<svg class="plot" role="img" aria-label="${label}" data-plot="${view}" data-left="${L/width}" data-right="${R/width}" viewBox="0 0 ${width} ${height}">${grid}${cursor}${render(x,y)}</svg>`;
+}
+
+function review(){
+ const all=series.filter(x=>x.lo===0&&x.hi===511);
+ const selected=all[0]||segs[0];
+ const cells=keys.flatMap(k=>modes.flatMap(m=>[0,2].map(rx=>[k,m,rx])));
+ const n=sum(cells.map(([k,m,rx])=>positions(choose(k,m,rx,'segment'))));
+ const tested=cells.filter(([k,m,rx])=>choose(k,m,rx,'segment').length).length;
+ const complete=cells.filter(([k,m,rx])=>positions(choose(k,m,rx,'segment'))===512);
+ const x=timing(keys[0],'paired',64),y=timing(keys[0],'pipeline',64);
+ const a=D.native.uncached,b=D.native.cached;
+ const title=all.length?'四节点 M7 从空缓存连续解码到第 512 步':'四节点 M7 的逐位置核查';
+ const tracks=cells.filter(([k,m,rx])=>positions(choose(k,m,rx,'segment'))===512);
+ const items=[...all.map(v=>[v.key,v.mode,v.rx,'continuous']),...tracks.map(t=>[...t,'segment'])];
+ if(!items.length) items.push([selected.key,selected.mode,selected.rx,'segment']);
+ const main=items.map(([k,m,r,kind])=>{
+  const rows=choose(k,m,r,kind),continuous=kind==='continuous';
+  const label=`<button data-route="${k}" data-mode="${m}">${model(k)} · RX${r}</button>`;
+  return track(label,rows,palette[continuous?1:0],null,positions(rows)+'/512',model(k)+' '+mode(m)+' RX'+r+(continuous?' 连续':' 分段'));
+ }).join('');
+ $('review').innerHTML=`${intro('01　/　软件验收 · SmolLM2-135M',title,
+   all.length?`${all.map(r=>model(r.key)+' · RX'+r.rx).join(' 和 ')} 采用成对调度。每条会话由四个 Cortex-M7 功能模型连续执行，输入 5 个提示词元，选出 508 个词元。`:'当前预览只计入已登记的独立区间。')}
+ <div class="metrics">
+ ${metric('M7 整程会话',all.length?fmt(all.length)+' 条':'待核验',all.length?'512 个位置，无历史恢复':'仅展示已归档结果','tint')}
+ ${metric('独立区间',fmt(segs.length)+' 段',tested+' 种组合，去重后 '+fmt(n)+' 个位置')}
+ ${metric('宿主 C 对照','12 / 12','6 份映像 × 2 种调度')}
+ ${metric('原生 F32 逐值对照','仍有超差',fmt(a.n)+' 项无缓存，'+fmt(b.n)+' 项有缓存','danger')}
+ </div>
+ <div class="focus">
+  <article class="card"><div class="section-title"><h2>覆盖到哪些位置</h2><a href="#decoder">按位置检查 →</a></div>
+   ${leg([['单个连续会话',palette[1]],['独立区间的并集',palette[0]]])}
+   <div class="tape">${main}${axis}</div>
+   <p class="hint">${complete.length} 种组合的独立区间覆盖了全部 512 个位置。每段从对应的已校验前缀开始，不能据此认定全程连跑。点选映像可查看两路接收流和对应的工作批次。</p>
+  </article>
+  <article class="card"><div class="section-title"><h2>一条完整会话</h2>${tag('有序参考','blue')}</div>
+    ${list([['每步检查点','333 个'],['每步浮点值','147,072 个'],['全程逐值比对','75,300,864 个'],['回送到下一步','507 次'],['完整解码器','含全部 30 层']])}
+    <p class="sub">各精度分别与对应的有序计算核对。不同精度不要求选出相同词元。</p>
+  </article>
+ </div>
+ <div class="grid3">
+  <article class="card"><h2>调度如何影响速度</h2>
+  <p>基础 W4A8，模拟载荷速率为 64 MB/s。成对调度相比流水调度，稳态吞吐提高 <b>${percent(x.rate/y.rate-1,2)}</b>，首个生成词元提前 ${sec(y.ttft-x.ttft)} 返回。</p><a href="#timing">比较 12 组模拟结果 →</a></article>
+  <article class="card"><h2>同样选词，误差在哪</h2>
+  <p>原生 Transformers 的两种调用与有序参考的 508 次选词都一致。位置 37 的第 28 层有一项输出，在约定容差下不存在同时满足有序值和原生值的共同区间。</p><a href="#native">检查位置 37 →</a></article>
+  <article class="card"><h2>上板前还缺什么</h2>
+  <p>芯片资源配置、编译和软件启动可复现。供电与时钟、调试通路、外部交换协议和真实中断条件仍需逐项核实。</p><a href="#board">查看启动记录与接板条件 →</a></article>
+ </div>
+ <div class="notice"><strong>验证范围</strong>　Linux 上使用 STM32CubeMX 生成 HAL 工程。控制端、四个 M7、外设、DDR 与交换设备在软件中联动。未连接实板或执行烧录，时序页使用离散事件模型。</div>
+ <article class="card">${proof('查看此页的版本与原始记录摘要',
+   digest('项目提交',I.revision)+digest('M7 区间与连续会话',I.hal)+digest('工作帧重建',I.wire)+
+   (I.timing?digest('时序与连续输入对照',I.timing):'')+digest('原生两种调用',D.native.digest))}</article>`;
+}
+
+
+function decoder(){
+ $('decoder').innerHTML=`${intro('02　/　四节点实际读回','从提示词元到最后一次选择',
+ '每步从模拟集群 DDR 取回 49,152 项分数。下方分数来自对应的宿主 C 固件。只有标出 M7 覆盖的位置，才有该路径与全部检查点一致的记录。')}
+ <article class="card">
+  <div class="spread"><h2>解码位置</h2><div class="ctl">
+   ${select('modelKey','映像',keys.map(k=>[k,model(k)]),modelKey)}
+   ${select('schedule','调度',modes.map(m=>[m,mode(m)]),sched)}
+  </div></div>
+  <div id="decoderTrack"></div>
+  ${controls('decoder')}
+ </article>
+ <div id="decoderStats" class="metrics"></div>
+ <div class="grid2">
+  <article class="card"><div class="section-title"><h2 id="decTitle"></h2>${tag('宿主 C','blue')}</div>
+  <div id="flow"></div><div id="score"></div><p id="decNote" class="hint"></p></article>
+  <article class="card"><h2>当前位置的 M7 记录</h2><div id="decRoutes"></div><p id="decType" class="hint"></p></article>
+ </div>
+ <article class="card">
+  <div class="section-title"><h2>六份映像的首选</h2>${tag('相同位置，各自历史','neutral')}</div>
+  <div id="otherModes"></div>
+  <p class="hint">每份映像从第 5 个位置起独立回送选词。输入历史可能已经分开，不能用本表推断相同输入下的量化误差。位置从 0 起。</p>
+  <div id="decoderProof"></div>
+ </article>`;
+ updateDecoder();
+}
+function updateDecoder(){
+ const p=pos.decoder,h=D.host[modelKey],step=h.steps[p];
+ const [id,top,runner,score1,score2,hash]=step;
+ const rows=[[0,'continuous'],[2,'continuous'],[0,'segment'],[2,'segment']];
+ const here=D.runtime.filter(a=>a.key===modelKey&&a.mode===sched&&covers(a,p));
+ const tracks=rows.map(([r,kind])=>{
+  const lane=choose(modelKey,sched,r,kind),name=`RX${r} · ${kind==='segment'?'分段':'连续'}`,n=positions(lane);
+  return track(name,lane,palette[kind==='segment'?0:1],'decoder',n+'/512',name+' 覆盖 '+n+' 个位置');
+ });
+ $('decoderTrack').innerHTML=`<div class="tape">${track('宿主 C · 连续',[{lo:0,hi:511}],palette[4],'decoder','512/512','宿主 C 已覆盖全部位置')}${tracks.join('')}${axis}</div>
+ <div class="leg">${leg([['单次运行',palette[1]],['独立区间',palette[0]],['未覆盖','#e7edf2'],['当前位置','#e34b15']])}</div>`;
+ const batches=h.work[sched][p],nSelections=Math.max(0,p-3);
+ $('decoderStats').innerHTML=
+  metric('当前位置',p+' / 511',p<5?'提示词元 '+(p+1)+' / 5':'已回送 '+(p-4)+' 次','tint')+
+  metric('选词累计',fmt(nSelections),p<4?'尚未选出首词':p===4?'已选出首词':'本序列共 508 次')+
+  metric('该步工作批次',fmt(batches),mode(sched)+'调度，不含历史恢复')+
+  metric('M7 覆盖',here.length?here.length+' 份':'未覆盖',here.length?'有序参考一致':'仍可查看宿主 C 记录');
+ $('decTitle').textContent=model(modelKey)+' · 位置 '+p;
+ $('flow').innerHTML=`<div class="flow"><div><span>输入 ID</span><br><b>${id}</b></div><div class="hot"><span>首选 ID</span><br><b>${top}</b></div><div><span>下一输入</span><br><b>${p<511?h.steps[p+1][0]:'结束'}</b></div></div>`;
+ $('score').innerHTML=list([['首选分数',score1.toFixed(7)],['次选 ID 与分数',runner+'　'+score2.toFixed(7)],['首选与次选分差',(score1-score2).toFixed(7)]]);
+ $('decNote').textContent=p<4?'提示尚未输入完。首选仅作观察，下一步继续读入提示词元。':p===511?'已在上下文末端完成最后一次选择，未再送入第 513 个位置。':'本步的首选作为下一个位置的实际输入。';
+ $('decRoutes').innerHTML=here.length ? table('命中记录',['接收流','运行方式','区间','恢复帧'],here.map(r=>tr(['RX'+r.rx,r.kind==='segment'?'独立区间':'连续会话',r.lo+'–'+r.hi,fmt(r.restored)]))) : `<div class="static-note">位置 ${p} 没有对应的 M7 核验记录。上方可切换映像、调度或点选蓝色与绿色区间。</div>`;
+ $('decType').textContent=here.length?'一个连续会话从空缓存开始。独立区间在开始前加载必要的前缀，表中恢复帧为该区间的额外工作。相交区间分别列出。':'未覆盖只表示缺少此处的完整 M7 解码证据。短程、单算子和注意力子任务另行记录。';
+ $('otherModes').innerHTML=table('不同映像的实际读回',['映像','输入 ID','首选 ID','次选 ID','分差','工作批次','M7 覆盖'],keys.map(k=>{
+  const h=D.host[k],v=h.steps[p];
+  const count=D.runtime.filter(a=>a.key===k&&a.mode===sched&&covers(a,p)).length;
+  return tr([`<button data-route="${k}" data-mode="${sched}">${model(k)}</button>`,v[0],v[1],v[2],(v[3]-v[4]).toFixed(5),fmt(h.work[sched][p]),count?count+' 份':'—'],k===modelKey);
+ }));
+ $('decoderProof').innerHTML=proof('检查当前位置与源报告的 SHA-256',
+  digest('映像',h.image)+digest('宿主 C · 本位置 588,288 字节',hash)+digest('宿主 C · 全部 512 个位置',h.digest)+
+  here.map(a=>digest(`RX${a.rx} · ${a.lo}–${a.hi} · ${a.io} · ${a.kind==='segment'?'区间':'连续'}报告`,a.digest)).join(''));
+}
+
+
+function timingPage(){
+ $('timing').innerHTML=`${intro('04　/　离散事件模型 · 全部 512 个位置','成对调度和流水调度的时间差',
+ '使用相同的输入序列和已核对的工作帧。首词延迟计入 5 个提示位置。稳态吞吐取之后 507 次选词除以对应的模拟时长。每秒 MB 按十进制计算。')}
+ <div class="notice">${tag('模拟值','blue')}　时序回放不执行数值计算或采样。这里的秒数与吞吐来自事件模型，不含实板测量或运行测试所花的电脑时间。</div>
+ <article class="card">
+  <div class="spread"><h2>每个位置的耗时</h2><div class="ctl">
+    ${select('timingKey','基础映像',base.map(k=>[k,model(k).slice(3)]),timingKey)}
+    ${select('speed','载荷速率',[[64,'64 MB/s'],[52,'52 MB/s']],speed)}
+  </div></div>
+  ${leg([['成对调度',palette[0]],['流水调度',palette[1]],['纵轴为秒 · 横轴为位置','#c8d6e5']])}
+  <div class="chartLayout"><figure><div id="timePlot"></div><figcaption>两条曲线的纵轴从零开始。竖虚线对应 128 个位置一组的历史分块边界。</figcaption></figure><div id="timeCursor"></div></div>
+  ${controls('timing')}
+ </article>
+ <div id="timeStats" class="metrics"></div>
+ <div class="grid2">
+  <article class="card"><h2>全程资源占用</h2><div id="busy"></div><p class="hint">CPU、DMA 和串口按四个节点取平均。DDR 是共享资源。不同资源可同时工作，各行百分比不能相加。</p></article>
+  <article class="card"><h2>全程工作量与流量</h2><div id="volumes"></div><p class="hint">命令口流量同时计入请求与应答。KV 读取是载荷的一部分，表中分开列出便于查看。</p></article>
+ </div>
+ <article class="card">
+  <div class="section-title"><h2>12 组时序结果</h2><span class="sub">选择任意一行的映像按钮即可更新曲线</span></div>
+  <div id="timeMatrix"></div>
+  <p class="hint">P50 和 P95 由 507 个稳态间隔按从小到大排列，分别取第 254 和第 482 项。所有时间均为秒。</p>
+  <div id="timeProof"></div>
+ </article>
+ <div id="sensitivity"></div>`;
+ updateTiming();serviceBlock();
+}
+function timeGraph(){
+ const p=pos.timing,points=modes.map(m=>timing(timingKey,m,speed)),[a,b]=points;
+ const w=Math.max(242,Math.floor($('timePlot').getBoundingClientRect().width)||640);
+ const height=w<500?205:250;
+ const max=Math.ceil(Math.max(...points.flatMap(t=>t.times))/2e8)/5;
+ $('timePlot').innerHTML=axes(w,height,0,max,(x,y)=>{
+   return points.map((t,i)=>{
+    const s=t.times.map((v,j)=>(j===0?'M':'L')+x(j).toFixed(2)+' '+y(v/1e9).toFixed(2)).join(' ');
+    return `<path d="${s}" fill="none" stroke="${palette[i]}" stroke-width="2.4" stroke-linejoin="round"/>
+    <circle cx="${x(p)}" cy="${y(t.times[p]/1e9)}" r="5" fill="${palette[i]}" stroke="white" stroke-width="1.5"/>`;
+   }).join('');
+ },'timing','512 个位置中两种调度的模拟时间对照，单位秒');
+ const rowValues=[['成对',sec(a.times[p],5)],['流水',sec(b.times[p],5)],['流水减成对',sec(b.times[p]-a.times[p],5)],['工作批次',fmt(D.host[timingKey].work.paired[p])+' / '+fmt(D.host[timingKey].work.pipeline[p])]];
+ if(a.kv[p]===b.kv[p])rowValues.push(['KV 读取',bytes(a.kv[p])]);
+ else rowValues.push(['KV 读取',bytes(a.kv[p])+' / '+bytes(b.kv[p])]);
+ $('timeCursor').innerHTML=`<h3>位置 ${p}</h3><small>工作批次按成对、流水排列</small><br>`+list(rowValues);
+}
+function updateTiming(){
+ const x=timing(timingKey,'paired',speed),y=timing(timingKey,'pipeline',speed);
+ timeGraph();
+ $('timeStats').innerHTML=metric('成对 · 首词',sec(x.ttft),`流水 ${sec(y.ttft)}`,'tint')+
+  metric('成对 · 词元 / 秒',x.rate.toFixed(4),`流水 ${y.rate.toFixed(4)}`)+
+  metric('成对 · 吞吐增幅',percent(x.rate/y.rate-1,2),'与相同速率的流水调度相比')+
+  metric('减少的工作批次',fmt(y.frames-x.frames),percent(1-x.frames/y.frames,2)+' 的流水工作批次');
+ const groups=[['CPU','cpu_utilization_mean'],['DMA','dma_utilization_mean'],['串口','uart_utilization_mean'],['DDR','ddr_utilization'],['窗口','window_occupancy_fraction']];
+ $('busy').innerHTML=leg([['成对',palette[0]],['流水',palette[1]]])+`<div class="tape">${groups.map(([name,key])=>
+  `<div class="row" style="gap:12px"><div style="width:44px;font-size:14px">${name}</div><div style="flex:1">${[x,y].map((v,i)=>`<div class="row" style="gap:10px"><div class="rail" style="flex:1"><b style="background:${palette[i]};width:${percent(v[key],3)}"></b></div><small style="text-align:right;min-width:55px">${percent(v[key])}</small></div>`).join('')}</div></div>`).join('')}</div>`;
+ $('volumes').innerHTML=table('全程数据流量与工作量',['项目','成对','流水'],[
+  ['工作批次',v=>fmt(v.frames)],['命令口',v=>bytes(v.request_bytes+v.reply_bytes)],['载入',v=>bytes(v.load_bytes)],
+  ['写回',v=>bytes(v.store_bytes)],['KV 读取',v=>bytes(v.kv_read_bytes)],['DMA 分段',v=>fmt(v.dma_segments)],
+  ['乘加运算',v=>fmt(v.macs)]].map(([k,f])=>tr([k,f(x),f(y)])));
+ $('timeMatrix').innerHTML=table('所有精度与调度的模拟结果',['映像与速率','调度','首词','词元 / 秒','P50','P95','总时长'],
+   base.flatMap(k=>[64,52].flatMap(r=>modes.map(m=>{
+    const v=timing(k,m,r);
+    return tr([`<button data-timing="${k}" data-rate="${r}">${model(k).slice(3)} · ${r} MB/s</button>`,mode(m),sec(v.ttft),v.rate.toFixed(5),sec(v.median),sec(v.p95),sec(v.duration_ns,2)],k===timingKey&&r===speed);
+   }))));
+ $('timeProof').innerHTML=proof('两份时序原始记录的 SHA-256',digest('成对回放',x.digest)+digest('流水回放',y.digest));
+}
+
+function serviceBlock(){
+ const sel=[['0','首词 · 位置 0–4'],['1','稳态 · 5–511'],['2','5–127'],['3','128–255'],['4','256–383'],['5','384–511']];
+ $('sensitivity').innerHTML=`<article class="card">
+ <div class="spread"><h2>四节点里，哪个环节最影响延迟</h2>${tag('单项服务时间增加 25%','blue')}</div>
+ <p>固定为基础 W4A8、成对调度、52 MB/s。每组仅改变一项，所有输入、帧与应答保持相同。这里独立使用同一基准，顶部下拉选项只调整上方对比。</p>
+ <div class="spread"><div class="ctl">${select('windowId','观察区间',sel,1)}</div><span id="serviceBase" class="sub"></span></div>
+ <div id="serviceRows"></div><p class="hint">按区间总延迟增幅降序排列，条长按同一条 25% 刻度计算。吞吐率调为 80% 对应单位传输时间延长 25%。这些实验不能相加预测同时变慢的效果。</p>
+ ${proof('查看参数实验的来源',digest('实验说明',D.sensitivity.experiment)+digest('时延与排序',D.sensitivity.digest))}
+ </article>`;
+ updateService();
+}
+function updateService(){
+ const data=D.sensitivity.data;
+ const i=Number($('windowId').value),ref=data.baseline[i],n=[5,507,123,128,128,128][i];
+ const items=[['command','命令串口','3 → 2.4 Mbaud'],['payload','数据口','52 → 41.6 MB/s'],['ddr','共享 DDR','320 → 256 MB/s'],['gemv','I8 矩阵向量乘','计算耗时 × 1.25'],['setup','DMA 启动','2 → 2.5 μs']];
+ const rows=items.map(([key,title,details])=>[title,details,data[key][i]-ref]).sort((a,b)=>b[2]-a[2]);
+ $('serviceBase').textContent=`基准共 ${sec(ref,4)} · ${n} 个位置`;
+ $('serviceRows').innerHTML=`<div class="tape">${rows.map(([title,desc,delta],j)=>`<div>
+  <div class="spread"><div><strong>${title}</strong> <small>${desc}</small></div><div><b>+${percent(delta/ref,3)}</b>　<small>每位置 +${(delta/n/1e6).toFixed(3)} ms</small></div></div>
+  <div class="rail" style="margin-top:6px"><b style="background:${palette[j?1:0]};width:${percent(delta*4/ref,5)}"></b></div></div>`).join('')}</div>`;
+}
+
+
+function nativePage(){
+ const x=D.native.uncached,y=D.native.cached,shared=sum(D.native.shared);
+ const early=sum(x.rows.slice(0,4).map(t=>t.n));
+ const layerChart=(s,r)=>`<article class="card"><h2>${s} · 各层超差数</h2>
+  <div class="layers" role="img" aria-label="${s}，第 0–29 层超差数 ${r.layers.join('，')}">
+  ${r.layers.map((n,i)=>`<span title="第 ${i} 层，${n} 项" style="height:${percent(n/Math.max(...x.layers,...y.layers))}"></span>`).join('')}</div>
+  <div class="spread sub"><span>第 0 层</span><span>第 29 层</span></div>
+  <p class="hint">中间值 ${fmt(sum(r.layers))} 项，输出分数另有 ${r.logits} 项。共 ${r.positions} 个位置涉及超差。</p>
+  ${proof('展开各层计数',table(s+' 各层超差',['层号','项数','层号','项数','层号','项数'],Array.from({length:10},(_,i)=>tr([i,r.layers[i],i+10,r.layers[i+10],i+20,r.layers[i+20]]))))}
+ </article>`;
+ const exp=x.witness, exp2=y.witness;
+ $('native').innerHTML=`${intro('09　/　同序列浮点数复核 · 基础 F32','选词一致，逐值检查仍有超差',
+ '同一份权重、相同输入、单线程 CPU 和 eager 实现。整段一次前向与逐步缓存生成分别对照有序 F32。容差保留为 0.0001 + 0.001 × |有序值|。')}
+ <div class="metrics">
+  ${metric('两种调用各自选词','508 / 508','首选和次选 ID 均一致','tint')}
+  ${metric('无缓存 · 超差',fmt(x.n)+' 项','共 '+fmt(x.total)+' 项','danger')}
+  ${metric('有缓存 · 超差',fmt(y.n)+' 项','共 '+fmt(y.total)+' 项','danger')}
+  ${metric('共同超差坐标',fmt(shared)+' 项','限于两次调用都返回的位置与字段')}
+ </div>
+ <article class="card">
+  <div class="spread"><h2>超差集中在哪一步</h2>${leg([['无缓存',palette[3]],['有缓存',palette[2]]])}</div>
+  <div class="chartLayout"><figure><div id="nativePlot"></div><figcaption>每个位置超出容差的坐标数。点击图中任意位置，或使用下方控件查看。</figcaption></figure><div id="nativeCursor"></div></div>
+  ${controls('native',`<button data-go="37" data-view="native">位置 37</button><button data-nav="prev">前一超差</button><button data-nav="next">后一超差</button>`)}
+  <div id="nativeRanks"></div>
+  <p class="sub">缓存生成先输入五个提示词元，仅返回第 5 个词元的分数。位置 0–3 的中间值仍可比较，缺失的四行输出分数不补齐，合计相差 196,608 项。</p>
+ </article>
+ ${witnessTable()}
+ <div id="double"></div>
+ <div id="nativeDetails" class="grid2"></div>
+ <article class="card">
+  <div class="spread"><h2>位置 37 的容差区间</h2>${tag('区间分离','warn')}</div>
+  <p>以 0 开始编号，第 28 层的 <code>h[199]</code> 可复现下列差异。分别按三个中心值计算各自的容差，两个原生区间都和有序区间分离。保持这些中心值与判据时，没有一个值能同时落入有序区间和任一原生区间。</p>
+  <div id="intervalPlot"></div>
+  ${table('区间与有序值之间的间隙',['来源','中心值','容差半径','到有序区间的间隙'],[['有序参考',exp.ordered,0],['无缓存',exp.native,exp.gap],['有缓存',exp2.native,exp2.gap]].map(([s,v,g])=>tr([s,v.toFixed(12),(0.0001+0.001*Math.abs(v)).toFixed(12),g?g.toFixed(12):'—'])))}
+ </article>
+ <div class="grid2">${layerChart('无缓存',x)}${layerChart('有缓存',y)}</div>
+ <article class="card">
+  <h2>怎样解释这些数字</h2>
+  <ul class="facts">
+   <li>在共同可比较的 ${fmt(y.total)} 项中，无缓存超差 ${x.n-early} 项，有缓存超差 ${y.n} 项，其中 ${shared} 项是相同坐标。同时超差不等于两个原生值相同。</li>
+   <li>独立程序直接观察框架旋转位置编码。无缓存调用 ${fmt(x.calls)} 次，有缓存调用 ${fmt(y.calls)} 次。恢复两种存储布局后，按字段核对中间值和输出分数。</li>
+   <li>早期固定 7 个输入的控制组采用双线程，超差 20 项。改为单线程后为 23 项。该组采用强制前缀，单独保留。</li>
+  </ul>
+  ${proof('原生框架与有序读回的 SHA-256',digest('原生逐位置报告',D.native.digest)+digest('宿主 C 有序读回',D.host['canonical-f32'].digest))}
+ </article>`;
+ updateNative();
+}
+function intervalGraph(){
+ const data=D.native;
+ const rows=[['有序参考',data.uncached.witness.ordered,palette[0]],['无缓存',data.uncached.witness.native,palette[3]],['有缓存',data.cached.witness.native,palette[2]]];
+ const delta=v=>0.0001+0.001*Math.abs(v);
+ const low=Math.min(...rows.map(([,v])=>v-delta(v))),high=Math.max(...rows.map(([,v])=>v+delta(v)));
+ const w=Math.max(232,Math.floor($('intervalPlot').getBoundingClientRect().width)||680);
+ const x=v=>70+(w-85)*(v-low)/(high-low);
+ $('intervalPlot').innerHTML=`<svg class="plot" role="img" aria-label="有序区间在右侧，两个原生区间在左侧，均不与有序区间相交" viewBox="0 0 ${w} 137">
+  ${rows.map(([key,v,c],i)=>`<g transform="translate(0 ${i*37+18})"><text x="0" y="4">${key}</text>
+  <path d="M70 0H${w-15}" stroke="#d8e2e9"/><rect x="${x(v-delta(v))}" width="${x(v+delta(v))-x(v-delta(v))}" y="-8" height="16" rx="3" fill="${c}" fill-opacity=".25" stroke="${c}"/><circle cx="${x(v)}" cy="0" fill="${c}" r="4"/></g>`).join('')}
+  <text x="70" y="129">${low.toFixed(6)}</text><text x="${w-15}" y="129" text-anchor="end">${high.toFixed(6)}</text>
+ </svg>`;
+}
+function nativeGraph(){
+ const w=Math.max(242,Math.floor($('nativePlot').getBoundingClientRect().width)||630);
+ const series=[D.native.uncached,D.native.cached],p=pos.native;
+ const top=Math.max(...series.flatMap(a=>a.rows.map(v=>v.n)));
+ $('nativePlot').innerHTML=axes(w,w<420?190:225,0,Math.ceil(top/8)*8,(x,y)=>{
+  return series.map((run,j)=>{
+   const c=palette[3-j],v=run.rows[p].n;
+   const tx=i=>x(i)+(j?1:-1);
+   return run.rows.map((r,i)=>!r.n?'':`<path d="M${tx(i)} ${y(0)}V${y(r.n)}" stroke="${c}" stroke-width="1.7"/>`).join('')+
+     `<circle cx="${tx(p)}" cy="${y(v)}" r="${j?3:5}" fill="${c}" stroke="#fff" stroke-width="1"/>`;
+  }).join('');
+ },'native','无缓存与有缓存两种原生调用在各位置的超差项数');
+ intervalGraph();
+}
+function updateNative(){
+ const p=pos.native, a=D.native.uncached.rows[p],b=D.native.cached.rows[p],h=D.host['canonical-f32'].steps[p];
+ nativeGraph();updateDouble();
+ $('nativeCursor').innerHTML=`<h3>位置 ${p} · 输入 ${h[0]}</h3><small>${p<4?'缓存调用未返回分数':p===4?'首个选词位置':'使用前一位置的选择'}</small><br>`+
+  list([['无缓存超差',a.n+' 项'],['有缓存超差',b.n+' 项'],['共同超差',D.native.shared[p]+' 项'],['本步比较',p<4?'中间值与已返回分数':'全部字段']]);
+ const rank=(title,r)=>r ? tr([title,r[0],r[2].toFixed(8),r[1],r[3].toFixed(8),(r[2]-r[3]).toFixed(8)]) : tr([title,'未返回','—','—','—','—']);
+ $('nativeRanks').innerHTML=table('三个实现本步的首选和次选',['来源','首选 ID','首选分数','次选 ID','次选分数','分差'],[rank('有序参考',h.slice(1,5)),rank('无缓存',a.rank),rank('有缓存',b.rank)]);
+ $('nativeDetails').innerHTML=[a,b].map((v,i)=>{
+   const u=v.worst, label=i?'有缓存':'无缓存';
+   const dims=Object.entries(v.fields).map(([key,n])=>escapeText(key)+' × '+n).join('　');
+   return `<article class="card"><div class="spread"><h2>${label} · 位置 ${p}</h2>${v.n?tag(v.n+' 项超差','warn'):tag('本步无超差')}</div>
+   ${u?`<p class="hint">${dims}</p><h3>相对容差倍数最大的坐标</h3>`+
+     list([['字段',(u.layer==null?'':'第 '+u.layer+' 层 · ')+escapeText(u.field)+'['+u.index+']'],['有序值',u.ordered.toPrecision(13)],['原生值',u.native.toPrecision(13)],['绝对误差',u.absolute_error.toPrecision(8)],['允许误差',u.allowed.toPrecision(8)],['误差 ÷ 容差',u.ratio.toFixed(4)+' 倍']]):
+      `<p>当前位置参与比较的值均在容差内。整个 512 位置的严格逐值验收仍未通过。</p>`}
+   </article>`;
+ }).join('');
+}
+
+function updateDouble(){
+ const r=D.double.data, c=r.cached.closer, u=r.uncached.closer, p=pos.native;
+ const entries=[['有序 F32',r.ordered],['无缓存',r.uncached],['有缓存',r.cached]];
+ const coords=entries.map(([name,arr])=>{
+  const s=arr.scores[p-4];
+  return tr([name,fmt(arr.n)+' / '+fmt(arr.compared),arr.counts[p],...(s?[s[0].toFixed(7),s[1].toExponential(4),s[2].toFixed(7),s[3].toFixed(7)]:['—','—','—','—'])]);
+ });
+ $('double').innerHTML=`<article class="card">
+   <div class="spread"><h2>双精度复核 · 位置 ${p}</h2>${tag('独立诊断','blue')}</div>
+   <p>将原始权重提升到双精度计算，再用转换后的映像在另一套实现中复算。两份参考的 ${fmt(D.double.controls.elements)} 个数值最大相差 ${D.double.controls.max_absolute.toExponential(4)}。下表统一以第一份双精度结果为参考。</p>
+   <div class="ctl"><button data-view="native" data-go="${r.ordered.low}">首选余量最小 · ${r.ordered.low}</button>
+    <button data-view="native" data-go="${r.ordered.pair}">前两名余量最小 · ${r.ordered.pair}</button></div>
+   ${table('同一位置的三个浮点实现与双精度对照',['实现','全程超差 / 参与比较','本步超差','前两名分差','最大分数误差','首选余量','前两名余量'],coords)}
+   <p>${p<4?'位置 0–3 仍在读取提示，不计算选词余量。':'本位置的最小余量为 '+Math.min(...entries.map(([,v])=>v.scores[p-4][3])).toFixed(7)+'。'} 三个实现的 508 次选词均保住了前两名及其顺序。</p>
+   <p class="hint">从双精度的第一、二名分差中减去两倍最大分数误差，得到首选余量。再考虑第二、三名分差，取两者中较小的分差作同样的扣减，得到前两名余量。正值只保证这批输入的排序。</p>
+   ${proof('原先超差的坐标更接近哪个结果',`<p>在无缓存与有序 F32 互相超差的 ${u.outside} 项中，${u.native_closer} 项原生值更接近双精度，${u.ordered_closer} 项有序值更近。使用缓存时分别为 ${c.native_closer} 项和 ${c.ordered_closer} 项。原生逐值判据和未通过结论保持不变。</p>`+
+       digest('双精度交叉核验报告',D.double.digest))}
+  </article>`;
+}
+
+
+function boardPage(){
+ $('board').innerHTML=`${intro('10　/　STM32H723ZET6 · Linux CubeMX','从复位启动到模型读回',
+ '四个软件实例从复位向量进入启动代码。用两套 USART3 接收流分别检查 Tiny 和 SmolLM2。启动、板级初始化、控制端模拟和推理读回按不同阶段记录。')}
+ <div class="notice warn"><strong>未获部署许可</strong>　这些记录来自独立测试镜像。没有实板、真实串口、探针或 FPGA 交换端。不得据此为实际目标烧录、上电或确定布线。</div>
+ <article class="card">
+  <div class="section-title"><h2>复位向量启动实验</h2>${tag('功能模型 · 6aa8be4','blue')}</div>
+  ${table('早期专用测试布局的启动结果',['模型与接收流','位置数','指令核调用','MCU 帧','DMA 分段','读回字节','首选 ID'],
+    D.cold.map(x=>tr([(x.model==='smollm2'?'SmolLM2 W4A8':'Tiny Dense')+' · RX'+x.rx,x.input_ids.length,fmt(sum(x.kernels)),fmt(x.mcu_frames),fmt(x.segments),fmt(x.size),x.top1.join(' · ')])))}
+  <p>Tiny 提示后选出 7、18、18。SmolLM2 只跑位置 0，输入 504，首选为 3427，尚未到第一个生成位置。两种模型各自的 RX0 和 RX2 读回逐字节一致。</p>
+  <p class="hint">本组早期实验在测试链接布局下执行，部分地址超出实际 Flash。服务入口仍通过 CPU 模型接管。以下单独核对片内地址与完整 C 调用，不能混用不同实验的验收范围。</p>
+  ${proof('逐份查看测试镜像、读回和传输的 SHA-256',D.cold.map(x=>{
+    const id=(x.model==='smollm2'?'SmolLM2':'Tiny')+' RX'+x.rx;
+    return digest(id+' · 专用 ELF',x.elf_sha256)+digest(id+' · 检查点',x.digest)+digest(id+' · 传输',x.transport_sha256);
+  }).join(''))}
+ </article>
+ <div id="physicalRange"></div>
+ <div id="bootReview"></div>
+ ${irqTable()}
+ <div class="grid2">
+  <article class="card"><h2>首次接板前需要确认</h2><ol class="facts">
+   <li><strong>板卡与版本</strong>　实际器件、硅版本、供电、HSE 与 PLL、启动与复位、选项字节、可写扇区和保留区。</li>
+   <li><strong>调试通路</strong>　核对 UID、探针、接线、选路协议、回读和互斥条件。首次接触从只读检查开始。</li>
+   <li><strong>外部数据交换</strong>　确认 OSPI、窗口授权、DDR 可见性、提交次序、错误恢复和复位隔离。</li>
+   <li><strong>写入前授权</strong>　明确允许操作的目标、版本、镜像摘要以及恢复方案。写后校验、冷启动和功能测试分别记录。</li>
+  </ol></article>
+  <article class="card"><h2>需要在实物上测什么</h2><ol class="facts">
+   <li><strong>启动与资源</strong>　真实向量入口、时钟、RAM 自检、缓存维护、中断栈峰值和异常进入。</li>
+   <li><strong>命令与数据口</strong>　实际时钟、有效载荷、往返时间、DMA 提交与阻塞、超时、重复应答和恢复。</li>
+   <li><strong>计算与验收</strong>　保留原始 DWT 样本，记录中断与缓存条件。用留出数据检查参数，再看四节点端到端误差。</li>
+   <li><strong>能耗与稳定性</strong>　首词延迟、稳态吞吐、温度与整板功耗同步记录。当前没有功耗测量。</li>
+  </ol></article>
+ </div>
+ <p class="static-note">离线包的 source/docs/progress/boards.md 记录板级配置与重建入口。source/docs/FIRMWARE.md 列出需要随实板收集的资料。对应的 D5 数值超差可在<a href="#native">原生误差</a>独立核查。</p>`;
+ renderFit();bootReview();
+}
+function samplingPage(){
+ const rows=D.sampling.cases, all=sum(rows.map(t=>t.count));
+ const names=['单步对照','先强制输入，再选词','选中结束词','强制输入结束词'];
+ $('sampling').innerHTML=`${intro('03　/　基础 W8A8 · 完整数值模式','结束词什么时候生效',
+ '输入和选词分开计数。提示和强制词先进入模型，只有模型自己选中结束词才会提前停止。下面四次实验分别从空上下文开始。')}
+ <div class="metrics brief">
+  ${metric('模型实际执行',all/147072+' 个位置','四个独立的短序列','tint')}
+  ${metric('逐位比对',fmt(all)+' 项','每个位置 147,072 个数值')}
+  ${metric('二进制差异','0 项','与对应的 CPU 有序参考比较')}
+  ${metric('结束词 ID','0 或 260','来自各自的实验配置')}
+ </div>
+ <article class="card">
+  <div class="section-title"><h2>逐位置跟踪</h2>
+   <div class="ctl">${select('samplingCase','实验',rows.map((v,i)=>[i,names[i]]),3)}</div>
+  </div>
+  ${leg([['提示',palette[0]],['强制',palette[2]],['模型选词',palette[1]]])}
+  <div id="tokens" class="tokens"></div><div id="tokenText" class="padlet" aria-live="polite"></div>
+ </article>
+ <article class="card">
+  <h2>四组输入和结果</h2>
+  ${table('输入和选词检验',['实验','提示长度','强制 ID','结束 ID','首次选词位置','选出 ID','停止原因','比对值数'],
+    rows.map((r,i)=>tr([`<button data-sample="${i}">${names[i]}</button>`,r.prompt.length,
+     r.forced.join(' · ')||'无',r.eos,r.first,r.chosen.join(' · '),r.end==='eos'?'选中结束词':'达到数量上限',fmt(r.count)])))}
+  <p class="sub">位置从 0 开始。最后一次选出的词元没有再送进模型，因而不单独增加执行位置。</p>
+  ${proof('核对实验来源',digest('744dd9c · 33 份文件的清单',D.sampling.digest)+
+     '<p class="hint">这里用的是 W8A8 映像的有序参考。原生 F32 对照使用另一套实验，<a href="#native">查看超差坐标</a>。</p>')}
+ </article>`;
+ updateSampling();
+}
+function updateSampling(){
+ const index=+$('samplingCase').value;
+ const r=D.sampling.cases[index], fixed=r.prompt.concat(r.forced);
+ const node=(value,title,col,desc)=>`<div style="--tone:${palette[col]}" class="token">
+   <span>${title}</span><strong>${value}</strong><small>${desc}</small></div>`;
+ $('tokens').innerHTML=fixed.map((v,j)=>node(v,'位置 '+j,j<r.prompt.length?0:2,j<r.prompt.length?'提示输入':'强制输入')).join('')+
+ r.chosen.map((v,j)=>node(v,'选词 '+(j+1),1,j+1===r.chosen.length?'到此结束':'送至位置 '+(r.first+j+1))).join('');
+ const why=[
+  '输入 504 后，位置 0 的最高分词元被选中。只要求生成一次，选出结果后就停止。',
+  '提示占用位置 0–4，位置 5 先执行指定的 260，然后才根据分数选出 3575。',
+  '实验允许最多选四个词元。模型在位置 4 选中 260，与本次结束词一致，所以只选一次。',
+  '同样把 260 设为结束词。这次 260 来自强制输入，位置 5 仍须执行。模型先选出 3575，回送到位置 6 后又选出 282。'
+ ];
+ $('tokenText').innerHTML=`<b>在位置 ${r.first} 首次选词</b><p>${why[index]}</p>`;
+ for(const b of $('sampling').querySelectorAll('[data-sample]'))b.setAttribute('aria-pressed',String(+b.dataset.sample===index));
+}
+function gapPage(){
+ $('gaps').innerHTML=`${intro('05　/　单因素实验 · 与各自的优化对照比较','应答后多等多久，调度收益会反转',
+ '组合调度把部分计算与传输重叠，也会增加命令批次。这里对每次成功应答增加一段独占等待，再重新计算资源竞争。正值代表组合调度节省的时间。')}
+ <article class="card">
+ <div class="section-title"><div class="ctl">
+ ${select('gapFmt','精度',[['w4a8','W4A8'],['w8a8','W8A8']],'w4a8')}
+ ${select('gapRate','数据口',[[52,'52 MB/s'],[64,'64 MB/s']],52)}
+ ${select('gapSize','位置范围',[[512,'全程 512 步'],[16,'开头 16 步']],512)}
+ </div>${tag('合成时序','blue')}</div>
+ <div class="focus">
+   <div class="changes"><h2>每步净节省量</h2><p class="hint">选择任一采样点查看明细。横条以毫秒计，左侧为变慢，右侧为加速。</p>
+    <div class="stepset" role="group" aria-label="命令波特率与独占等待" id="gapBars"></div>
+    ${leg([['更慢',palette[3]],['更快',palette[1]],['零差值','#5b6f86']])}
+   </div>
+   <div class="padlet changes" id="gapStats" aria-live="polite"></div>
+ </div>
+ <p id="gapReadout" class="static-note"></p>
+ </article>
+ <article class="card">
+  <div class="section-title"><h2>关键路径拆分</h2><span class="sub" id="gapScope"></span></div>
+  <div id="gapLedger"></div>
+  <p class="hint">每个位置先沿关键依赖链分解计时，再在指定稳态区间取均值。通信栏只计串口线上时间。等待栏仅取关键路径上的 MCU 完成次数乘以额外间隔。主控读回单列，显示值经过舍入。</p>
+ </article>
+ <div class="grid2">
+  <article class="card" id="gapWork"></article>
+  <article class="card">
+   <h2>接板时怎样拆分间隔</h2>
+   <p>先在同一时基下标记完整应答的最后一位、完成发布、各前驱就绪和下一次发送的第一位，再分别记录端口、主控排队和反压。多种等待可能重叠。</p>
+   <p>合成取样中有两个端点，下一次发送都等了 100 µs，发布都用了 60 µs。其中一个端点独占了 60 µs，另一个端点的 60 µs 全部与其他等待重叠。只量两次发送的间距无法区分这两种情况。</p>
+   <p class="hint">复现入口为 <code>tests/simulator/ack_samples.py --example</code>。实板时钟、误差范围和样本来源需另行验证。</p>
+  </article>
+ </div>
+ <div class="notice"><strong>适用边界</strong>　2.4 Mbaud 对照没有增加应答后等待。其余采样点使用 3 Mbaud。512 步的 ${fmt(D.gaps.win+D.gaps.loss)} 次配对中，组合调度快 ${fmt(D.gaps.win)} 次、慢 ${fmt(D.gaps.loss)} 次。这些次数来自选定工况，不能解释为实机胜率。</div>
+ <article class="card">${proof('核对合成时序与两种精度档案',digest('原始组合调度与 C 回放',D.gaps.digest)+
+  digest('16 步档案',D.gaps.pins[16])+digest('512 步档案',D.gaps.pins[512])+digest('原始实验程序',D.gaps.worker))}</article>`;
+ updateGaps();
+}
+function gapSelection(){
+ const t=D.gaps.views.find(v=>v.fmt===$('gapFmt').value&&v.speed===+$('gapRate').value);
+ const n=+$('gapSize').value;
+ return { t,n,points:n===512?t.long:t.short,original:t.fmt==='w4a8'?'合并加载':'残差复用' };
+}
+function updateGaps(){
+ const {t,n,points}=gapSelection();
+ const gains=points.map(r=>r.delta),min=Math.min(0,...gains),max=Math.max(0,...gains),total=max-min,zero=-min/total;
+ $('gapBars').innerHTML=points.map((p,i)=>{
+   const v=p.delta/total,label=p.baud===2400000?'2.4 M · 0':p.gap+' µs';
+   return `<button class="stepbar" data-gap="${i}" aria-pressed="false" aria-label="${p.baud/1e6} Mbaud，等待 ${p.gap} 微秒，每步${v>0?'节省':'增加'} ${fmt(Math.abs(p.delta))} 纳秒">
+    <span>${label}</span><span class="diverge" aria-hidden="true" style="--zero:${percent(zero,5)}">
+    <i style="left:${percent(zero+Math.min(0,v),5)};width:${percent(Math.abs(v),5)};background:${v>=0?palette[1]:palette[3]}"></i></span>
+    <b class="${v>0?'gain':'loss'}">${signed(p.delta/1e6,4)}</b></button>`;
+ }).join('');
+ const local=t.short.slice(5,7);
+ $('gapReadout').textContent=n===16?
+  '在 '+local[0].gap+' 与 '+local[1].gap+' µs 的相邻采样点，每步净节省量从 '+signed(local[0].delta,0)+' ns 变为 '+signed(local[1].delta,0)+' ns。节点仲裁顺序能随等待变化，这个局部反转不能外推成全局阈值。':
+  '完整会话的两个非零等待点为 '+points[2].gap+' µs 和 '+points[3].gap+' µs，前者每步节省 '+fmt(points[2].delta)+' ns，后者每步多用 '+fmt(-points[3].delta)+' ns。切换至开头 16 步可查看更密的采样。';
+ selectGap(n===512?3:6);
+}
+function selectGap(i){
+ const {t,n,points,original}=gapSelection(),p=points[i],a=p.sides[0],b=p.sides[1];
+ for(const button of $('gapBars').querySelectorAll('button'))button.setAttribute('aria-pressed',String(+button.dataset.gap===i));
+ const scaled=(v,k=3)=>(v/1e6/(n-5)).toFixed(k),rate=x=>((n-5)*1e9/x.time).toFixed(5);
+ $('gapStats').innerHTML=`<div>${tag(p.baud/1e6+' Mbaud · '+p.gap+' µs','blue')}</div>
+ <div><span class="sub">组合调度每步${p.delta>0?'节省':'增加'}</span>
+ <strong class="large ${p.delta>0?'gain':'loss'}">${(Math.abs(p.delta)/1e6).toFixed(6)} ms</strong></div>
+ ${list([[original+' · token/s',rate(a)],['组合 · token/s',rate(b)],['吞吐变化',signed((a.time/b.time-1)*100,3)+'%'],
+ ['首词延迟',sec(a.first)+' → '+sec(b.first)]])}
+ <p class="hint">首词取前 5 步合计。之后 ${n-5} 个位置用于比较吞吐。全部数据均为事件模型用时。</p>`;
+ $('gapScope').textContent='位置 5–'+(n-1)+' · 毫秒 / 步';
+ const costs=['命令线上时间','节点执行','共享服务及排队','应答后独占等待','主控读回','合计'];
+ $('gapLedger').innerHTML=table('稳态每步关键路径',[ '关键路径',original,'组合调度','节省时间' ],costs.map((name,k)=>{
+  const old=k<5?a.parts[k]:a.time,now=k<5?b.parts[k]:b.time;
+  return tr([name,scaled(old,5),scaled(now,5),signed((old-now)/1e6/(n-5),5)],k===5);
+ }));
+ const [old,now]=t.full,span=c=>c[0]===c[1]?fmt(c[0]):fmt(c[0])+' → '+fmt(c[1]);
+ $('gapWork').innerHTML=`<h2>重新安排工作带来的成本</h2>
+ ${list([[original+' · 工作批次',fmt(old.work)],['组合 · 工作批次',fmt(now.work)],['新增命令流量',fmt(now.uart-old.uart)+' B']])}
+ <p class="hint">以上为同精度完整 512 步的工作量，排除建链。两种安排在对应的 Full 与 C 端读回中保持原有检查点和选词。</p>
+ <h3>所选范围内，关键路径上的 MCU 应答</h3>
+ ${list([[original,span(a.critical)],['组合',span(b.critical)]])}
+ <p class="hint">${n===512?'在位置 128、256、384，两侧各增加 30 次。表中列出首末位置。':'前 16 个位置内次数不变。'}</p>`;
+}
+function kernelsPage(){
+ const k=D.kernels;
+ $('kernels').innerHTML=`${intro('06　/　基础量化 · 第 0 层','注意力怎样跨过分块边界',
+   '用归档中的输入词元，从空缓存重算第一层注意力。每个查询头只能读到当前位置。切换位置 127 与 128，查看同一组头如何接着处理新增的键。')}
+ <div class="card">
+  <div class="section-title"><h2>可见范围和分块</h2>
+   <div class="ctl">${select('kernelModel','精度',k.cases.map(r=>[r.key,model(r.key)]),'canonical-w8a8')}</div>
+  </div>
+  <div class="jump"><span class="label">查询位置</span>${k.cases[0].samples.map(s=>`<button data-query="${s.position}">${s.position}</button>`).join('')}</div>
+  <div id="attentionRange" aria-live="polite"></div>
+ </div>
+ <div id="kernelFacts" class="metrics brief"></div>
+ <div class="grid2">
+  <article class="card"><h2>每块结束后核对什么</h2>
+   <p>9 个查询头分成 3 组。每组共享一对键和值。第一块初始化累加器，后续块延续上一次的最大值、指数和与 64 维加权和。</p>
+   <div id="attentionBlocks"></div>
+   <p class="sub">批号从 1 起算，限当前输入。FP32 有序参考逐位检查所选位置的全部头，另核对 512 行键、值和旋转表。</p>
+  </article>
+  <article class="card"><h2>换用双精度完整求和</h2>
+   <p>将当前可见的所有键一次送入双精度 Softmax。下表标出每种算法与有序单精度输出相差最大的分量。</p>
+   <div id="attentionError"></div>
+   <p class="sub">第一行沿用已旋转的查询和键，第二行直接按相对角计算。这两个差值只用于诊断，<a href="#native">原生 F32 的超差</a>仍单独计数。</p>
+  </article>
+ </div>
+ <article class="card"><h2>位置 0 的投影抽查</h2>
+  <p>第一个输入词元 ID 为 504。Q 和 Down 投影逐行检查整数点积与尺度，直接解包的权重码只覆盖指定样本行。</p>
+  <div id="projectionRows"></div>
+  <div id="kernelProof"></div>
+ </article>
+ <p class="notice">这个实验使用固定输入，检查范围止于第 0 层对应的算子。它没有运行整套模型的选词流程。<a href="#decoder">查看四节点输出</a></p>`;
+ showKernel(128);
+}
+function showKernel(p){
+ const item=D.kernels.cases.find(r=>r.key===$('kernelModel').value);
+ const s=item.samples.find(v=>v.position===p), n=p+1;
+ $('attentionRange').dataset.position=p;
+ document.querySelectorAll('[data-query]').forEach(el=>el.setAttribute('aria-pressed',String(+el.dataset.query===p)));
+ const bands=Array.from({length:4},(_,i)=>{
+  const b=s.blocks[i],len=b?.count||0;
+  return `<div class="kvcell"><div class="kvstrip"><i class="${i?'carry':'first'}" style="width:${100*len/128}%"></i></div>
+   <span>${128*i}–${128*i+127}</span><strong>${b?len+' 行':'未读'}</strong></div>`;
+ });
+ $('attentionRange').innerHTML=`<div class="kvbands">${bands.join('')}</div>
+ <p class="kvnote">词元 ID <b>${D.host[item.key].steps[p][0]}</b>，可读 <b>${n}</b> 行。${s.blocks.length===1?'只需一个块。':`第 ${s.blocks.length} 块接着处理 ${s.blocks.at(-1).count} 行，沿用前一块的状态。`}</p>`;
+ $('kernelFacts').innerHTML=[
+  metric('当前查询',s.blocks.length+' 个块',s.blocks.length*9+' 次头状态核对','tint'),
+  metric('4 个查询位置',item.states+' 份状态',item.heads+' 个头输出，逐位一致'),
+  metric('逐位对照',fmt(item.checked)+' 项','含 512 个位置的键和值'),
+  metric('执行到头输出',fmt(item.batches)+' 批',fmt(item.steps)+' 次 ATT_STEP')
+ ].join('');
+ $('attentionBlocks').innerHTML=table('当前可见块',['位置范围','状态','节点 0 / 1 / 2 的批号'],
+   s.blocks.map((b,i)=>tr([b.first+'–'+(b.first+b.count-1),i?'延续':'初始化',b.node_batches.join(' / ')],i===s.blocks.length-1)));
+ $('attentionError').innerHTML=table('双精度对照',['计算方式','最大绝对差','查询头','通道'],
+   [s.direct_fp64,s.relative_angle_fp64].map((e,i)=>tr([i?'相对角':'固定旋转',e.max_abs.toExponential(4),e.head,e.lane])));
+ $('projectionRows').innerHTML=table('位置 0 的整数计算',['投影','行 × 列','激活尺度','首行点积','末行点积','抽查行数','展开码数'],
+   item.targets.map(a=>tr([a.label,a.rows+' × '+a.columns,a.scale.toPrecision(7),fmt(a.first),fmt(a.last),a.samples.length,fmt(a.codes)])));
+ $('kernelProof').innerHTML=proof('查看算子样本与来源',
+  item.targets.map(a=>`<p class="hint">${a.label} 抽查行号　${a.samples.join(' · ')}</p>`).join('')+
+  digest('投影摘要',D.kernels.projection)+digest('注意力摘要',D.kernels.attention)+
+  digest('对应的宿主 C 轨迹',item.trajectory)+digest('权重',item.weights)+
+  digest('位置 '+p+' 的块状态',s.sha256.states)+digest('位置 '+p+' 的头输出',s.sha256.heads));
+}
+function ledgerPage(){
+ const l=D.ledger,z=l.receipt;
+ $('ledger').innerHTML=`${intro('07　/　SmolLM2 · 短程账本','逐批核对选词与时序回放',
+  '对 6 份映像分别执行强制输入、贪心选词和时序回放。时序回放沿用贪心选出的词元，逐位置比较工作批的原始字节、批号和模拟时长。')}
+ <div class="metrics brief">
+  ${metric('覆盖的工作批',fmt(z.batches),z.cases+' 次运行，均读回原始账本','tint')}
+  ${metric('有序数值对照',fmt(z.ordered_elements),z.numeric_positions+' 个位置，差异 0 项')}
+  ${metric('时序回放',z.replay_positions+' 个位置','沿用选词结果，不计数值')}
+  ${metric('精简套件',fmt(l.size)+' B','3 份 JSON 和 3 份 CSV')}
+ </div>
+ <article class="card">
+  <div class="section-title"><h2>比较三种运行</h2>
+   <div class="ctl">${select('ledgerModel','映像',keys.map(k=>[k,model(k)]),'canonical-w8a8')}</div>
+  </div>
+  <div id="ledgerTable"></div>
+  <p class="sub">强制输入共 7 个位置。贪心选词与时序回放各 8 个位置，最后选出的词元不再送入下一步。</p>
+ </article>
+ <article class="card">
+  <div class="section-title"><h2>定位到一个工作批区间</h2>
+   <div class="ctl">${select('ledgerMode','运行',[['greedy','贪心选词'],['replay','时序回放'],['forced','强制输入']],'greedy')}</div>
+  </div>
+  <div id="ledgerSteps" class="jump"></div>
+  <div id="ledgerDetail" aria-live="polite"></div>
+ </article>
+ <div class="notice">完整账本共 ${fmt(z.bytes)} B，保留在 Linux 服务器。这里提供摘要、批号和字节数，无法由摘要恢复原始报文。精简套件的大小不含索引。数值结果仅对照有序 CPU 运算。<a href="#native">查看原生 F32 检查</a></div>`;
+ updateLedger();
+}
+const routeName={forced:'强制输入',greedy:'贪心选词',replay:'时序回放'};
+function updateLedger(){
+ const key=$('ledgerModel').value,rows=D.ledger.cases.filter(r=>r.key===key);
+ const selected=rows.find(r=>r.mode===$('ledgerMode').value);
+ $('ledgerTable').innerHTML=table('三种运行方式',['运行','输入数','选出或复用 ID','批数','模拟时长 / ms','逐位对照','账本 SHA-256 前缀'],
+   rows.map(r=>tr([`<button data-case-mode="${r.mode}">${routeName[r.mode]}</button>`,r.ids.length,r.generated.join(' · ')||'无',
+    fmt(r.batches),(r.ns/1e6).toFixed(3),r.checked?fmt(r.checked)+' 项':'不适用',`<code>${r.ledger.slice(0,14)}</code>`],r===selected)));
+ $('ledgerSteps').innerHTML='<span class="label">位置</span>'+selected.ids.map((token,i)=>`<button data-ledger-step="${i}">${i}</button>`).join('');
+ showLedger(Math.min(Number($('ledgerDetail').dataset.step||0),selected.ids.length-1));
+}
+function showLedger(i){
+ const r=D.ledger.cases.find(row=>row.key===$('ledgerModel').value && row.mode===$('ledgerMode').value);
+ const [first,last,size,hash]=r.positions[i], el=$('ledgerDetail');
+ el.dataset.step=i;
+ document.querySelectorAll('[data-ledger-step]').forEach(e=>e.setAttribute('aria-pressed',String(+e.dataset.ledgerStep===i)));
+ el.innerHTML=`<div class="ledgerMeta">
+  <div><span>位置 ${i} · 输入 ID</span><strong>${fmt(r.ids[i])}</strong></div>
+  <div><span>首批至末批（从 1 起）</span><strong>${fmt(first)} – ${fmt(last)}</strong></div>
+  <div><span>区间工作批</span><strong>${fmt(last-first+1)}</strong></div>
+  <div><span>原始字节数</span><strong>${fmt(size)}</strong></div>
+ </div>${digest('位置 '+i+' 的工作批 SHA-256',hash)}
+ ${proof('核对本次运行和归档',digest(model(r.key)+' · '+routeName[r.mode],r.ledger)+
+ digest('精简归档索引',D.ledger.index)+'<p class="hint">原始账本版本 d4273f8　·　精简版本 04fc1c4</p>')}`;
+}
+function qualityPage(){
+ $('quality').innerHTML=`${intro('08　/　SmolLM2 · 同一语料与教师','量化后损失了多少预测质量',
+ '原生 F32 提供逐词元的对照分数。选用相同输入，分别检查基础、通道均衡和逐行拟合映像。困惑度越低，模型给真实后续词元分配的概率越高。')}
+ <article class="card"><div class="section-title"><h2>选择对照组</h2>${tag('统一双线程','blue')}</div>
+ <div class="ctl">
+ ${select('splitSelect','语料',[['holdout','留出集 · 24 句'],['samples','固定集 · 8 句']],'holdout')}
+ ${select('variantSelect','比较',[['channel8','W8A8 · 通道均衡'],['row4','W4A8 · 逐行拟合'],['channel4','W4A8 · 通道均衡']],'channel8')}
+ </div><div id="qualitySummary" class="metrics brief" aria-live="polite"></div></article>
+ <div class="focus">
+  <article class="card"><h2>全组困惑度</h2><div id="qualityBars" class="scorebars"></div>
+   <p class="hint">横条从 0 开始，使用同一线性刻度。按全部有效预测的平均负对数似然取指数，长句按实际预测数计权。</p>
+  </article>
+  <article class="card"><h2>逐句看变化</h2><p id="qualityHint" class="hint"></p>
+   <div id="sampleList" class="selected-sentence" role="group" aria-label="选择句子编号"></div>
+   <div class="padlet changes" id="sentencePanel" aria-live="polite"></div>
+  </article>
+ </div>
+ <article class="card"><div class="section-title"><h2>六份可执行映像</h2><a href="#decoder">查看实际选词 →</a></div>
+ <div id="qualityRows"></div>
+ <p class="hint">首选一致率按与教师首选相同的次数计算。余弦相似度与最大绝对误差比较全词表分数。能逐位复现各自量化计算，并不保证量化后仍然选出与教师相同的词元。</p></article>
+ <article class="card"><div class="section-title"><h2>为什么保留 W4 逐行拟合</h2>${tag('单独实验 · 未接入模拟器','warn')}</div>
+ <p>预先冻结四个候选。用 24 句校准，在另 12 句、129 个预测位置上按平均 KL 散度选取最小值。固定集和留出集仅用于复核。组合指在逐行拟合前对指定投影做通道补偿。</p>
+ <div id="combination" class="grid2"></div>
+ <p class="static-note">基础逐行镜像的首步 49,152 个输出与有序参考逐位相同。三个新组合使用独立的转换规则，现有模拟器按版本要求拒绝。候选分数仅来自有序 CPU 参考。</p>
+ ${proof('查看独立质量报告、选型和镜像摘要',digest('六份映像的独立质量复核',D.quality.digest)+
+  digest('冻结后的选择记录',D.quality.choice_digest)+digest('W4 组合报告',D.quality.combo_digest)+
+  digest('模拟器镜像核验记录',D.quality.admission_digest)+D.quality.order.map((k,i)=>digest(models[i],D.quality.images[k])).join(''))}
+ </article>`;
+ updateQuality();
+}
+function qname(key){return key==='teacher2'?'原生教师':models[D.quality.order.indexOf(key)]}
+function shortNum(x){return x<0.001?x.toExponential(2):x.toFixed(3)}
+function signed(x,d=2){return (x>0?'+':x<0?'−':'')+Math.abs(x).toFixed(d)}
+function updateQuality(){
+ const q=D.quality,s=$('splitSelect').value,v=$('variantSelect').value,b=v==='channel8'?'w8':'w4';
+ const t=q.splits[s],g=t.groups,a=g[b],c=g[v],delta=q.changes[v][s];
+ $('qualitySummary').innerHTML=[
+  metric(qname(b)+' · 困惑度',a.perplexity.toFixed(2),a.predictions+' 次预测'),
+  metric(qname(v)+' · 困惑度',c.perplexity.toFixed(2),'相对基础 '+signed(delta.ppl_change),delta.ppl_change<0?'tint':'danger'),
+  metric('与教师首选相同',c.top1_equal+' / '+c.predictions,'相对基础 '+signed(delta.equal_change,0)+' 次',delta.equal_change<0?'danger':''),
+  metric('句子损失降低',delta.sentences_lower_nll+' / '+t.rows.length,delta.sentences_higher_nll+' 句损失增加')
+ ].join('');
+ const order=['teacher2','f32','w8','channel8','w4','row4','channel4'];
+ const score=k=>k==='teacher2'?a.reference_perplexity:g[k].perplexity;
+ const high=Math.max(...order.map(score));
+ $('qualityBars').innerHTML=order.map(k=>`<div class="scoreline"><span>${qname(k)}</span>
+ <span class="rail" aria-hidden="true"><i style="width:${percent(score(k)/high,4)};background:${k===v?palette[1]:k===b?palette[0]:k==='teacher2'?'#173858':'#b6c8d9'}"></i></span><b>${score(k).toFixed(2)}</b></div>`).join('')+leg([['基础组',palette[0]],['候选组',palette[1]]]);
+ $('qualityHint').textContent='青色为候选损失降低，橙色为增加。选择编号可查看句子及平均每词元损失。';
+ $('sampleList').innerHTML=t.rows.map((r,i)=>{
+  const diff=r.scores[v][0]-r.scores[b][0],name=diff<0?'降低':diff>0?'上升':'相同';
+  return `<button data-sentence="${i}" aria-label="第 ${i+1} 句，候选损失${name}" class="${diff<0?'gain':diff>0?'loss':''}">${i+1}</button>`;
+ }).join('');
+ showSentence(0);
+ $('qualityRows').innerHTML=table('同一输入的六组质量数据',['映像','困惑度','首选相同','一致率','平均余弦','最大绝对误差','首四个生成 ID'],
+  order.slice(1).map(k=>tr([`<button data-route="${keys[q.order.indexOf(k)]}" data-mode="paired">${qname(k)}</button>`,
+   g[k].perplexity.toFixed(3),g[k].top1_equal+' / '+g[k].predictions,percent(g[k].top1_agreement,2),
+   g[k].mean_cosine.toFixed(6),shortNum(g[k].max_abs_error),q.greedy[k].join(' · ')],k===v)));
+ const sel=q.selection,e=t.combo;
+ $('combination').innerHTML=table('选择阶段',['预选方案','平均 KL','首选相同'],[['row','仅逐行'],['qkv','加 QKV 补偿'],['ffn','加 FFN 补偿'],['both','两项都加']].map(
+ ([k,n])=>tr([n,sel[k].mean_kl.toFixed(6),sel[k].top1_equal+' / '+sel[k].predictions],k==='row')))+
+ `<div class="padlet changes"><h3>${s==='holdout'?'留出集':'固定集'}复核</h3>
+ ${list([['原逐行困惑度',e.row.perplexity.toFixed(3)],['全组合困惑度',e.both.perplexity.toFixed(3)],
+ ['首选相同的次数',e.row.top1_equal+' → '+e.both.top1_equal],['平均 KL',e.row.mean_kl.toFixed(4)+' → '+e.both.mean_kl.toFixed(4)]])}</div>`;
+}
+function showSentence(i){
+ const s=$('splitSelect').value,v=$('variantSelect').value,b=v==='channel8'?'w8':'w4',r=D.quality.splits[s].rows[i];
+ for(const btn of $('sampleList').querySelectorAll('button'))btn.setAttribute('aria-pressed',String(+btn.dataset.sentence===i));
+ $('sentencePanel').innerHTML=`<div class="sub">第 ${i+1} 句 · ${r.n} 次预测</div><p class="quality-text" lang="en">${escapeText(r.text)}</p>
+ ${list([b,v,'teacher2'].map(k=>[qname(k),(r.scores[k][0]/r.n).toFixed(3)]))}
+ <p class="hint">候选与教师首选相同 ${r.scores[v][1]} 次，基础组相同 ${r.scores[b][1]} 次。</p>`;
+}
+function witnessTable(){
+ const f=D.first,w=f.first,tx=f.short_producer,rows=f.routes;
+ const order=[['control_2','短强制 · 双线程'],['control_1','短强制 · 单线程'],['short','短强制 · 逐词'],
+    ['uncached','贪心 · 无缓存'],['cached','贪心 · 有缓存'],['greedy','贪心 · 逐词'],['forced','长强制 · 逐词'],['forced_uncached','长强制 · 整段']];
+ return `<article class="card">
+  <div class="section-title"><h2>八种调用的首个超差坐标</h2>${tag('逐值未通过','warn')}</div>
+  <p>位置 ${w.position}，输入 ${w.input_id}。第 ${w.layer} 层的前馈残差 <b>${w.field}[${w.index}]</b> 首先超出约定容差。以两线程七词前向为例，下面把差值和门槛放到同一尺度。</p>
+  <div class="metrics brief">
+    ${metric('有序 F32',w.reference.toFixed(9),'容差的参考值')}
+    ${metric('原生 F32',w.actual.toFixed(9),'双线程 · 整段')}
+    ${metric('绝对差',w.absolute_error.toFixed(9),'允许 '+w.allowed.toFixed(9),'danger')}
+    ${metric('独立 FP64',f.fp64.numpy.value.toFixed(9),'定位用，不替换原门槛')}
+  </div>
+  ${table('首次超差与调用形状',['调用','输入形状','线程','原生值','绝对差','总超差','比较项数','首两名分差'],
+     order.map(([k,n])=>{const r=rows[k];return tr([n,escapeText(r.shape),r.threads,r.native.toFixed(9),
+       r.absolute_error.toFixed(9),fmt(r.outside),fmt(r.elements),r.native_gap===null?'未返回':r.native_gap.toFixed(6)],k==='control_2')}))}
+  <p class="hint">长程的贪心和强制序列在第六个输入起不同，只能在相同历史下逐项核对。缓存调用没有返回前四个位置的输出分数。</p>
+  ${proof('定位到短程命令批次',`<p>短程模型在节点 ${tx.node} 执行 ${tx.operation} 批 ${tx.compute_batch}，经预约 ${tx.reserve_batch}、STORE ${tx.store_batch} 和 FLUSH ${tx.flush_batch} 提交。长程记录的 ${rows.uncached.layer_commit} 是该层提交批。</p>`+
+    digest('十份数值档案的首差核查',f.digest)+digest('逐词与强制序列',D.sequential.digest))}
+ </article>`;
+}
+function irqTable(){
+ const f=D.fault;
+ return `<article class="card">
+  <div class="section-title"><h2>异常入口与静态空间</h2>${tag('软件模型','blue')}</div>
+  <p>两个接收配置各有 20 个异常场景。按 ELF 摘要，将异常记录与同一镜像的内存布局关联。下表余量均以字节计。</p>
+  ${table('异常测试映像的可用空间',['接收流','场景','DTCM 剩余','Flash 尾部','DMA 尾部'],
+    f.records.map(r=>tr(['RX'+r.rx,r.cases,fmt(r.dtcm),fmt(r.tail),fmt(r.dma)])))}
+  <p class="hint">完整检查包括 ${f.images} 个构建的 ${f.sections} 个分配节，拒绝 ${f.negative} 个错误样本和 ${f.bounds} 个越界一字节的链接样本。静态余量不能证明真实中断嵌套下的峰值栈深度。</p>
+  ${proof('核对构建和记录',f.records.map(r=>digest('RX'+r.rx+' · ELF',r.elf)).join('')+digest('异常场景总表',f.irq)+digest('内存布局总表',f.memory))}
+ </article>`;
+}
+
+const handlers={review,decoder,sampling:samplingPage,timing:timingPage,gaps:gapPage,kernels:kernelsPage,ledger:ledgerPage,quality:qualityPage,native:nativePage,board:boardPage};
+const refresh={decoder:updateDecoder,timing:timeGraph,native:updateNative};
+function move(view,p){
+ if(!Number.isInteger(p))p=pos[view];
+ p=pos[view]=Math.max(0,Math.min(511,p));
+ $(view+'Range').value=$(view+'Num').value=p;
+ document.querySelectorAll('[data-step][data-view="'+view+'"]').forEach(el=>el.disabled=(el.dataset.step<0?p===0:p===511));
+ document.querySelectorAll('[data-go][data-view="'+view+'"]').forEach(el=>el.setAttribute('aria-pressed',String(+el.dataset.go===p)));
+ refresh[view]();
+}
+function activate(){
+ const key=location.hash.slice(1);
+ page=Object.hasOwn(handlers,key)?key:'review';
+ for(let [k,fn] of Object.entries(handlers)){
+   const panel=$(k);panel.hidden=k!==page;
+   const link=document.querySelector('nav a[href="#'+k+'"]');
+   if(k===page)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
+   if(!panel.children.length)fn();
+ }
+ if(page==='timing'){
+  $('timingKey').value=timingKey;$('speed').value=speed;updateTiming();
+ }
+ if(page==='decoder'){$('modelKey').value=modelKey;$('schedule').value=sched}
+ if(Object.hasOwn(pos,page))move(page,pos[page]);
+ if(key==='report')$('report').focus({preventScroll:true});
+ window.scrollTo(0,0);
+}
+function onError(msg){
+ $('error').hidden=false;
+ $('error').textContent='报告加载出错，建议检查文件完整性。 '+String(msg);
+}
+window.addEventListener('error',e=>onError(e.message));
+window.addEventListener('hashchange',activate);
+let resizeID=0;
+window.addEventListener('resize',()=>{
+ cancelAnimationFrame(resizeID);
+ resizeID=requestAnimationFrame(()=>{if(page==='timing')timeGraph();if(page==='native')nativeGraph()});
+});
+document.addEventListener('input',e=>{
+ if(e.target.id===page+'Range')move(page,e.target.valueAsNumber);
+});
+document.addEventListener('change',e=>{
+ const id=e.target.id, v=e.target.value;
+ if(id===page+'Num')move(page,e.target.valueAsNumber);
+ if(id==='kernelModel')showKernel(+$('attentionRange').dataset.position);
+ if(id==='ledgerModel'||id==='ledgerMode')updateLedger();
+ if(id==='samplingCase')updateSampling();
+ if(['gapFmt','gapRate','gapSize'].includes(id))updateGaps();
+ if(['variantSelect','splitSelect'].includes(id))updateQuality();
+ if(id==='modelKey'){modelKey=v; updateDecoder()}
+ if(id==='schedule'){sched=v; updateDecoder()}
+ if(id==='timingKey'){timingKey=v; updateTiming()}
+ if(id==='windowId')updateService();
+ if(id==='speed'){speed=Number(v); updateTiming()}
+});
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button'),plot=e.target.closest('[data-plot]');
+ if(plot){
+  const rect=plot.getBoundingClientRect(),f=(e.clientX-rect.left)/rect.width;
+  const L=Number(plot.dataset.left||0),R=Number(plot.dataset.right||1);
+  move(plot.dataset.plot,Math.round((f-L)/(R-L)*511));return;
+ }
+ if(!b)return;
+ const a=b.dataset;
+ if(a.query!==undefined)showKernel(+a.query);
+ if(a.ledgerStep!==undefined)showLedger(+a.ledgerStep);
+ if(a.caseMode!==undefined){$('ledgerMode').value=a.caseMode;updateLedger()}
+ if(a.sentence!==undefined)showSentence(+a.sentence);
+ if(a.gap!==undefined)selectGap(+a.gap);
+ if(a.sample!==undefined){$('samplingCase').value=a.sample;updateSampling()}
+ if(a.step)move(a.view,pos[a.view]+Number(a.step));
+ if(a.go)move(a.view,Number(a.go));
+ if(a.nav){
+  const dir=a.nav==='prev'?-1:1;
+  for(let j=1;j<=512;j++){
+   const p=(pos.native+j*dir+512)%512;
+   if(D.native.uncached.rows[p].n || D.native.cached.rows[p].n){move('native',p);break}
+  }
+ }
+ if(a.route){
+  modelKey=a.route;sched=a.mode;
+  if(page==='decoder') { activate();$('modelKey').focus({preventScroll:true}) }
+  else location.hash='decoder';
+ }
+ if(a.timing){
+  timingKey=a.timing;speed=Number(a.rate);
+  activate();$('timingKey').focus({preventScroll:true});
+ }
+});
+$('release').textContent=(I.preview?'预览 · ':'')+I.revision.slice(0,7);
+activate();
+
+
+function renderFit(){
+ const first=D.fit[0];
+ const regions=[['TABLE','向量表'],['FLASH','代码和初值'],['DTCM','DTCM 池'],['SYS','系统数据'],['STACK','栈保留区'],['AXI','AXI 与有效位'],['DMA','DMA 缓冲']];
+ const regionInfo=table('H723ZE 七个链接区域的空间',['区域','首地址','保留量','已分配','剩余'],regions.map(([k,name])=>{
+   const v=first.regions[k];
+   return tr([name,'0x'+v.start.toString(16).padStart(8,'0'),fmt(v.end-v.start),fmt(v.used),fmt(v.free)]);
+ }));
+ $('physicalRange').innerHTML=`<article class="card">
+  <div class="section-title"><h2>把相同对象链接到片内 Flash</h2>${tag('地址复核 · d40dd2a','blue')}</div>
+  <div class="metrics">
+   ${metric('Flash 载荷',fmt(first.payload)+' B','三个非空加载段','tint')}
+   ${metric('Flash 占用范围',fmt(first.extent)+' B',percent(first.extent/524288,2)+' 的 512 KiB 容量')}
+   ${metric('Tiny · 栈写入',fmt(first.top)+' B','跟踪所有栈写入')}
+   ${metric('SmolLM2 · 栈写入',fmt(D.fit[2].top)+' B','跟踪深度从 1,864 B 起')}
+  </div>
+  <div class="grid2">
+   <div>${regionInfo}<p class="hint">表中容量单位为字节。栈和模型内存池由链接器整块保留，已分配量不代表实际使用峰值。</p></div>
+   <div><ul class="facts">
+    <li>从 <code>0x08000000</code> 放置向量表。代码从 <code>0x08000400</code> 开始。加上 ${first.regions.TABLE.free} 字节空隙后，Flash 占用范围到 <code>0x${(0x08000000+first.extent).toString(16).padStart(8,'0')}</code>，不含该地址。</li>
+    <li>对七个区域分别填满余量再增加 1 字节，七次链接均失败。占用模型的 4 字节返回地址也被单独拒绝。扣除该保留地址后，尾部还剩 ${fmt(first.tail)} 字节。</li>
+    <li>两个接收流在相同模型上的原始读回均与旧实验一致。保留的 16 KiB 栈在软件实例中只记录实际写入。未模拟异常硬件压栈，不是最坏情况上界。</li>
+   </ul></div>
+  </div>
+  ${proof('片内布局的两种测试镜像',D.fit.slice(0,2).map(t=>digest('RX'+t.rx+' · 片内测试 ELF',t.elf)).join(''))}
+ </article>`;
+}
+
+function bootReview(){
+ let current=D.auto[0], earlier=D.fit[0];
+ const makeRow=(label,row)=>{
+  const table=row.regions.TABLE, flash=row.regions.FLASH;
+  return tr([label,'0x'+table.start.toString(16).padStart(8,'0'),fmt(row.payload),fmt(table.free),fmt(row.extent),fmt(flash.free-4)]);
+ };
+ $('bootReview').innerHTML=`<article class="card">
+  <div class="section-title"><h2>从生成的 main 直接进入服务</h2>${tag('临时测试工程 · 5fe02d5','blue')}</div>
+  <p>在临时副本的用户代码区加入 56 字节的声明和调用。四个 M7 软件实例从复位向量启动，进入 <code>main</code>、<code>fixture_start</code>、<code>hal_prepare</code> 和 <code>hal_service</code>，全程由测试镜像执行指令，无需在中途改写程序计数器。</p>
+  <div class="metrics">
+  ${metric('Flash 占用范围',fmt(current.extent)+' B','比上一布局多 '+fmt(current.extent-earlier.extent)+' B','tint')}
+  ${metric('Tiny · 栈写入',fmt(current.top)+' B','追踪起点为 1 B')}
+  ${metric('SmolLM2 · 栈写入',fmt(D.auto[2].top)+' B','追踪起点为 1,864 B')}
+  ${metric('每条接收路径',current.identity+' 项拒绝','限 Tiny 的模拟身份检查')}
+  </div>
+  ${table('两种片内启动实验的地址和空间，单位字节',['布局','向量起址','载荷','空隙','占用范围','可用尾部'],[makeRow('手动接入',earlier),makeRow('C 调用',current)])}
+  <div class="grid2">
+  <ul class="facts"><li>两套镜像分别按 RX0 与 RX2 构建。七个区域都做过填满与增加 1 字节的边界检查，Flash 尾部另外预留 4 字节的模型返回地址。</li>
+  <li>两路 Tiny 都拒绝缺少身份、槽位无效、编号无效、重复编号和槽位错配。拒绝发生在写入节点身份、外设访问及中断之前。这里使用仿真输入，没有读取真实板卡身份。</li></ul>
+  <ul class="facts"><li>两路 Tiny 均核对 5 个位置与 3 次选词。SmolLM2 两路各核对首个输入位置。每路都与旧实验保存的原始读回相同。</li>
+  <li>栈只列最深的观测写入，未包含硬件异常压栈。启动时钟、引脚、缓存、中断和外部交换仍需实物确认。</li></ul>
+  </div>
+  ${proof('自动调用的 ELF 和链接边界',D.auto.slice(0,2).map(t=>digest('RX'+t.rx+' · 临时 ELF',t.elf)).join('')+digest('两组链接边界',D.edge))}
+ </article>`;
+}
+
+</script>
+</body>
+</html>
