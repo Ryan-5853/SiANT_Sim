@@ -70,7 +70,7 @@ export class Jobs {
     $('#open-jobs').onclick = () => this.open(false);
     $('#last-job').onclick = () => this.open(true);
     $('#close-jobs').onclick = () => $('#jobs').close();
-    $('#jobs').onclose = () => { this.version++; };
+    $('#jobs').onclose = () => { if (!$('#jobs').open) this.retire(); };
     $('#new-job').onclick = () => this.newPlan(this.selection());
     $('#history').onclick = () => this.history(this.page === 'history' ? this.current : this.latest);
     $('#job-selector').onchange = () => this.history($('#job-selector').value);
@@ -99,8 +99,23 @@ export class Jobs {
 
   get precondition() { return { mode: 'mock', inventory_revision: this.snapshot.inventory_revision }; }
 
+  // Escape may close a modal even when its close button is disabled.
+  // Retire the view, never a submission the server may already have saved.
+  retire() {
+    this.version++;
+    this.loading = this.plan = this.catalog = null;
+    this.busy = false;
+  }
+
+  active(version) {
+    return this.version === version && this.online && $('#jobs').open;
+  }
+
   update(snapshot, online, serverTime) {
-    const rejoined = online && !this.online;
+    const changed = this.snapshot && (snapshot.service_id !== this.snapshot.service_id ||
+      snapshot.inventory_revision !== this.snapshot.inventory_revision);
+    const rejoined = online && (!this.online || changed);
+    if (changed || (!online && this.online)) this.retire();
     this.serverTime = serverTime;
     this.snapshot = snapshot;
     this.online = online;
@@ -114,7 +129,13 @@ export class Jobs {
     }
     $('#open-jobs').disabled = $('#last-job').disabled = !online;
     if (!$('#jobs').open) return;
-    if (!online) $('#confirm-host').checked = $('#confirm-review').checked = false;
+    if (!online) {
+      $('#confirm-host').checked = $('#confirm-review').checked = false;
+      $('#plan').hidden = true;
+    }
+    if (rejoined && this.page === 'preview') {
+      return this.newPlan(checked('#pick-targets'), this.retryOf, $('#scenario').value);
+    }
     this.controls();
     if (this.page === 'history' && online && !this.busy) {
       if (rejoined) return this.history(this.current);
@@ -128,6 +149,7 @@ export class Jobs {
   }
 
   open(history, id) {
+    this.retire();
     $('#jobs').showModal();
     if (history) this.history(id);
     else this.newPlan(this.selection());
@@ -157,12 +179,12 @@ export class Jobs {
   }
 
   controls() {
-    const disabled = !this.online || this.busy;
+    const disabled = !this.online || !!this.busy;
     $('#preview').disabled = disabled || !this.catalog || !checked('#pick-targets').length;
     $('#submit-plan').disabled = disabled || !this.plan;
-    $('#new-job').disabled = this.busy;
-    $('#history').disabled = this.busy || !this.snapshot.jobs.length;
-    $('#close-jobs').disabled = this.busy;
+    $('#new-job').disabled = disabled;
+    $('#history').disabled = disabled || !this.snapshot.jobs.length;
+    $('#close-jobs').disabled = !!this.busy;
     $('#scenario').disabled = disabled;
     $('#job-selector').disabled = disabled;
     for (const input of document.querySelectorAll('#pick-targets input')) input.disabled = disabled;
@@ -189,14 +211,17 @@ export class Jobs {
   }
 
   async run(operation) {
-    if (this.busy) return;
+    if (this.busy || !this.online || !$('#jobs').open) return;
     this.warning('');
-    this.busy = true;
+    const request = this.busy = Symbol();
     this.loading = null; // A delayed read cannot supersede this action's response.
     this.controls();
     try { await operation(); }
-    catch (error) { this.warning(error.message); }
-    finally { this.busy = false; this.controls(); }
+    catch (error) {
+      if (this.busy === request) this.warning(error.message);
+    } finally {
+      if (this.busy === request) { this.busy = false; this.controls(); }
+    }
   }
 
   invalidate() {
@@ -206,7 +231,7 @@ export class Jobs {
     this.controls();
   }
 
-  async newPlan(ids, retryOf = null) {
+  async newPlan(ids, retryOf = null, scenario = 'normal') {
     this.retryOf = retryOf;
     this.catalog = null;
     this.switchPage('preview');
@@ -214,11 +239,11 @@ export class Jobs {
     this.invalidate();
     const targets = this.snapshot.targets.filter(t => !retryOf || ids.includes(t.target_id));
     $('#pick-targets').replaceChildren(...targets.map(t => chip(t, ids.includes(t.target_id))));
-    $('#scenario').value = 'normal';
+    $('#scenario').value = scenario;
     set('#catalog', '正在核对离线板型…');
     try {
       const catalog = await this.api('/artifacts');
-      if (version !== this.version) return;
+      if (!this.active(version)) return;
       this.catalog = catalog;
       const { capabilities: cap, resources } = catalog;
       $('#catalog').replaceChildren(
@@ -227,16 +252,30 @@ export class Jobs {
         el('small', '配置检查通过，未编译或验证实板。仅提供模拟命令制品，数据与推理功能不可用。'),
       );
     } catch (error) {
-      if (version === this.version) { this.warning(error.message); set('#catalog', '配置检查失败'); }
+      if (this.active(version)) { this.warning(error.message); set('#catalog', '配置检查失败'); }
     } finally { this.controls(); }
   }
 
+  matchesPlan(plan) {
+    const ids = checked('#pick-targets');
+    return this.page === 'preview' && this.catalog && plan?.mode === 'mock' && plan.profile === 'command' &&
+      plan.inventory_revision === this.snapshot.inventory_revision &&
+      plan.firmware_revision === this.catalog.firmware_revision &&
+      plan.scenario === $('#scenario').value && plan.retry_of === this.retryOf &&
+      ids.length > 0 && plan.items?.length === ids.length && plan.items.every((item, i) =>
+        item.target_id === ids[i] && item.artifact?.target_id === ids[i] &&
+        item.artifact.simulated === true && item.artifact.deployable === false);
+  }
+
   async preview() {
+    const { version } = this;
     this.invalidate();
     const plan = await this.api('/deployments/preview', {
       ...this.precondition, profile: 'command', target_ids: checked('#pick-targets'),
       scenario: $('#scenario').value, retry_of: this.retryOf,
     });
+    if (!this.active(version)) return;
+    if (!this.matchesPlan(plan)) throw new Error('预检与选择的模拟目标、场景或原任务不符，请重新预检');
     this.plan = plan;
     this.key = crypto.randomUUID();
     const title = `已冻结 ${plan.items.length} 颗 · 逐颗独占 · 失败暂停`;
@@ -262,12 +301,21 @@ export class Jobs {
   }
 
   async submit() {
-    const plan = this.plan;
+    const { version, plan } = this;
+    if (!this.matchesPlan(plan)) {
+      this.invalidate();
+      throw new Error('模拟目标、场景或原任务已变更，请重新预检');
+    }
     const path = this.retryOf ? `/jobs/${this.retryOf}/retry` : '/deployments';
     const job = await this.api(path, {
       ...this.precondition, preview_id: plan.preview_id,
       plan_digest: plan.plan_digest, idempotency_key: this.key,
     });
+    if (!this.active(version)) return;
+    if (!this.matchesPlan(job) || job.preview_id !== plan.preview_id || job.plan_digest !== plan.plan_digest) {
+      this.invalidate();
+      throw new Error('提交回执与当前预检不符，请先核对任务记录');
+    }
     this.plan = null;
     this.current = job.job_id;
     this.switchPage('history');
@@ -291,7 +339,7 @@ export class Jobs {
     }
     const version = this.version;
     const request = this.loading = Symbol();
-    const current = () => version === this.version && request === this.loading && this.current === id;
+    const current = () => this.active(version) && request === this.loading && this.current === id;
     try {
       const job = await this.api('/jobs/' + id);
       if (!current()) return;
@@ -311,9 +359,9 @@ export class Jobs {
     if (action === 'review') $('#confirm-review').checked = false;
     try {
       const job = await this.api(`/jobs/${current}/${action}`, { ...this.precondition, ...data });
-      if (this.version === version) this.showJob(job);
+      if (this.active(version)) this.showJob(job);
     } catch (error) {
-      if (this.version !== version) return;
+      if (!this.active(version)) return;
       // A failed read-only review can itself have committed a newer audit
       // step. Reload the report even if its event was missed while busy.
       if (action === 'review' && this.online) await this.history(current);

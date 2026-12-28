@@ -729,6 +729,12 @@ node --test --test-concurrency=1 \
 
 `node --test --test-name-pattern='job selection' tests/webui/browser.test.mjs` 在 Chromium 中延缓第二个任务的应答、切回首个任务、注入错误任务号，再在手机宽度重新读取。唯一一条停止请求须指向明确选中的第二个任务。
 
+### 预检和提交期间关窗或重连
+
+为 MCU 00 生成预检，在结果返回前按 Esc 关闭面板，改选 MCU 01 再打开。旧应答不能覆盖 MCU 01 的选择或激活确认按钮。提交已被服务受理后即使关窗，也可从任务记录找到它。迟到的回执不会把新面板切回原任务或重试。模拟目标、场景、原任务、功能集和制品须与当前预检一致。服务断开或更换时撤下预检和确认，重连后只保留选择并重读板型，不自动提交。
+
+在 Linux 上运行 `node --test --test-concurrency=1 tests/webui/preview-race.test.mjs`。Chromium 只延迟回环管理服务的应答，使用内存任务库并停用自动执行。把同一测试文件放入 `4a00d5b` 的独立源码副本，四项分别在旧目标预检、重试回执、重启后旧确认、错误预检响应处失败。修正后 4/4 通过。另用 `--test-name-pattern='^job selection|^desktop previews|^mobile shows UID|^Host admission|^three independent clients|^process death after'` 运行 `tests/webui/{browser,lifecycle,multi-client}.test.mjs`，6/6 通过。未调整用例时限，未访问真实设备。
+
 ### 选路异常与故障时身份
 
 管理服务保留触发隔离的那次模拟回读。执行器稍后遇到同一目标的同次隔离时，不再用先前核对过的 UID 覆盖它。任务报告的 `items[].actual_uid` 是选路阶段的值，`items[].route_fault` 单列故障时的代次、原因、目标及预期和观测 UID。回读过期或适配器失联时，观测 UID 为 `null`。复核成功不改变早前故障记录。
