@@ -311,6 +311,7 @@ def execute(args, output, work, ui):
                     "integration.sampling_guards", "integration.sampling_history", "integration.sampling_runs",
                     "integration.quality_guards", "integration.quality_archive", "integration.quality_replay",
                     "integration.acceptance_cancel", "integration.offline_review_guards",
+                    "p5.layer0_probe", "integration.quant_layer0_guards", "integration.quant_layer0",
                     "p5.attention_all_probe", "integration.quant_attention_all_guards", "integration.quant_attention_all",
                     "p5.attention_probe", "integration.quant_attention_guards", "integration.quant_attention",
                     "p5.quant_probe", "integration.quant_projection_guards", "integration.quant_projection",

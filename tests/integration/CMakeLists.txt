@@ -452,6 +452,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     --probe "$<TARGET_FILE:siant-attention-all-probe>")
             set_tests_properties(integration.quant_attention_all PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 1200)
         endif()
+        if(SIANT_REFERENCE_PYTHON)
+            add_test(NAME integration.quant_layer0_guards
+                COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/test_quantized_layer0.py")
+            set_tests_properties(integration.quant_layer0_guards PROPERTIES
+                LABELS "p5;integration;reference" TIMEOUT 60
+                ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+            if(SIANT_MODEL_DIR AND SIANT_STREAM_TIMING_DIR)
+                add_test(NAME integration.quant_layer0
+                    COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/check_quantized_layer0.py"
+                        --models "${SIANT_MODEL_DIR}" --timing "${SIANT_STREAM_TIMING_DIR}"
+                        --probe "$<TARGET_FILE:siant-layer0-probe>")
+                set_tests_properties(integration.quant_layer0 PROPERTIES
+                    LABELS "p5;integration;reference;model-assets" TIMEOUT 600
+                    ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+            endif()
+        endif()
     endif()
 endif()
 
