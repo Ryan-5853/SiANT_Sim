@@ -4,6 +4,7 @@ import copy
 import csv
 import io
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -33,6 +34,14 @@ def exercise():
     doc = read_json(raw)
     profile = read_json(assets["profile.json"])
     results = read_json(assets["calibration.json"])
+    # Exact values from the original Python 3.10 synthetic fixture. Summing
+    # ratios with compensation moves both held-out means up one binary64 ULP.
+    holdout = {g["key"]: g["holdout"]["mape"] for g in results["groups"]}
+    require(holdout["data"].hex() == "0x1.6b3e11ac98196p-11" and
+            holdout["op-45-1"].hex() == "0x1.2f2948d8982b9p-8", "changed MAPE reduction")
+    require(fit.digest(assets["calibration.json"]) ==
+            "14ff2312d02427124c4617d40119acf6d543169d252b3c9b0dfe6178f2009afe",
+            "changed synthetic report")
     require(results["observations_sha256"] == fit.digest(raw)
             and results["profile_sha256"] == fit.digest(assets["profile.json"])
             and results["samples_sha256"] == fit.digest(assets["samples.csv"]), "broken evidence")
@@ -50,6 +59,13 @@ def exercise():
             sum(g["holdout"]["count"] for g in results["groups"]) == 27, "sample census")
     require(all(int(r["error"]) == int(r["predicted"])-int(r["observed"]) for r in rows) and
             all(g["train"]["mae"] == 0 and g["holdout"]["mae"] > 0 for g in results["groups"]), "residuals")
+    # The fit sorts each split by sample ID before producing its CSV and
+    # reducing errors. Input serialization changes only the source digest.
+    reversed_doc = dict(doc, samples=doc["samples"][::-1])
+    reordered = fit.fit(fit.encoded(reversed_doc))
+    require(assets["samples.csv"] == reordered["samples.csv"] and
+            results["groups"] == read_json(reordered["calibration.json"])["groups"],
+            "sample order changed metrics")
     # Reversing sample order and perturbing every holdout point cannot move the fitted parameters.
     other = copy.deepcopy(doc)
     other["samples"].reverse()
@@ -122,6 +138,18 @@ def simulate(root, binary, profile):
     bad["mcu"]["clock_hz"] = 550000000
     (root/"clock.json").write_bytes(fit.encoded(bad))
     rejects(materialize, root/"clock.json", SOURCE, evidence, root/"bad")
+    # Keep valid JSON and canonical formatting. Changing either mean by
+    # exactly one representable value must still prevent publication.
+    report = evidence/"calibration.json"
+    original = report.read_bytes()
+    for key in ("data", "op-45-1"):
+        changed = read_json(original)
+        row = next(g["holdout"] for g in changed["groups"] if g["key"] == key)
+        row["mape"] = math.nextafter(row["mape"], math.inf)
+        report.write_bytes(fit.encoded(changed))
+        rejects(materialize, BASE, SOURCE, evidence, root/"bad")
+        require(not (root/"bad").exists(), "published a modified MAPE")
+        report.write_bytes(original)
     for name in ("samples.csv", "profile.json", "calibration.json"):
         path = evidence/name
         original = path.read_bytes()

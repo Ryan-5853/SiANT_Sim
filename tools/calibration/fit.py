@@ -236,8 +236,13 @@ def predict(row, profile, links):
 def describe(rows):
     n = len(rows)
     errors = sorted(abs(r["error"]) for r in rows)
+    # Reproduce the original binary64 additions in sample ID order. A
+    # compensated sum changes bytes that attach verifies against the source.
+    relative = 0.0
+    for row in rows:
+        relative += abs(row["error"])/row["observed"]
     return dict(count=n, mae=sum(errors)/n, max_abs=errors[-1], p95_abs=errors[ceildiv(95*n, 100)-1],
-                bias=sum(r["error"] for r in rows)/n, mape=sum(abs(r["error"])/r["observed"] for r in rows)/n)
+                bias=sum(r["error"] for r in rows)/n, mape=relative/n)
 
 
 def fit(raw):

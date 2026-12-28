@@ -1361,3 +1361,39 @@ done
 |---|---:|---|
 | W8A8 | 2,775,635 | `9941f389d1d3f2d1a5770666012792b3a860b60a6424629fecfb0724dcaccd3c` |
 | W4A8 | 2,775,676 | `4f743de3e3b75020871a7c81a946aebaf22a9bdbe5922ab2c800bfc42b471edf` |
+
+## P7 标定报告的跨版本装配
+
+原 `fit.py` 对 `configs/calibration/synthetic.json` 生成 9 组共 74 个观测的报告，其中 27 个为留出样本。Python 3.12.13 和 3.13.12 的浮点 `sum` 使 `data`、`op-45-1` 两组留出 MAPE 比 Python 3.10.12 高一个 binary64 末位，因而不能跨版本装配已有证据。拟合系数和逐样本残差没有变化。
+
+现在沿用每个训练组或留出组内按样本 ID 排序的顺序，从正零开始逐一累加绝对误差除以观测值所得的比率，最后除以该集合样本数。分母取记录中的 `observed`，这里的来源为合成样本。三版生成的 `calibration.json` 均与原 3.10 报告逐字节相同，SHA-256 为 `14ff2312d02427124c4617d40119acf6d543169d252b3c9b0dfe6178f2009afe`。Linux Release 的 `p7.calibration` 在三版各通过 1/1。三种生成端与三种装配端交叉组合全部通过，输出的 `hardware.json`、`profile.json` 和 `overlay.json` 也分别与原 3.10 装配结果字节一致。
+
+`attach.py` 仍用原始观测重算并严格比较。仅将上述任一组 MAPE 增加一个末位，三版均拒绝且不发布目录。本例修复前由 3.12 或 3.13 生成的报告也均按原规则拒绝。遇到这类不兼容的旧报告，请保留原件，核验原始观测来源后，用修订后的拟合器从原始观测生成到新目录，再装配到另一个新目录。不要手改旧 JSON 或仅替换散列。
+
+以下命令在仓库根运行，临时目录自动回收。解释器路径可按环境替换。
+
+```bash
+python3 -B - python3.10 python3.12 python3.13 <<'PY'
+from pathlib import Path
+import hashlib, subprocess, sys, tempfile
+interpreters = sys.argv[1:]
+source = "configs/calibration/synthetic.json"
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    for i, py in enumerate(interpreters):
+        fit = root / f"fit-{i}"
+        subprocess.run([py, "-B", "tools/calibration/fit.py", "--observations", source,
+                        "--output", fit], check=True)
+        expected = "14ff2312d02427124c4617d40119acf6d543169d252b3c9b0dfe6178f2009afe"
+        if hashlib.sha256((fit / "calibration.json").read_bytes()).hexdigest() != expected:
+            raise ValueError("unexpected calibration")
+        for j, reader in enumerate(interpreters):
+            out = root / f"overlay-{i}-{j}"
+            subprocess.run([reader, "-B", "tools/calibration/attach.py", "--observations", source,
+                            "--base", "configs/hardware/lab-4.json", "--evidence", fit,
+                            "--output", out], check=True)
+            for name in ("hardware.json", "profile.json", "overlay.json"):
+                if (out / name).read_bytes() != (root / "overlay-0-0" / name).read_bytes():
+                    raise ValueError(name)
+PY
+```
