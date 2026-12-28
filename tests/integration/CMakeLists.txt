@@ -348,6 +348,55 @@ if(SIANT_QUALITY_REPORT)
     endif()
 endif()
 
+add_test(NAME p6.ack_samples
+    COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/simulator/ack_samples_test.py")
+set_tests_properties(p6.ack_samples PROPERTIES LABELS "p6;integration;offline" TIMEOUT 30)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME integration.export_interrupt
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_offline_export.py")
+    set_tests_properties(integration.export_interrupt PROPERTIES LABELS "p5;p6;integration;offline" TIMEOUT 60)
+endif()
+
+add_test(NAME integration.combined_w4_guards
+    COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_combined_w4.py")
+add_test(NAME integration.combined_w4_replay_guards
+    COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_replay_combined_w4.py")
+set_tests_properties(integration.combined_w4_guards integration.combined_w4_replay_guards
+    PROPERTIES LABELS "p5;p6;integration;offline" TIMEOUT 30)
+set(SIANT_COMBINED_W4_DIR "" CACHE PATH "Optional fixed W4 selection, quality and native probe reports")
+if(SIANT_COMBINED_W4_DIR)
+    if(NOT SIANT_QUALITY_REPORT OR NOT SIANT_QUALITY_MODELS)
+        message(FATAL_ERROR "Combined W4 requires the frozen baseline and the quality model root")
+    endif()
+    set(combined_args --models "${SIANT_QUALITY_MODELS}" --baseline "${SIANT_QUALITY_REPORT}"
+        --check "${SIANT_COMBINED_W4_DIR}")
+    add_test(NAME integration.combined_w4_archive
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_combined_w4.py" ${combined_args}
+            --admission "${SIANT_COMBINED_W4_DIR}/admission.json")
+    set_tests_properties(integration.combined_w4_archive PROPERTIES LABELS "p5;p6;integration;model-assets"
+        FIXTURES_REQUIRED quality_report FIXTURES_SETUP combined_w4 TIMEOUT 120)
+    if(SIANT_NATIVE_ORACLE_PYTHON)
+        add_test(NAME integration.combined_w4_replay
+            COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IBS "${suite}/replay_combined_w4.py"
+                ${combined_args} --simulator "${simulator}")
+        set_tests_properties(integration.combined_w4_replay PROPERTIES LABELS "p5;p6;integration;model-assets"
+            ENVIRONMENT "OMP_NUM_THREADS=2;MKL_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;HF_HUB_OFFLINE=1;TRANSFORMERS_OFFLINE=1;TOKENIZERS_PARALLELISM=false"
+            FIXTURES_REQUIRED combined_w4 RUN_SERIAL TRUE TIMEOUT 2400)
+    endif()
+endif()
+
+set(SIANT_F32_NUMERIC "" CACHE PATH "Optional original short F32 residual and rounding reports")
+if(SIANT_F32_NUMERIC)
+    if(NOT SIANT_FEEDBACK_RUNS OR NOT SIANT_DOUBLE_REPORT OR NOT SIANT_SEQUENTIAL_REPORT OR NOT SIANT_ORDERED_DIR)
+        message(FATAL_ERROR "The F32 witness requires all four long-form comparison sources")
+    endif()
+    add_test(NAME integration.f32_witness
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_f32_witness.py"
+            --numeric "${SIANT_F32_NUMERIC}" --native "${SIANT_FEEDBACK_RUNS}/d5-native-512/comparison.json"
+            --double "${SIANT_DOUBLE_REPORT}" --sequential "${SIANT_SEQUENTIAL_REPORT}" --ordered "${SIANT_ORDERED_DIR}")
+    set_tests_properties(integration.f32_witness PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 90)
+endif()
+
 if(SIANT_REFERENCE_PYTHON)
     set(sampling "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/test_smollm2_run.py")
     set(sampling_env "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;TOKENIZERS_PARALLELISM=false")
@@ -524,6 +573,13 @@ if(SIANT_TEST_WEBUI)
                 LABELS "integration;ui-config;fw-build;p1" TIMEOUT 120)
         endif()
     endif()
+    if(SIANT_MODEL_DIR)
+        add_test(NAME integration.startup_ui
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/startup_ui.py"
+                --node "${SIANT_NODE}" --simulator "${simulator}" --images "${SIANT_MODEL_DIR}")
+        set_tests_properties(integration.startup_ui PROPERTIES
+            LABELS "integration;ui-simulation;model-assets" TIMEOUT 180)
+    endif()
     add_test(NAME webui.offline
         COMMAND "${SIANT_NPM}" test --prefix "${PROJECT_SOURCE_DIR}/apps/manager")
     set_tests_properties(webui.offline PROPERTIES
@@ -621,6 +677,31 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             set_tests_properties(integration.norm_replay PROPERTIES
                 LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 900 RUN_SERIAL TRUE)
         endif()
+    endif()
+    add_test(NAME integration.wave_gap_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_wave_gap.py")
+    set_tests_properties(integration.wave_gap_guards PROPERTIES LABELS "p6;integration;offline" TIMEOUT 30)
+    set(SIANT_WAVE_GAP_DIR "" CACHE PATH "Optional 16- and 512-position synthetic post-ACK studies")
+    if(SIANT_WAVE_GAP_DIR)
+        if(NOT SIANT_FEEDBACK_RUNS OR NOT SIANT_WAVE_DIR OR NOT SIANT_NORM_DIR OR NOT TARGET siant-wave-gap)
+            message(FATAL_ERROR "Post-ACK studies require the Full sources and siant-wave-gap")
+        endif()
+        # Only the asset-enabled test build opts into this additional timing worker.
+        add_custom_target(siant-test-wave-gap ALL DEPENDS siant-wave-gap)
+        set(gap_args --bundle "${SIANT_WAVE_GAP_DIR}" --wave "${SIANT_WAVE_DIR}"
+            --packed "${SIANT_FEEDBACK_RUNS}/c00bb81/packed-input" --norm "${SIANT_NORM_DIR}/full")
+        add_test(NAME p6.wave_gap_controls
+            COMMAND "${Python3_EXECUTABLE}" -BS "${PROJECT_SOURCE_DIR}/tests/simulator/wave_gap.py"
+                --engine "$<TARGET_FILE:siant-wave-gap>" --self-test)
+        set_tests_properties(p6.wave_gap_controls PROPERTIES LABELS "p6;integration;offline" TIMEOUT 60)
+        add_test(NAME integration.wave_gap_archive
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_wave_gap.py" ${gap_args})
+        set_tests_properties(integration.wave_gap_archive PROPERTIES LABELS "p6;integration;model-assets" TIMEOUT 120)
+        add_test(NAME integration.wave_gap_replay
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_wave_gap.py" ${gap_args}
+                --engine "$<TARGET_FILE:siant-wave-gap>" --replay 16)
+        set_tests_properties(integration.wave_gap_replay PROPERTIES
+            LABELS "p6;integration;model-assets" TIMEOUT 900 RUN_SERIAL TRUE)
     endif()
     set(SIANT_SERVICE_DIR "" CACHE PATH "Optional generated service and retained-SRAM evidence")
     if(SIANT_SERVICE_DIR)

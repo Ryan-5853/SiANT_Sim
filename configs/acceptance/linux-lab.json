@@ -1,11 +1,13 @@
 {
   "cmake": {
     "BALANCED_DIR": "out/models/smollm2-channel-v1",
+    "COMBINED_W4_DIR": "runs/d5-combined-w4",
     "CONTEXT_FORCED_DIR": "runs/d4273f8/contexts",
     "CONTEXT_GREEDY_DIR": "runs/53155b3/greedy",
     "CONTEXT_TEACHER": "runs/93ac969/teacher.json",
     "DESIGN_DIR": "runs/122044e/extended",
     "DOUBLE_REPORT": "runs/d5-double-512/double.json",
+    "F32_NUMERIC": "runs/resume-20261227/numeric",
     "FEEDBACK_RUNS": "runs",
     "FW_CUBE_DB": "out/st/CubeMX-6.18.1/MX/db",
     "FW_CUBE_RUN": "out/st/h723ze-suite-v3/boards/hal-tick-rx0",
@@ -44,7 +46,8 @@
     "SEQUENTIAL_REPORT": "runs/d5-sequential-512/sequential.json",
     "SERVICE_DIR": "runs/48654fb",
     "STREAM_TIMING_DIR": "runs/f5277be/timing",
-    "WAVE_DIR": "runs/ba4c83e"
+    "WAVE_DIR": "runs/ba4c83e",
+    "WAVE_GAP_DIR": "runs/894b23d"
   },
   "web": {
     "ALIGNMENT": "out/st/h723ze-suite-v3/commands",
