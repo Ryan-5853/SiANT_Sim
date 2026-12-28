@@ -647,6 +647,21 @@ for py in python3.10 python3.12 python3.13; do
 done
 ```
 
+### P6 按端点核对 UART 线时
+
+`stream_timing.py` 对每个位置的每个 MCU 检查成功、无重试的工作帧。命令链路参数取自已核对 SHA-256 的 `sources/lab-4.json`。两档 52 / 64 MB/s 描述数据通道，UART 另用该档的 3 Mbaud、每字节 10 位。这里没有把端点排队、处理、等待或应答后间隔加进 UART 线时。
+
+每份应答为 52 字节，每份请求为 20 字节加 1 至该端点记录上限个 32 字节记录。先按应答字节数求完整帧数，再核对请求中是否有足量、完整的记录。按每帧分别上取整扣除应答线时后，核查请求总线时的整数纳秒取整范围，并从全短帧、全长帧两端约束可增减的记录费用。紧凑档案只能据此排除不可能的值，无法凭总字节数还原每帧长度。Tiny 用真实逐帧长度独立复算。小样本另枚举 0 至 3 帧的记录数组合，覆盖 2.4、3、6 Mbaud 和每字节 11 位的其他合法配置。
+
+原工具 `ae274fe` 对冻结输出仍有精确摘要校验。缺口在于新生成或重新汇总时，逐位置检查未约束端点 UART 占用是否与流量相符。W4A8 paired 52 MB/s 位置 511 的端点 0 有 181,376 字节请求和 58,240 字节应答，原值 798,721,073 ns，检查区间为 798,720,747 至 798,721,493 ns。仅在内存中将该端点忙时归零，四节点 UART 均值从 37.75% 降到 26.20%。将 100 ms 忙时或 1 字节应答挪到另一端点甚至保留了总量。上述三项和向区间外越界 1 ns 的两项变异在旧版 `validate` 均误通过，新版均拒绝，原值和两端边界均通过。
+
+单核 Linux Release 的 `p6.stream_timing` 和 `p6.stream_timing_evidence` 沿用 90 秒和 120 秒时限。Python 3.10、3.12、3.13 的小测与冻结复核均通过，12 组数据共 24,576 个端点位置，复算前后内容完全一致。原始 `summary.json` 的 SHA-256 仍为 `5fe923ebec4aa32894b99b179ce4711f36e5ba0a550d692003d292faff9135b6`。可按上节命令重复核对。无需真实模型的定向反例如下。
+
+```bash
+python3 -B tests/simulator/stream_timing.py unused unused \
+    StreamTiming.test_uart_frame_rounding StreamTiming.test_uart_per_endpoint
+```
+
 ## D5 长序列有序 F32 与原生框架对照
 
 [诊断工具](../../tools/reference/smollm2_long.py)使用锁定的 SmolLM2-135M、Transformers 4.52.4 和 PyTorch 2.8.0+cpu。所有坐标从零起算。v0.1 内核、原始参考与判据保持不变。对每个有限 binary32 值，先转为 binary64，再比较原生值和有序值的绝对差是否超过 `0.0001 + 0.001 × abs(有序值)`。下列四组的 `numeric_valid` 均为 false。

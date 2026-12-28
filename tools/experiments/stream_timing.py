@@ -2,6 +2,7 @@
 """Replay recorded SmolLM2 positions with the simulation's Timing engine and stream-only norms."""
 import argparse
 import hashlib
+from math import gcd
 import os
 from pathlib import Path
 import shutil
@@ -84,7 +85,43 @@ def trajectory(host, precision, schedule, plan):
     return ids, chosen
 
 
-def check_step(row, host, i, previous):
+def command_profile(folder):
+    hw = read(folder/"lab-4.json", LAB_HASH)
+    require(hw["id"] == "lab-4", "bad hardware")
+    return hw["command"]
+
+
+def check_uart(node, command, label):
+    """Bound serialized time for one MCU. Each request has one 52-byte reply."""
+    baud, bits, limit = (command[k] for k in ("baud", "bits_per_byte", "max_records"))
+    require(all(type(v) is int and v > 0 for v in (baud, bits, limit)) and limit <= 16,
+            "invalid command link")
+    tx, rx, busy = (node[k] for k in ("request_bytes", "reply_bytes", "uart_busy_ns"))
+    require(all(type(v) is int and v >= 0 for v in (tx, rx, busy)), label+" UART counters")
+    frames, tail = divmod(rx, 52)
+    records, partial = divmod(tx - frames*20, 32)
+    require(not tail and not partial and frames <= records <= frames*limit, label+" UART frame sizes")
+
+    unit = bits*1_000_000_000
+    def serial(size):
+        return (size*unit + baud-1)//baud
+
+    # Replies round separately at a known size. Each request rounds up
+    # independently by at most (baud-gcd(unit, baud))/baud nanoseconds.
+    request_ns = busy - frames*serial(52)
+    slack = request_ns*baud - tx*unit
+    require(0 <= slack <= frames*(baud-gcd(unit, baud)), label+" UART serialization")
+
+    # A one-record change costs floor or ceil of the 32-byte duration.
+    # Bound the unknown frame mix from both all-short and all-long frames.
+    for n in (1, limit):
+        delta = records - n*frames
+        span = request_ns - frames*serial(20+32*n)
+        lower, upper = delta*(32*unit//baud), delta*serial(32)
+        require(min(lower, upper) <= span <= max(lower, upper), label+" UART record mix")
+
+
+def check_step(row, host, i, previous, command):
     matches(row, "simulation position", position=i, input_id=host["input_ids"][i],
             phase="prefill" if i < 5 else "decode", start_ns=previous,
             frames=host["steps"][i]["batches"], host_ddr_read_bytes=49152*4, host_read_ns=614700,
@@ -97,7 +134,8 @@ def check_step(row, host, i, previous):
             row["reply_bytes"] == 52*row["frames"] and len(row["nodes"]) == 4 and
             row["adjacent_start_reversals"] < row["frames"],
             "service time or frame size")
-    for node in row["nodes"]:
+    for endpoint, node in enumerate(row["nodes"]):
+        check_uart(node, command, f"position {i} endpoint {endpoint}")
         require(all(type(node[k]) is int and node[k] >= 0 for k in BY_NODE), "node counters")
         require(node["overlap_ns"] <= node["compute_busy_ns"] <= node["cpu_busy_ns"] <= dt and
                 node["overlap_ns"] <= node["dma_busy_ns"] <= dt and node["uart_busy_ns"] <= dt,
@@ -162,13 +200,13 @@ def execute(engine, model, precision, schedule, rate, image, prompt, selections,
                 proc.kill()
 
 
-def measure(engine, image, host, steady, positions, rate, folder):
+def measure(engine, image, host, steady, positions, rate, folder, command):
     steps, pages = [], []
     rq, rp, whole_req, whole_rep = [hashlib.sha256() for _ in range(4)]
 
     def collect(i, row, request, reply):
         nonlocal rq, rp
-        check_step(row, host, i, steps[-1]["end_ns"] if i else 0)
+        check_step(row, host, i, steps[-1]["end_ns"] if i else 0, command)
         whole_req.update(request)
         whole_rep.update(reply)
         rq.update(request)
@@ -188,7 +226,7 @@ def measure(engine, image, host, steady, positions, rate, folder):
     return dict(header=header, end=end, steps=steps, pages=pages,
                 request_sha256=whole_req.hexdigest(), reply_sha256=whole_rep.hexdigest())
 
-def validate(run, host, plan, rate, positions):
+def validate(run, host, plan, rate, positions, command):
     steady, header = plan["steady"], run["header"]
     rows, pages = run["steps"], run["pages"]
     matches(header, "layout", precision=host["precision"], schedule=host["schedule"], norm_policy="stream",
@@ -199,7 +237,7 @@ def validate(run, host, plan, rate, positions):
             len(rows) == positions and len(pages) == positions//PAGE, "bad capacity")
     previous = 0
     for i, row in enumerate(rows):
-        previous = check_step(row, host, i, previous)
+        previous = check_step(row, host, i, previous, command)
         sha(row["request_sha256"])
         sha(row["reply_sha256"])
     matches(run["end"], "times", positions=positions, sim_time_ns=previous, ttft_ns=rows[4]["end_ns"])
@@ -314,7 +352,7 @@ def report(folder, trusted):
     match_setup(cfg, trusted)
     sources = folder/"sources"
     plans = read(sources/"plans.json", trusted)
-    require(read(sources/"lab-4.json", LAB_HASH)["id"] == "lab-4", "bad hardware")
+    command = command_profile(sources)
     verified = archive(sources/"acceptance.json", sources/"verify-clocks.json")
     require(canonical(verified) == canonical(cfg["clock_source"]) and
             verified["data_phase_upper_Bps"]*80//100 == RATES[1], "OSPI provenance")
@@ -324,7 +362,7 @@ def report(folder, trusted):
         for rate in cfg["rates"]:
             path = point(key,rate)
             run = read(folder/path)
-            validate(run,host,plans["cases"][key],rate,cfg["positions"])
+            validate(run,host,plans["cases"][key],rate,cfg["positions"],command)
             results[path] = analyze(run)
             hashes[path] = checksum(folder/path)
     return dict(schema=SCHEMA, experiment_sha256=checksum(folder/"experiment.json"),
@@ -386,6 +424,7 @@ def prepare(args):
 
 def run(args):
     cfg,plans,engine = prepare(args)
+    command = command_profile(args.output/"sources")
     for rate in cfg["rates"]:
         for key in names(cfg["precisions"]):
             host = evidence(args.output/"sources",key,plans)
@@ -394,9 +433,9 @@ def run(args):
             path = args.output/point(key,rate)
             print("start",path.name,flush=True)
             with tempfile.TemporaryDirectory(dir=args.output) as tmp:
-                data = measure(engine,image,host,plan["steady"],cfg["positions"],rate,Path(tmp))
+                data = measure(engine,image,host,plan["steady"],cfg["positions"],rate,Path(tmp),command)
                 data["layout_sha256"] = checksum(Path(tmp)/"layout.json")
-            validate(data,host,plan,rate,cfg["positions"])
+            validate(data,host,plan,rate,cfg["positions"],command)
             write(path,data)
             result = analyze(data)
             print("verified", path.name, result["ttft_ns"], result["tokens_per_second"],

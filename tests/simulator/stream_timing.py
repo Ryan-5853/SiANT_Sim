@@ -1,5 +1,6 @@
 """Offline tests for the bounded 512-position Timing stream."""
 from copy import deepcopy
+from itertools import product
 from pathlib import Path
 import json
 import math
@@ -121,6 +122,64 @@ class StreamTiming(unittest.TestCase):
             with self.assertRaises(ValueError):
                 timing.check_page(page,None,rows,damaged)
 
+    def test_uart_frame_rounding(self):
+        # Enumerate individual frames independently of the compact validator.
+        lab = timing.command_profile(ROOT/"configs/hardware")
+        for command in (lab, dict(lab, baud=2_400_000), dict(lab, baud=6_000_000),
+                        dict(lab, baud=1_234_567, bits_per_byte=11, max_records=7)):
+            size, baud = command["bits_per_byte"], command["baud"]
+            def serial(n):
+                return (n*size*10**9+baud-1)//baud
+            for count in range(4):
+                costs = {}
+                for packets in product(range(1, command["max_records"]+1), repeat=count):
+                    tx = [20+32*n for n in packets]
+                    total = sum(serial(n) for n in tx) + count*serial(52)
+                    costs.setdefault(sum(tx), set()).add(total)
+                for sent, allowed in costs.items():
+                    node = dict(request_bytes=sent, reply_bytes=52*count)
+                    for ns in allowed:
+                        timing.check_uart(dict(node, uart_busy_ns=ns), command, "fixture")
+                    if command == lab:
+                        # With 3 Mbaud, both edges must be tight even when
+                        # all-short or all-long frames force a unique cost.
+                        for ns in (min(allowed)-1, max(allowed)+1):
+                            with self.assertRaisesRegex(ValueError, "UART"):
+                                timing.check_uart(dict(node, uart_busy_ns=ns), command, "fixture")
+        for tx, rx in ((0,52), (52,0), (51,52), (53,52), (564,52), (52,51), (52,53)):
+            with self.assertRaisesRegex(ValueError, "frame sizes"):
+                timing.check_uart(dict(request_bytes=tx, reply_bytes=rx, uart_busy_ns=0), lab, "fixture")
+
+    def test_uart_per_endpoint(self):
+        # Copy the actual W4 paired position 511 node-0 counters into a
+        # small synthetic row with four identical nodes and one control frame.
+        lab = timing.command_profile(ROOT/"configs/hardware")
+        node = dict.fromkeys(timing.BY_NODE, 0)
+        node.update(request_bytes=181376, reply_bytes=58240, uart_busy_ns=798721073)
+        row = dict.fromkeys(timing.COUNTS, 0)
+        row.update(position=511, phase="decode", input_id=42, frames=4481,
+                   start_ns=0, end_ns=2_000_000_000, host_ddr_read_bytes=196608, host_read_ns=614700,
+                   request_bytes=4*181376+52, reply_bytes=4*58240+52, control_busy_ns=3040,
+                   ddr_busy_ns=614700, window_total_ns=1, kv_read_bytes=512*46080,
+                   kv_write_bytes=46080, norm_read_bytes=61*576*4, nodes=[node.copy() for _ in range(4)])
+        host = dict(input_ids=[42]*512, steps=[dict(batches=4481)]*512)
+        self.assertEqual(timing.check_step(row, host, 511, 0, lab), row["end_ns"])
+        for edge, outward in ((798720747, -1), (798721493, 1)):
+            candidate = deepcopy(row)
+            candidate["nodes"][0]["uart_busy_ns"] = edge
+            timing.check_step(candidate, host, 511, 0, lab)
+            candidate["nodes"][0]["uart_busy_ns"] += outward
+            with self.assertRaisesRegex(ValueError, "position 511 endpoint 0 UART"):
+                timing.check_step(candidate, host, 511, 0, lab)
+        for key, change in (("uart_busy_ns", -798721073), ("uart_busy_ns", -100_000_000),
+                            ("request_bytes", 1), ("reply_bytes", 1)):
+            bad = deepcopy(row)
+            bad["nodes"][0][key] += change
+            if change != -798721073:
+                bad["nodes"][1][key] -= change
+            with self.assertRaisesRegex(ValueError, "position 511 endpoint 0 UART"):
+                timing.check_step(bad, host, 511, 0, lab)
+
     @staticmethod
     def utilization(cpu, uart, dma):
         # A single interval, with all lane counters in integral nanoseconds.
@@ -222,6 +281,7 @@ class StreamTiming(unittest.TestCase):
             path=work/str(rate)
             path.mkdir()
             rows=[]
+            command = timing.command_profile(ROOT/"configs/hardware")
             def compare_packet(i,row,req,reply):
                 self.assertEqual([req,reply],raw[i])
                 self.assertEqual(row["input_id"],inputs[i])
@@ -231,6 +291,7 @@ class StreamTiming(unittest.TestCase):
                 self.assertEqual([p[:2] for p in packets],[p[:2] for p in responses])
                 self.assertEqual(len(packets),row["frames"])
                 for node,stats in enumerate(row["nodes"]):
+                    timing.check_uart(stats, command, f"tiny {i} endpoint {node}")
                     sizes=[n for ep,_,n in packets+responses if ep==node]
                     self.assertEqual(stats["uart_busy_ns"],sum((n*10000+2)//3 for n in sizes))
                     self.assertEqual(stats["request_bytes"]+stats["reply_bytes"],sum(sizes))
