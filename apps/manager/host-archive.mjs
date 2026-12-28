@@ -1,7 +1,9 @@
 // Linux-only offline companion to --host-session. All input paths come from
 // SteadyHost's fixed slots, never a manifest, log event or runtime_files key.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readdirSync, rmdirSync,
+  unlinkSync, writeFileSync } from 'node:fs';
+import { setImmediate } from 'node:timers/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual as same } from 'node:util';
@@ -225,29 +227,95 @@ export function openHostArchive(path, expected) {
   return freeze({ rows, info: { ...summary, expected_matched: expected !== undefined } });
 }
 
-export function exportArchive(original, destination) {
+// Only roll back entries we created. An unrelated file, a modified payload
+// or a competing destination must survive a failed or cancelled export.
+function discard(created) {
+  for (const [path, before] of [...created].reverse()) {
+    try {
+      const now = lstatSync(path, { bigint: true });
+      if (now.dev !== before.dev || now.ino !== before.ino) continue;
+      if (before.isDirectory()) rmdirSync(path);
+      else if (now.ctimeNs === before.ctimeNs && now.size === before.size) unlinkSync(path);
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'ENOTEMPTY'].includes(error.code)) throw error;
+    }
+  }
+}
+
+function* exportSteps(original, destination) {
   const root = resolve(original), output = resolve(destination);
   check(output !== root && !output.startsWith(root + sep), '输出不能位于来源目录内');
   inDirectory(dirname(output), parent => check(!hasEntry(parent, basename(output)), '输出目录已存在'));
   const { manifest, payload } = collect(root);
-  // Reserve only a brand new directory. Never remove a previous export.
-  mkdirSync(output, { mode: 0o700 });
+  yield;
+  const created = new Map();
+  function mkdir(dir) {
+    if (created.has(dir)) return;
+    if (dir !== output) mkdir(dirname(dir));
+    mkdirSync(dir, { mode: 0o700 });
+    created.set(dir, lstatSync(dir, { bigint: true }));
+  }
+  // A local export should show the recorded end, not the time of copying.
+  const ends = new Map(Object.entries(manifest.sessions).map(([tag, row]) =>
+    ['logs/' + tag + '.log', new Date(row.ended_ms)]));
+  function save(name, bytes) {
+    const path = join(output, name);
+    mkdir(dirname(path));
+    const fd = openSync(path, 'wx', 0o600);
+    try {
+      writeFileSync(fd, bytes);
+      const end = ends.get(name);
+      if (end) futimesSync(fd, end, end);
+    } finally {
+      try { created.set(path, fstatSync(fd, { bigint: true })); }
+      finally { closeSync(fd); }
+    }
+  }
+  let complete = false;
   try {
-    const save = (name, data) => writeFileSync(join(output, name), data, { flag: 'wx', mode: 0o600 });
-    for (const [name, bytes] of payload) {
-      mkdirSync(dirname(join(output, name)), { recursive: true, mode: 0o700 });
-      save(name, bytes);
-    }
-    for (const [tag, row] of Object.entries(manifest.sessions)) {
-      // A local export should show the recorded end, not the time of copying.
-      const end = new Date(row.ended_ms);
-      utimesSync(join(output, 'logs', tag + '.log'), end, end);
-    }
+    for (const [name, bytes] of payload) save(name, bytes);
     save(manifestName, encode(manifest));
-    return verifyArchive(output, root);
-  } catch (error) {
-    rmSync(output, { recursive: true, force: true });
-    throw error;
+    yield;
+    const summary = verifyArchive(output, root);
+    yield;
+    complete = true;
+    return summary;
+  } finally {
+    if (!complete) discard(created);
+  }
+}
+
+export function exportArchive(original, destination) {
+  const steps = exportSteps(original, destination);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+// Synchronous parsing and writes defer signal callbacks. Give the CLI an
+// event-loop turn between stages and before accepting the verified output.
+async function exportCommand(original, destination) {
+  const steps = exportSteps(original, destination);
+  let cancelled;
+  const cancel = signal => { cancelled ??= signal; };
+  process.on('SIGINT', cancel);
+  process.on('SIGTERM', cancel);
+  try {
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+      await setImmediate();
+      if (cancelled) {
+        process.exitCode = cancelled === 'SIGINT' ? 130 : 143;
+        throw new Error('收到 ' + cancelled + '，已取消');
+      }
+    }
+  } finally {
+    try { steps.return(); }
+    finally {
+      process.off('SIGINT', cancel);
+      process.off('SIGTERM', cancel);
+    }
   }
 }
 
@@ -257,9 +325,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (!path || other === '' || extra.length || !(command === 'verify' || (command === 'export' && other))) {
       throw new Error('host-archive.mjs export <steady-runtime> <全新目录> | verify <导出目录> [<原始根>]');
     }
-    console.log(JSON.stringify(command === 'export' ? exportArchive(path, other) : verifyArchive(path, other)));
+    console.log(JSON.stringify(command === 'export' ? await exportCommand(path, other) : verifyArchive(path, other)));
   } catch (error) {
     console.error('Host 归档失败，' + (error.code === 'EEXIST' ? '输出目录已存在' : error.message));
-    process.exitCode = 1;
+    process.exitCode ||= 1;
   }
 }

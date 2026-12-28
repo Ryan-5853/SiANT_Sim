@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, watch,
+  writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exportArchive, verifyArchive } from '../../apps/manager/host-archive.mjs';
 import { createManager } from '../../apps/manager/server.mjs';
@@ -122,6 +124,46 @@ test('export rejects live, unreviewed or inconsistent sessions before creating a
   assert.throws(() => exportArchive(source,output), /已存在/);
   assert.equal(readFileSync(join(output,'keep'), 'utf8'), 'existing');
 });
+
+test('Host export rolls back only its own files on cancellation or a change during export',
+  { timeout: 30000 }, async t => {
+    const { source, output } = setup(t);
+    const stamp = join(source, 'SOURCE'), original = readFileSync(stamp);
+    const keep = join(output, 'keep');
+    for (const [action, expected, message] of [
+      ['SIGINT', 130, 'SIGINT'], ['SIGTERM', 143, 'SIGTERM'],
+      ['change', 1, 'original mismatch'], ['extra', 1, 'unexpected archive entries'],
+    ]) {
+      let triggered = false, stdout = '', stderr = '';
+      // The CLI has collected its input as soon as it reserves the new
+      // directory. Use this boundary, not a machine-dependent sleep.
+      const watcher = watch(dirname(output), (_, entry) => {
+        if (triggered || entry !== 'host' || !existsSync(output)) return;
+        triggered = true;
+        if (action === 'change') writeFileSync(stamp, 'c'.repeat(40) + '\n' + 'b'.repeat(40) + '\n');
+        else if (action === 'extra') writeFileSync(keep, 'unrelated');
+        else child.kill(action);
+      });
+      const child = spawn(process.execPath, [cli, 'export', source, output]);
+      child.stdout.on('data', data => { stdout += data; });
+      child.stderr.on('data', data => { stderr += data; });
+      try {
+        const [code, reason] = await once(child, 'close');
+        assert.equal(triggered, true);
+        assert.equal(reason, null);
+        assert.equal(code, expected, stderr);
+        assert.equal(stdout, '');
+        assert.ok(stderr.includes(message), stderr);
+        if (action === 'extra') {
+          assert.deepEqual(readdirSync(output), ['keep']);
+          assert.equal(readFileSync(keep, 'utf8'), 'unrelated');
+        } else assert.equal(existsSync(output), false);
+      } finally {
+        watcher.close();
+        if (action === 'change') writeFileSync(stamp, original);
+      }
+    }
+  });
 
 test('verify rejects extra or indirect files, changes with rebound hashes, and a different raw log', t => {
   const { source, output, runs } = setup(t);
