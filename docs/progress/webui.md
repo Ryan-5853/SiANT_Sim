@@ -121,6 +121,21 @@ node apps/manager/server.mjs --port 8787 --feedback "$runs" \
 
 已审核的 217 条中间索引仅通过独立校验函数复核，未设为发布凭据。W4A8 整程报告 `63884134b2b68ea717ebe1c515aa260a753437096cb5f319cd19a4f4031bf3ca` 与闭合会话吻合。仅更换该报告摘要并重新计算测试索引摘要时，独立索引校验可通过，联合核对拒绝。中间索引缺 W8A8 配对 RX0 整程。真实两路联合复验等待最终档案。
 
+### 交付时独立核对两份归档
+
+在 Linux 用 Node.js 22.15+ 调用 [verify-evidence.mjs](../../apps/manager/verify-evidence.mjs)。它直接复用管理台的两套读取器，无需安装 npm 依赖、开启服务、访问网络或创建任务库。四个选项各给一次，摘要取自可信发布记录，使用 64 位小写十六进制。
+
+```sh
+node apps/manager/verify-evidence.mjs \
+  --feedback "$runs" --host-archive "$bundle" \
+  --host-archive-sha256 "$HOST_ARCHIVE_SHA256" \
+  --hal-review-sha256 "$HAL_REVIEW_SHA256"
+```
+
+- HAL 索引必须先通过管理台内置的正式摘要校验，命令行的预期值再与之核对。核对 6 个模型的流水与配对两种调度、RX0 与 RX2 共 24 路独立段，要求 216 条独立段、两条整程、八路闭合且具备对应回执。整程不能用来补缺失的独立通路。可选材料的齐套性由发布清单另外核对。
+- 成功时退出码为 0，标准输出只有一行 schema 为 `siant-evidence-check-v1` 的 JSON。`manifest_sha256`、`review_sha256`、`full_sha256` 分别对应 Host 清单、HAL 审核文件和 Full 参考。`attention_format` 可为 `original` 或 `shared`。`records`、`routes`、`segments`、`sessions` 分别为 218、24、216、8。`continuous` 按 `steady4x`、`steady8x` 排列，包含模型及通路、512 步、508 次选词、整程报告和核对回执摘要。`receipt_sha256` 即 Host 清单中该会话的 `review_sha256`。失败时退出码非零，原因写到标准错误。核对范围限于软件模拟，不能据此认定可部署或实板通过。
+- 2026-12-28 在 Linux 独立副本运行 `node --test tests/webui/verify-evidence.test.mjs`，两项通过。合成反例覆盖缺少整程、总数不变但独立通路缺失、错绑报告、回执和步数不一致、扩大硬件结论、缺失或重复参数。另在无 `node_modules` 的临时副本中将合成八路导出与 218 条合成 HAL 联合核对，逐项验证 312 个载荷路径和两路回执摘要。合成数据只进入独立测试，正式 CLI 正例等待正式两档及审核摘要。
+
 ## UI1 · 四板五节点
 
 - 集群 LAB-01 全部为合成观测。B01 有两个槽位，另三板各一颗。按整板和节点合并选中集合，基于稳定目标 ID 去重。支持搜索、状态筛选、版本差异、单颗详情、按需刷新和原始字段查询。MCU 03 仅保留历史 REPORT，串口用途未知，禁止自动探测。MCU 04 显示模拟故障。温度、缺失的运行版本如实留空。
