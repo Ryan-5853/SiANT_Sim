@@ -559,6 +559,30 @@ if(SIANT_REFERENCE_PYTHON)
             ENVIRONMENT "${sampling_env}" TIMEOUT 600)
     endif()
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME integration.generation_replay_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_replay_smollm2_generation.py")
+    add_test(NAME integration.native_phase_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_native_phases.py")
+    set_tests_properties(integration.generation_replay_guards integration.native_phase_guards
+        PROPERTIES LABELS "p5;integration;offline" TIMEOUT 60)
+    if(SIANT_FEEDBACK_RUNS AND SIANT_ORDERED_DIR AND SIANT_DOUBLE_REPORT AND SIANT_SEQUENTIAL_REPORT)
+        add_test(NAME integration.native_phase_inputs
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_native_phases.py" --runs "${SIANT_FEEDBACK_RUNS}")
+        add_test(NAME integration.native_phases
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_native_phases.py" --runs "${SIANT_FEEDBACK_RUNS}")
+        set_tests_properties(integration.native_phase_inputs integration.native_phases
+            PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 90)
+    endif()
+    # The original generation manifest fixes the build type and toolchain.
+    if(SIANT_REFERENCE_PYTHON AND SIANT_FEEDBACK_RUNS AND SIANT_MODEL_DIR AND CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME integration.generation_replay
+            COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/replay_smollm2_generation.py"
+                --runs "${SIANT_FEEDBACK_RUNS}" --images "${SIANT_MODEL_DIR}" --simulator "${simulator}")
+        set_tests_properties(integration.generation_replay PROPERTIES LABELS "p5;integration;reference;model-assets"
+            ENVIRONMENT "${sampling_env}" TIMEOUT 600)
+    endif()
+endif()
 if(SIANT_NATIVE_ORACLE_PYTHON AND SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_RUNS AND SIANT_CONTEXT_GREEDY_DIR)
     # Passing these checks reproduces the historical deviations. It does
     # not make the native Transformers tolerance check pass.
