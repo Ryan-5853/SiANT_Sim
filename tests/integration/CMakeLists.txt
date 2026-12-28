@@ -11,6 +11,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_acceptance_cancel.py")
         set_tests_properties(integration.acceptance_cancel PROPERTIES LABELS "integration;offline" TIMEOUT 90)
     endif()
+    add_test(NAME integration.release_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_release_checks.py")
+    set_tests_properties(integration.release_guards PROPERTIES LABELS "integration;offline" TIMEOUT 30)
     add_test(NAME integration.offline_review_guards
         COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_offline_review.py")
     set_tests_properties(integration.offline_review_guards PROPERTIES LABELS "integration;offline" TIMEOUT 30)
@@ -466,6 +469,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 set_tests_properties(integration.quant_layer0 PROPERTIES
                     LABELS "p5;integration;reference;model-assets" TIMEOUT 600
                     ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+            endif()
+            add_test(NAME integration.ordered_greedy_guards
+                COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/test_ordered_greedy_512.py")
+            set_tests_properties(integration.ordered_greedy_guards PROPERTIES
+                LABELS "p5;integration;reference" TIMEOUT 75
+                ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+            if(SIANT_MODEL_DIR AND SIANT_FEEDBACK_RUNS)
+                foreach(precision IN ITEMS w8a8 w4a8)
+                    add_test(NAME integration.ordered_greedy_${precision}
+                        COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/check_ordered_greedy_512.py"
+                            --models "${SIANT_MODEL_DIR}" --runs "${SIANT_FEEDBACK_RUNS}" --precision "${precision}")
+                    set_tests_properties(integration.ordered_greedy_${precision} PROPERTIES
+                        LABELS "p5;integration;reference;model-assets" TIMEOUT 1200
+                        ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+                endforeach()
             endif()
         endif()
     endif()
