@@ -11,6 +11,8 @@ from xml.etree import ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"tools/review"))
 import release_checks as rc
 import release_evidence as ev
+import release
+import verify_release as verify
 
 
 class Release(unittest.TestCase):
@@ -202,6 +204,74 @@ class Evidence(unittest.TestCase):
         file.write_text(json.dumps(doc))
         with self.assertRaisesRegex(ValueError, "scope"):
             ev.host_files(self.a, rc.digest(file))
+
+
+
+class Package(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.pkg = self.root/"package"
+        self.pkg.mkdir()
+        self.file = self.pkg/"test"
+        self.file.write_bytes(b"original")
+        self.file.chmod(0o755)
+        (self.pkg/"sample.json").write_text("{}")
+        (self.pkg/"SHA256SUMS").write_bytes(rc.manifest(self.pkg))
+        self.status = "1"*40
+        self.archive = self.root/"first.zip"
+        self.fresh = self.root/"extracted"
+
+    def pack(self):
+        release.write_zip(self.pkg, self.archive, self.status, 1234567890)
+
+    def test_reproducible(self):
+        self.pack()
+        second = self.root/"second.zip"
+        release.write_zip(self.pkg, second, self.status, 1234567890)
+        self.assertEqual(rc.digest(self.archive), rc.digest(second))
+        self.assertEqual(release.roundtrip(self.pkg, self.archive, self.fresh, self.status), 2)
+        self.assertEqual((self.fresh/"test").read_bytes(), b"original")
+        self.assertEqual((self.fresh/"test").stat().st_mode & 0o111, self.file.stat().st_mode & 0o111)
+
+    def test_non_overwrite(self):
+        self.pack()
+        before = rc.digest(self.archive)
+        with self.assertRaises(FileExistsError):
+            self.pack()
+        with self.assertRaisesRegex(ValueError, "exists"):
+            release.publish(self.pkg, self.root, self.root, self.root)
+        with self.assertRaisesRegex(ValueError, "layout"):
+            verify.verify(self.pkg)
+        self.assertEqual(rc.digest(self.archive), before)
+
+    def test_check_against_source(self):
+        self.pack()
+        with self.assertRaisesRegex(ValueError, "order"):
+            release.roundtrip(self.pkg, self.archive, self.fresh, "2"*40)
+        self.file.write_bytes(b"replaced")
+        with self.assertRaisesRegex(ValueError, "readback"):
+            release.roundtrip(self.pkg, self.archive, self.fresh, self.status)
+        self.assertFalse((self.fresh/"test").exists())
+
+    def test_extra_zip_entry(self):
+        self.pack()
+        with release.zipfile.ZipFile(self.archive, "a") as z:
+            z.writestr("../unlisted", "invalid")
+        with self.assertRaisesRegex(ValueError, "names"):
+            release.roundtrip(self.pkg, self.archive, self.fresh, self.status)
+        self.assertFalse(self.fresh.exists())
+
+    def test_readme(self):
+        obj = dict(profiles={name: {"ctest_passed": 123} for name in rc.PROFILES}, revision=self.status,
+                   host=dict(manifest_sha256="1"*64), review=dict(review_sha256="2"*64, generation_sha256="3"*64))
+        body = verify.readme(obj).decode()
+        self.assertNotIn("@@", body)
+        self.assertEqual(body.count("| 123 |"), len(rc.PROFILES))
+        self.assertIn("1"*64, body)
+        self.assertIn("2"*64, body)
+        self.assertIn("3"*64, body)
 
 
 if __name__ == "__main__":

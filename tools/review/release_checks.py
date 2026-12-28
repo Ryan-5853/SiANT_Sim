@@ -146,6 +146,7 @@ def check_git(root, revision, archive_sha):
         git(repo, "bundle", "verify", str(bundle.resolve()))
         git(repo, "fetch", "-q", "--no-tags", str(bundle.resolve()),
             "refs/heads/main:refs/heads/main", "refs/tags/design-v0.1:refs/tags/design-v0.1")
+        git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
         git(repo, "fsck", "--full", "--no-reflogs")
         require(git(repo, "rev-parse", "refs/heads/main").decode().strip() == revision, "main")
         require(git(repo, "rev-parse", "refs/tags/design-v0.1^{commit}").decode().strip() == DESIGN, "tag")

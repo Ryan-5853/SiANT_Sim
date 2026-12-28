@@ -1,0 +1,67 @@
+# SiANT-Sim · Linux 离线验收
+
+打开同目录的 [SiANT-Review.html](SiANT-Review.html) 即可查看本次结果。页面自带数据，可断网打开。下面的相对路径从解压后的目录起算。
+
+本次源码为 `@@REV@@`。板卡、四节点执行、缓存、报文和时间均来自 Linux 实验或软件模型。没有上电、连接探针或烧录。**禁止依据实验引脚表直接接线或部署。**
+
+## 先看结果
+
+- **生成**　四个 Cortex-M7 软件实例分别在 W4A8 配对调度 RX2、W8A8 配对调度 RX0 上连续工作 512 个位置。每路由 5 个提示词元开始，做 508 次选择，其中 507 次反馈。另有 216 个独立区间覆盖 24 条路径。挑选路径时可分别查看连续会话和恢复区间，区间重叠会重复计数。
+- **精度**　有序参考、量化内核与框架原生算术分别验收。原生 Transformers F32 首轮固定前缀仍有 20/1,029,504 个值超差。512 位置的无缓存和有缓存实验分别有 255/75,300,864、250/75,104,256 个值超差。原容差保持不变。集合中有专门验证这一失败状态的测试。
+- **板卡**　[引脚交互图](board/SiANT-H723ZE.html)和 [LQFP144 引脚表](board/SiANT-H723ZE-LQFP144.csv)原样保留自 `0aaad35`。这份历史附件中的运行进度只适用于当时的源码。本次记录以主报告为准。可对照 [RX0](evidence/suite/ospi/ospi-rx0/SiANT_H723ZE/SiANT_H723ZE.ioc) 及 [RX2](evidence/suite/ospi/ospi-rx2/SiANT_H723ZE/SiANT_H723ZE.ioc)。
+- **接手**　[项目入口](source/README.md)、[交接单](source/docs/HANDOFF.md)、[验收结果索引](metadata.json)、[全部变更路径](changes.tsv)。模型权重、厂商包、可执行镜像及原始检查点保留在 Linux 实验机，压缩包不含这些大文件。
+
+## 验收矩阵
+
+六个配置对应同一源码归档。下表记录各项通过数。Node 测试包含在相应的 CTest 组中，CubeMX 三项重建单列。各配置会重复一些测试。
+
+| 配置 | CTest | Node | Linux CubeMX 重建 |
+|---|---:|---:|---:|
+@@TESTS@@
+
+## 复验
+
+先在压缩包外核对收到的 ZIP 摘要和 `SHA256SUMS`，用 `unzip` 解压，在内层目录执行以下命令。校验前请勿向该目录写入其他文件。Python 3.10 及以上的标准库即可检查所有文件、板卡来源、六套测试结果、HAL 逐段记录、Host 归档和离线网页。
+
+```sh
+sha256sum --quiet -c SHA256SUMS
+python3 -IBS source/tools/review/verify_release.py .
+```
+
+进一步使用 Git 和 Node.js 22.15+ 检查提交历史、原始设计标签及管理台数据。无需安装 npm 依赖或启动服务。Git 复验要求归档工具与验收时输出一致，Linux 验收使用 Git 2.34.1。
+
+```sh
+python3 -IBS source/tools/review/verify_release.py . --git --manager
+```
+
+以下两项可单独复跑。第一项读取保留的 JSON、历史 Full 和六份板卡资料。第二项验证八路 Host、两条连续 HAL 和全部独立区间。它们依靠已存的运行记录，不会重新推理或生成板卡。
+
+```sh
+python3 -IBS source/tests/integration/generation_evidence.py \
+  --runs evidence/runs --suite evidence/suite --verify evidence/runs/d9387a0 \
+  --index-sha256 @@INDEX@@
+node source/apps/manager/verify-evidence.mjs --feedback evidence/runs \
+  --host-archive evidence/host --host-archive-sha256 @@HOST@@ \
+  --hal-review-sha256 @@HAL@@
+```
+
+## 继续开发和查看管理台
+
+以下操作在包外创建新的 Linux 工作目录。使用独立源码副本可避免构建产物、依赖和模拟状态写入交付包。
+
+```sh
+evidence="$PWD/evidence"
+dev=$(mktemp -d)
+git clone --quiet -b main "$PWD/SiANT-Sim.bundle" "$dev/SiANT-Sim"
+cd "$dev/SiANT-Sim"
+git rev-parse HEAD
+git rev-parse design-v0.1
+```
+
+核对上方提交号后按[网页进度](source/docs/progress/webui.md)启动本地模拟服务。以下示例只使用已缓存的 npm 依赖，需预先具备锁文件中的 `ws` 包。访问 [127.0.0.1:8787](http://127.0.0.1:8787/) 查看，按 Ctrl+C 退出。
+
+```sh
+npm ci --prefix apps/manager --omit=dev --offline --ignore-scripts --no-audit --no-fund
+node apps/manager/server.mjs --port 8787 --feedback "$evidence/runs" \
+  --host-archive "$evidence/host" --host-archive-sha256 @@HOST@@
+```
