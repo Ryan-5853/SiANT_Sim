@@ -42,10 +42,12 @@
     "QWEN_W4A8_DIR": "out/models/qwen-decoder-w4a8-v1",
     "QWEN_W8A8_DIR": "out/models/qwen-decoder-w8a8-v1",
     "REFERENCE_PYTHON": "build/model-venv/bin/python",
+    "RESUME_RUNTIME": "runs/accept-0aaad35-20261227/resume-runtime",
     "ROW_FIT_DIR": "out/models/smollm2-w4-row-v1",
     "SENSITIVITY_DIR": "runs/0fbcf98",
     "SEQUENTIAL_REPORT": "runs/d5-sequential-512/sequential.json",
     "SERVICE_DIR": "runs/48654fb",
+    "STEADY_RUNTIME": "runs/accept-0aaad35-20261227/steady-runtime",
     "STREAM_TIMING_DIR": "runs/f5277be/timing",
     "WAVE_DIR": "runs/ba4c83e",
     "WAVE_GAP_DIR": "runs/894b23d"

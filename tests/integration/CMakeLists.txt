@@ -290,6 +290,24 @@ add_test(NAME integration.link_map
 set_tests_properties(integration.link_map PROPERTIES LABELS "fw-config;integration" TIMEOUT 30)
 set(SIANT_H723_SUITE "" CACHE PATH "Optional complete eight-project Linux HAL archive")
 set(SIANT_FEEDBACK_RUNS "" CACHE PATH "Optional live five-route reference archive (runs directory)")
+set(SIANT_RESUME_RUNTIME "" CACHE PATH "Sealed independent HAL readbacks and C peers")
+set(SIANT_STEADY_RUNTIME "" CACHE PATH "Sealed continuous sessions for cache checks")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME p5.kv_f32 COMMAND "${Python3_EXECUTABLE}" -IBS
+             "${PROJECT_SOURCE_DIR}/tests/simulator/test_kv_f32.py")
+    set_tests_properties(p5.kv_f32 PROPERTIES LABELS "p5;integration;offline" TIMEOUT 30)
+    if(SIANT_RESUME_RUNTIME)
+        if(NOT SIANT_STEADY_RUNTIME OR NOT SIANT_FEEDBACK_RUNS)
+            message(FATAL_ERROR "SIANT_RESUME_RUNTIME needs SIANT_STEADY_RUNTIME and SIANT_FEEDBACK_RUNS")
+        endif()
+        add_test(NAME integration.kv_f32
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${PROJECT_SOURCE_DIR}/tests/simulator/kv_f32.py"
+                --runs "${SIANT_FEEDBACK_RUNS}" --runtime "${SIANT_STEADY_RUNTIME}" --resume "${SIANT_RESUME_RUNTIME}"
+                --index "${SIANT_FEEDBACK_RUNS}/7dcd8eb/reference/index.json"
+                --check "${SIANT_FEEDBACK_RUNS}/7dcd8eb/kv-f32.json")
+        set_tests_properties(integration.kv_f32 PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 150)
+    endif()
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     find_program(ORDERED_HOST_CC cc)
     if(ORDERED_HOST_CC)
@@ -470,12 +488,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     LABELS "p5;integration;reference;model-assets" TIMEOUT 600
                     ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
             endif()
+            add_test(NAME integration.ordered_f32_guards
+                COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/test_ordered_f32_512.py")
+            set_tests_properties(integration.ordered_f32_guards PROPERTIES
+                LABELS "p5;integration;reference" TIMEOUT 75
+                ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
             add_test(NAME integration.ordered_greedy_guards
                 COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/test_ordered_greedy_512.py")
             set_tests_properties(integration.ordered_greedy_guards PROPERTIES
                 LABELS "p5;integration;reference" TIMEOUT 75
                 ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
             if(SIANT_MODEL_DIR AND SIANT_FEEDBACK_RUNS)
+                add_test(NAME integration.ordered_greedy_f32
+                    COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/check_ordered_f32_512.py"
+                        --models "${SIANT_MODEL_DIR}" --runs "${SIANT_FEEDBACK_RUNS}")
+                set_tests_properties(integration.ordered_greedy_f32 PROPERTIES
+                    LABELS "p5;integration;reference;model-assets" TIMEOUT 1500
+                    ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
                 foreach(precision IN ITEMS w8a8 w4a8)
                     add_test(NAME integration.ordered_greedy_${precision}
                         COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/check_ordered_greedy_512.py"
