@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, unlinkSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { withJournalFile } from './journal-fixture.mjs';
 import { createManager } from '../../apps/manager/server.mjs';
 import { Journal } from '../../apps/manager/jobs/journal.mjs';
 
@@ -12,13 +10,10 @@ function fault(cluster, id = 'sim-b') {
   cluster.observe(id, 'host', { state: 'READY' });
 }
 
-test('persistent alert pages survive service and event ring rotation, exclude diagnostics and isolate cursors', async t => {
-  const folder = new URL('./test-results/', import.meta.url);
-  mkdirSync(folder, { recursive: true });
-  const file = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+test('persistent alert pages survive service and event ring rotation, exclude diagnostics and isolate cursors', withJournalFile(async (t, file) => {
   let svc = createManager({ tickMs: 0, journal: new Journal(file) });
+  t.after(() => svc.stop());
   let base = await svc.start(0) + '/api/v1/targets/';
-  t.after(async () => { await svc.stop(); unlinkSync(file); });
   const { cluster, router, queue } = svc;
   const serviceId = cluster.serviceId;
   let announced = 0;
@@ -90,7 +85,7 @@ test('persistent alert pages survive service and event ring rotation, exclude di
   assert.ok(collected.every(row => row.service_id === serviceId));
   assert.equal((await read('sim-b')).records[0].service_id, after.service_id);
   assert.equal((await read('sim-a')).records.length, 1);
-});
+}));
 
 test('alert storage errors cannot suppress a quarantine, disclose internals or report a false archive', async t => {
   const journal = new Journal();

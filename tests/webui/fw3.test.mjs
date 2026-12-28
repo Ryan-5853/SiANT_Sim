@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { withJournalFile } from './journal-fixture.mjs';
 import { createManager } from '../../apps/manager/server.mjs';
 import { Journal } from '../../apps/manager/jobs/journal.mjs';
 
 async function service(t, path) {
   const manager = createManager({ tickMs: 0, journal: new Journal(path) });
-  const url = await manager.start(0);
   let closed = false;
   async function close() {
     if (!closed) {
@@ -17,6 +15,7 @@ async function service(t, path) {
     }
   }
   t.after(close);
+  const url = await manager.start(0);
   async function request(route, data, status = 200) {
     // advance() runs the FW3 CLI synchronously on the HTTP server's event
     // loop. Don't reuse a socket whose idle deadline can elapse mid-batch.
@@ -110,10 +109,7 @@ test('HTTP Host admission rechecks actual FW3 evidence with immutable permission
   assert.equal(router.adapter.history.length, 1);
 });
 
-test('FW3 write timeout survives restart and holds the group until explicit review, no automatic retry', async t => {
-  const folder = new URL('./test-results/', import.meta.url);
-  mkdirSync(folder, { recursive: true });
-  const file = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+test('FW3 write timeout survives restart and holds the group until explicit review, no automatic retry', withJournalFile(async (t, file) => {
   const first = await service(t, file);
   const plan = await first.preview({ target_ids: ['sim-a', 'sim-b', 'sim-c'], scenario: 'write_timeout' });
   const body = submission(plan);
@@ -154,8 +150,7 @@ test('FW3 write timeout survives restart and holds the group until explicit revi
   assert.equal(next.manager.cluster.get('sim-b').maintenance, false);
   assert.equal((await next.request(path)).items[1].error, 'WRITE_TIMEOUT');
   await next.close();
-  unlinkSync(file);
-});
+}));
 
 test('FW3 negative self-test evidence stays available, cancellation keeps an in-flight writer reserved', async t => {
   const { manager, request, preview, advance } = await service(t);

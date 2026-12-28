@@ -69,6 +69,27 @@ test('console preserves arbitrary bytes, refuses inconsistent encoding and repor
   assert.throws(() => router.subscribe(b, b.token, 67));
 });
 
+test('deduplication at the 1024-message limit does not grow the frame ring or survive release', () => {
+  const { router, cluster } = rig();
+  const a = router.acquire('sim-a', 'console');
+  const send = id => router.exchange(a, a.token, { ...message, client_message_id: 'private-' + id });
+  const first = send(0);
+  for (let i = 1; i < 1024; i++) send(i);
+  assert.throws(() => send(1024), { code: 'LIMIT' });
+  assert.deepEqual(send(0), { ...first, duplicate: true });
+  const replay = router.subscribe(a, a.token, 0);
+  assert.deepEqual(replay.gap, [1, 1984]);
+  assert.equal(replay.frames.length, 64);
+  assert.equal(replay.frames.at(-1).frame_seq, 2048);
+  assert.deepEqual(router.subscribe(a, a.token, 2048).frames, []);
+  assert.doesNotMatch(JSON.stringify(cluster.history), /private-0/);
+  router.release(a, a.token);
+  const b = router.acquire('sim-a', 'console');
+  assert.deepEqual(router.subscribe(b, b.token, 0).frames, []);
+  assert.equal(router.exchange(b, b.token, { ...message, client_message_id: 'private-0' }).duplicate, false);
+  router.release(b, b.token);
+});
+
 test('wrong selection, no readback, timeout and disconnection failure quarantine the entire group', () => {
   for (const failure of ['wrong_target', 'wrong_uid', 'no_readback', 'timeout', 'disconnect']) {
     const { router, adapter } = rig();

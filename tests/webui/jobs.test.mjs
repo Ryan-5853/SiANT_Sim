@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, unlinkSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { withJournalFile } from './journal-fixture.mjs';
 import { Arbiter } from '../../apps/manager/debug/arbiter.mjs';
 import { Cluster } from '../../apps/manager/cluster.mjs';
 import { Queue } from '../../apps/manager/jobs/queue.mjs';
@@ -68,9 +68,9 @@ function rig(t, file) {
   const cluster = new Cluster();
   const firmware = new Probe();
   const journal = new Journal(file);
+  t.after(() => journal.close());
   const router = new Arbiter(cluster, undefined, journal);
   const queue = new Queue(cluster, router, { journal, firmware });
-  t.after(() => journal.close());
   const preview = (data = {}) => queue.preview({
     target_ids: ['sim-a', 'sim-b', 'sim-c', 'sim-d'], profile: 'command', ...data,
   });
@@ -83,11 +83,28 @@ function rig(t, file) {
   return { cluster, router, queue, firmware, journal, preview, request, finish };
 }
 
-test('per-target deployments paginate beyond the dashboard, retain old jobs and survive a service restart', t => {
-  const folder = new URL('./test-results/', import.meta.url);
-  mkdirSync(folder, { recursive: true });
-  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
-  t.after(() => unlinkSync(path));
+test('failed restart fixtures remove only their own closed journal and sidecars', withJournalFile(async (t, neighbor) => {
+  writeFileSync(neighbor, 'other fixture');
+  let owned;
+  const interrupted = withJournalFile(async (ctx, file) => {
+    owned = dirname(file);
+    assert.notEqual(owned, dirname(neighbor));
+    const journal = new Journal(file);
+    ctx.after(() => {
+      journal.close();
+      // Emulate a leftover sidecar after closing the real database.
+      writeFileSync(file + '-journal', 'temporary');
+    });
+    throw new Error('interrupted after opening the test journal');
+  });
+  await assert.rejects(interrupted(t), /interrupted after opening/);
+  t.after(() => {
+    assert.equal(existsSync(owned), false);
+    assert.equal(readFileSync(neighbor, 'utf8'), 'other fixture');
+  });
+}));
+
+test('per-target deployments paginate beyond the dashboard, retain old jobs and survive a service restart', withJournalFile((t, path) => {
   const { preview, request, queue, finish, journal, cluster } = rig(t, path);
   const submit = (name, n) => {
     const plan = preview({ target_ids: [name] });
@@ -120,7 +137,7 @@ test('per-target deployments paginate beyond the dashboard, retain old jobs and 
   assert.equal(next.queue.history('sim-a', ids[1]).deployments[0].job_id, ids[0]);
   assert.ok(next.queue.history('sim-a').routes.some(entry => entry.phase === 'released'));
   assert.equal(next.queue.history('sim-a').events.length, 0);
-});
+}));
 
 test('queued plans never renew a diagnostic receipt and exact fresh evidence gates a verified version', t => {
   const { cluster, queue, request, preview, finish } = rig(t);
@@ -668,10 +685,7 @@ test('restart restores only coherent command receipts in journal order without c
   }
 });
 
-test('restart retains an unconsumed admission as history but never treats it as current authority', t => {
-  const folder = new URL('./test-results/', import.meta.url);
-  mkdirSync(folder, { recursive: true });
-  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+test('restart retains an unconsumed admission as history but never treats it as current authority', withJournalFile((t, path) => {
   const original = waitingForHost(t, path);
   original.journal.close();
   const restored = rig(t, path);
@@ -687,8 +701,7 @@ test('restart retains an unconsumed admission as history but never treats it as 
   assert.equal(restored.router.adapter.history.length, 0);
   assert.deepEqual(restored.firmware.calls, []);
   restored.journal.close();
-  unlinkSync(path);
-});
+}));
 
 test('maintenance waits for command, DMA, windows and dependencies before selecting an update route', t => {
   const { cluster, queue, router, preview, request, finish } = rig(t);
@@ -911,10 +924,7 @@ test('losing host maintenance after selection stops dispatch and blocks review u
   assert.equal(cluster.get('sim-a').maintenance, true);
 });
 
-test('reopening a quarantined job keeps its original incidents and audit checkpoint without repeated alerts', t => {
-  const folder = new URL('./test-results/', import.meta.url);
-  mkdirSync(folder, { recursive: true });
-  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+test('reopening a quarantined job keeps its original incidents and audit checkpoint without repeated alerts', withJournalFile((t, path) => {
   const first = rig(t, path);
   const job = first.queue.submit(first.request(first.preview({ scenario: 'wrong_uid' })));
   first.finish();
@@ -935,13 +945,9 @@ test('reopening a quarantined job keeps its original incidents and audit checkpo
     }
     restored.journal.close();
   }
-  unlinkSync(path);
-});
+}));
 
-test('SQLite restart retains idempotency and prevents replay of unknown work or a switch to another target', t => {
-  const folder = new URL('./test-results/', import.meta.url);
-  mkdirSync(folder, { recursive: true });
-  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+test('SQLite restart retains idempotency and prevents replay of unknown work or a switch to another target', withJournalFile((t, path) => {
   const first = rig(t, path);
   const request = first.request(first.preview());
   const job = first.queue.submit(request);
@@ -964,13 +970,9 @@ test('SQLite restart retains idempotency and prevents replay of unknown work or 
   assert.equal(next.queue.get(job.job_id).items[0].phase, 'failed');
   assert.equal(next.queue.get(job.job_id).counts.not_run, 3);
   next.journal.close();
-  unlinkSync(path);
-});
+}));
 
-test('restart between acquiring a job route and first identity checkpoint is reviewed in the original job', t => {
-  const folder = new URL('./test-results/', import.meta.url);
-  mkdirSync(folder, { recursive: true });
-  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
+test('restart between acquiring a job route and first identity checkpoint is reviewed in the original job', withJournalFile((t, path) => {
   const first = rig(t, path);
   const job = first.queue.submit(first.request(first.preview()));
   const id = job.items[0].target_id;
@@ -988,8 +990,7 @@ test('restart between acquiring a job route and first identity checkpoint is rev
   assert.equal(next.queue.get(job.job_id).items[0].phase, 'failed');
   assert.equal(next.router.status().fault, null);
   next.journal.close();
-  unlinkSync(path);
-});
+}));
 
 test('review never authorizes overlapping queued plans, including a later target in a different batch', t => {
   for (const scenario of ['wrong_uid', 'write_timeout', 'self_test_failure']) {
@@ -1034,11 +1035,7 @@ test('review never authorizes overlapping queued plans, including a later target
   }
 });
 
-test('identical repeated unknown writes invalidate old consent across restart after review and before dequeue', t => {
-  const folder = new URL('./test-results/', import.meta.url);
-  mkdirSync(folder, { recursive: true });
-  const path = fileURLToPath(new URL(randomUUID() + '.sqlite', folder));
-  t.after(() => unlinkSync(path));
+test('identical repeated unknown writes invalidate old consent across restart after review and before dequeue', withJournalFile((t, path) => {
   const a = rig(t, path);
   const now = a.cluster.clock();
   a.cluster.clock = a.router.adapter.clock = () => now;
@@ -1070,7 +1067,7 @@ test('identical repeated unknown writes invalidate old consent across restart af
   b.finish();
   assert.equal(b.queue.get(retry.job_id).counts.passed, 1);
   assert.deepEqual(b.firmware.calls.filter(([phase]) => phase === 'writing'), [['writing','sim-b']]);
-});
+}));
 
 test('a queued exact duplicate can skip a fresh success but cannot replace a different successful image', t => {
   for (const changed of [false, true]) {
