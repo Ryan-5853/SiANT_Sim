@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Export a local Git revision, run Linux CTest offline, and reconcile the test inventory."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,7 +116,20 @@ def run(args):
     require(1 <= args.jobs <= 32, "jobs must be in 1..32")
     output = args.output.absolute()
     output.mkdir(mode=0o700, parents=True)
-    src, build, archive = output/"source", output/"build", output/"source.tar"
+    # Retain receipts and failure logs outside the optional scratch area.
+    # Only a private, newly created directory is managed by TemporaryDirectory.
+    scope = TemporaryDirectory(dir=output, prefix="work-") if args.compact else nullcontext(output)
+    with scope as work:
+        summary = execute(args, output, Path(work), ui)
+    if args.compact:
+        summary["compact"] = True
+    emit(output/"acceptance.json", summary)
+    print(summary["ctest_passed"], "CTest tests passed,", output/"acceptance.json")
+
+
+def execute(args, output, work, ui):
+    preset = args.preset
+    src, build, archive = work/"source", work/"build", work/"source.tar"
     src.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SIANT_", "CTEST_"))}
     env.pop("FORCE_COLOR", None)
@@ -206,15 +221,16 @@ def run(args):
         summary["rebuild_tests"] = node_counts((output/"rebuild.log").read_text())
         require(summary["rebuild_tests"]["tests"] == 3, "incomplete CubeMX lab")
     summary["sha256"] = {f.name: digest(f) for f in (xml, *sorted(output.glob("*.log")))}
-    emit(output/"acceptance.json", summary)
-    print(summary["ctest_passed"], "CTest tests passed,", output/"acceptance.json")
+    return summary
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument("--preset", choices=PRESETS, default="debug")
     p.add_argument("--jobs", type=int, default=4)
-    p.add_argument("--output", type=Path, required=True, help="new directory, export and logs will be retained")
+    p.add_argument("--output", type=Path, required=True, help="new directory for the acceptance report and test logs")
+    p.add_argument("--compact", action="store_true",
+                   help="discard the temporary export, dependencies and build even on failure, retaining test receipts")
     p.add_argument("--assets", type=Path, help="use the prepared lab layout with cross, includes external binaries")
     p.add_argument("--inputs", type=Path, help="override configs/acceptance/linux-lab.json with a trusted local map")
     p.add_argument("--rebuild", action="store_true", help="also run three serial Linux CubeMX generation tests")

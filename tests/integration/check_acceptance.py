@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"tools"))
@@ -95,6 +97,63 @@ class Receipts(unittest.TestCase):
                 profile.write_text(json.dumps(table))
                 with self.assertRaises(ValueError):
                     acceptance.assets(root, profile)
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux acceptance runner")
+class Storage(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.parent = Path(folder.name)
+        self.user_file = self.parent/"outside"
+        self.user_file.write_bytes(b"keep")
+        self.args = SimpleNamespace(preset="release", assets=None, inputs=None, rebuild=False,
+                                    jobs=1, output=self.parent/"result", compact=True)
+
+    def fixture(self, args, output, work, ui):
+        self.assertFalse(ui)
+        self.assertEqual(work.parent if args.compact else work, output)
+        (work/"source").mkdir()
+        (work/"source"/"dependency").symlink_to(self.user_file)
+        (work/"build").mkdir()
+        (work/"build"/"test.o").write_bytes(b"temporary")
+        (work/"source.tar").write_bytes(b"export")
+        (output/"ctest.log").write_bytes(b"transcript")
+        (output/"ctest.xml").write_bytes(b"test result")
+        return dict(ctest_passed=1, source_sha256=acceptance.digest(work/"source.tar"))
+
+    def test_compact_success(self):
+        with patch.object(acceptance, "execute", self.fixture):
+            acceptance.run(self.args)
+        self.assertEqual({p.name for p in self.args.output.iterdir()},
+                         {"acceptance.json", "ctest.log", "ctest.xml"})
+        report = json.loads((self.args.output/"acceptance.json").read_bytes())
+        self.assertTrue(report["compact"])
+        self.assertEqual(self.user_file.read_bytes(), b"keep")
+
+    def test_compact_failure(self):
+        def failed(*args):
+            self.fixture(*args)
+            raise ValueError("test failure")
+
+        with patch.object(acceptance, "execute", failed), self.assertRaisesRegex(ValueError, "test failure"):
+            acceptance.run(self.args)
+        self.assertEqual({p.name for p in self.args.output.iterdir()}, {"ctest.log", "ctest.xml"})
+        self.assertEqual(self.user_file.read_bytes(), b"keep")
+
+    def test_default_and_exclusive_output(self):
+        self.args.compact = False
+        with patch.object(acceptance, "execute", self.fixture):
+            acceptance.run(self.args)
+        for path in ("source/dependency", "build/test.o", "source.tar"):
+            self.assertTrue((self.args.output/path).is_file())
+        self.assertNotIn("compact", json.loads((self.args.output/"acceptance.json").read_bytes()))
+        self.args.compact = True
+        with patch.object(acceptance, "execute") as execute, self.assertRaises(FileExistsError):
+            acceptance.run(self.args)
+        execute.assert_not_called()
+        self.assertEqual((self.args.output/"source.tar").read_bytes(), b"export")
+        self.assertEqual(self.user_file.read_bytes(), b"keep")
 
 
 if __name__ == "__main__":
