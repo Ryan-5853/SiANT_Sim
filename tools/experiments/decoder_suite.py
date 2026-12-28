@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Check forced, greedy and Timing runs of locked SmolLM2 images (three precisions by default)."""
 import argparse
+from contextlib import contextmanager
 import csv
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,6 +130,108 @@ def compact_reference(run, ex, summary, image_digest, check):
                 top1=[p["reference_greedy"] for p in check["positions"]])
 
 
+class CompactCommands:
+    """One private session per command, including siant-sim's nested engine."""
+    cancelled = 0
+
+    def cancel(self, signum, frame):
+        if not self.cancelled:
+            self.cancelled = signum
+
+    def check(self):
+        if self.cancelled:
+            raise SystemExit(128+self.cancelled)
+
+    @staticmethod
+    def drain(child):
+        # waitpid(-pgid) can only see our own children in this group. A zero
+        # result proves a live member, whose PID remains reserved until reaped.
+        while True:
+            try:
+                pid, status = os.waitpid(-child.pid, os.WNOHANG)
+            except ChildProcessError:
+                return True
+            if not pid:
+                return False
+            if pid == child.pid:
+                child.returncode = os.waitstatus_to_exitcode(status)
+
+    def stop(self, child):
+        for signum in (signal.SIGTERM, signal.SIGKILL):
+            if self.drain(child):
+                break
+            try:
+                os.killpg(child.pid, signum)
+            except ProcessLookupError:
+                pass
+            except OSError as exc:
+                print(f"compact group {child.pid}: cleanup unconfirmed ({exc})", file=sys.stderr)
+                return
+            deadline = time.monotonic()+1
+            while time.monotonic() < deadline and not self.drain(child):
+                time.sleep(.02)
+        if not self.drain(child) or child.returncode is None:
+            print(f"compact group {child.pid}: cleanup unconfirmed", file=sys.stderr)
+
+    def run(self, command, *, timeout):
+        # Handlers only latch cancellation. Never interrupt Popen before we
+        # know the session ID, or interrupt the cleanup that follows.
+        self.check()
+        child = subprocess.Popen(command, start_new_session=True)
+        try:
+            deadline = time.monotonic()+timeout
+            while child.poll() is None:
+                self.check()
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                time.sleep(.03)
+            self.check()
+            if child.returncode:
+                raise subprocess.CalledProcessError(child.returncode, command)
+        except BaseException:
+            self.stop(child)
+            raise
+
+
+@contextmanager
+def compact_session():
+    # Adopt the engine when its launcher exits first. Restore the caller's
+    # settings; never wait for an unrelated child or signal the caller's group.
+    require(sys.platform == "linux" and signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL,
+            "compact mode requires Linux with normal child reaping")
+    libc = ctypes.CDLL(None, use_errno=True)
+    require(hasattr(libc, "renameat2"), "compact publication requires renameat2")
+    # PR_GET_CHILD_SUBREAPER / PR_SET_CHILD_SUBREAPER
+    prior = ctypes.c_int()
+    if libc.prctl(37, ctypes.byref(prior), 0, 0, 0) or libc.prctl(36, 1, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), "cannot enable child subreaper")
+    commands = CompactCommands()
+    handlers = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            handlers[sig] = signal.signal(sig, commands.cancel)
+        yield commands
+    finally:
+        libc.prctl(36, prior.value, 0, 0, 0)
+        for sig, old in handlers.items():
+            signal.signal(sig, old)
+        commands.check()
+
+
+def publish(source, target):
+    # Linux renameat2(AT_FDCWD, ..., AT_FDCWD, ..., RENAME_NOREPLACE).
+    if ctypes.CDLL(None, use_errno=True).renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 1):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), target)
+
+
+def checked(args, command, *, timeout):
+    if args.compact:
+        args.commands.run(command, timeout=timeout)
+    else:
+        subprocess.run(command, check=True, timeout=timeout)
+
+
 def invoke(args, base, precision, mode, replay):
     if args.compact:
         # Release even the numeric validation vectors before the next invocation.
@@ -150,8 +256,7 @@ def execute(args, base, precision, mode, replay, directory):
     exp = work/"experiment.json"
     exp.write_text(json.dumps(ex, indent=2)+"\n", encoding="utf-8")
     run = work/"run"
-    subprocess.run([args.simulator, "--experiment", exp, "--output", run],
-                   check=True, timeout=1800)
+    checked(args, [args.simulator, "--experiment", exp, "--output", run], timeout=1800)
     summary = read_json((run/"summary.json").read_bytes())
     manifest = read_json((run/"manifest.json").read_bytes())
     require(manifest["model"]["revision"] == REVISION and summary["precision"] == precision and
@@ -178,8 +283,8 @@ def execute(args, base, precision, mode, replay, directory):
     if mode == "replay":
         require(not summary["executed_numeric"] and summary["numeric_valid"] is None, "Timing metadata")
     else:
-        subprocess.run([sys.executable, "-B", ROOT/"tools/reference/smollm2_cpu.py",
-                        "--model", model, "--run", run], check=True, timeout=900)
+        checked(args, [sys.executable, "-B", ROOT/"tools/reference/smollm2_cpu.py",
+                       "--model", model, "--run", run], timeout=900)
         check = read_json((run/"reference-check.json").read_bytes())
         require(check["numeric_valid"] and check["elements"] == 147072*summary["past"],
                 "reference coverage")
@@ -208,12 +313,13 @@ def main():
     target = args.output.absolute()
     require(not os.path.lexists(target), "output must be a new directory")
     target.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=target.parent, prefix=".siant-suite-") as scratch:
+    with compact_session() as args.commands, TemporaryDirectory(dir=target.parent, prefix=".siant-suite-") as scratch:
         args.output = Path(scratch)/"results"
         args.output.mkdir()
         suite_run(args)
         require(not os.path.lexists(target), "output already exists")
-        args.output.rename(target)
+        args.commands.check()
+        publish(args.output, target)
 
 
 def suite_run(args):

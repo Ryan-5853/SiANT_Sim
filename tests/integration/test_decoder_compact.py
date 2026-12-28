@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Exercise short decoder suite ownership and binding with tiny in-process simulator fixtures."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 from io import StringIO
 import json
+import os
 from pathlib import Path
+import select
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -15,6 +18,27 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/"tools/experiments"))
 import decoder_suite as suite
 import siant_image as image
+
+
+FAKE_LAUNCHER = """#!/usr/bin/env python3
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+root = Path(__file__).parent
+if sys.argv[1] == "engine":
+    if (root/"stubborn").exists():
+        signal.signal(signal.SIGTERM, lambda *_: (root/"received-term").touch())
+    print(os.getppid(), os.getpid(), flush=True)
+    sys.stdin.buffer.read(1)
+else:
+    run = Path(sys.argv[4])
+    run.mkdir()
+    (run/"partial").write_bytes(b"unfinished")
+    subprocess.run([sys.executable, __file__, "engine"], check=True)
+"""
 
 
 def save(path, doc):
@@ -133,7 +157,7 @@ class TestCompact(unittest.TestCase):
         if compact:
             args.append("--compact")
         with patch.object(sys, "argv", args), patch.object(suite.subprocess, "run", self.fixture), \
-                redirect_stdout(StringIO()):
+                patch.object(suite.CompactCommands, "run", self.fixture), redirect_stdout(StringIO()):
             suite.main()
         return json.loads((self.output/"suite.json").read_bytes())
 
@@ -187,6 +211,94 @@ class TestCompact(unittest.TestCase):
             self.invoke()
         self.assertEqual((self.output/"suite.json").read_bytes(), b"existing")
         self.assertEqual(self.cases, [])
+
+    def test_publish_does_not_replace_an_empty_directory_or_file(self):
+        publish = suite.publish
+        for kind in ("empty", "file"):
+            self.output = self.root/kind
+
+            def race(source, target):
+                # The target appears after the last existence check.
+                if kind == "empty":
+                    target.mkdir()
+                else:
+                    target.write_bytes(b"keep")
+                self.inode = target.stat().st_ino
+                publish(source, target)
+
+            with self.subTest(kind=kind), patch.object(suite, "publish", race), self.assertRaises(FileExistsError):
+                self.invoke()
+            self.assertEqual(self.output.stat().st_ino, self.inode)
+            if kind == "empty":
+                self.assertEqual(list(self.output.iterdir()), [])
+            else:
+                self.assertEqual(self.output.read_bytes(), b"keep")
+            self.assertEqual(list(self.root.glob(".siant-suite-*")), [])
+
+    def test_no_group_signal_after_success_or_lost_ownership(self):
+        with suite.compact_session() as commands, patch.object(suite.os, "killpg") as kill:
+            commands.run([sys.executable, "-IBS", "-c", "pass"], timeout=5)
+            errors = StringIO()
+            with patch.object(suite.os, "waitpid", side_effect=ChildProcessError), redirect_stderr(errors):
+                commands.stop(type("Gone", (), dict(pid=42, returncode=None))())
+            kill.assert_not_called()
+            self.assertIn("cleanup unconfirmed", errors.getvalue())
+
+    def test_timeout_reaps_only_the_private_session(self):
+        before = [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)]
+        created, start = [], subprocess.Popen
+
+        def remember(*args, **kwargs):
+            created.append(start(*args, **kwargs))
+            return created[-1]
+
+        with start([sys.executable, "-IBS", "-c", "input()"], stdin=subprocess.PIPE) as sibling:
+            try:
+                with suite.compact_session() as commands, patch.object(suite.subprocess, "Popen", remember), \
+                        self.assertRaises(subprocess.TimeoutExpired):
+                    commands.run([sys.executable, "-IBS", "-c", "import time; time.sleep(30)"], timeout=.05)
+                self.assertIsNone(sibling.poll())
+                self.assertEqual([signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)], before)
+                self.assertEqual(len(created), 1)
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(created[0].pid, os.WNOHANG)
+            finally:
+                sibling.stdin.write(b"\n")
+                sibling.stdin.close()
+
+    def test_signal_cleanup_and_retry(self):
+        launcher = self.root/"launcher"
+        launcher.write_text(FAKE_LAUNCHER)
+        launcher.chmod(0o700)
+        args = [sys.executable, "-IBS", suite.__file__, "--compact", "--simulator", launcher,
+                "--images", self.root, "--precisions", "w8a8", "--output", self.output]
+        for sig, stubborn in ((signal.SIGTERM, False), (signal.SIGINT, False), (signal.SIGTERM, True)):
+            with self.subTest(signal=sig, stubborn=stubborn):
+                if stubborn:
+                    (self.root/"stubborn").touch()
+                with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, start_new_session=True) as entry:
+                    try:
+                        self.assertTrue(select.select([entry.stdout], [], [], 8)[0])
+                        launcher_pid, engine_pid = map(int, entry.stdout.readline().split())
+                        self.assertEqual(os.getsid(launcher_pid), launcher_pid)
+                        self.assertEqual(os.getpgid(engine_pid), launcher_pid)
+                        # The driver targets its own entry only, never a process group.
+                        entry.send_signal(sig)
+                        self.assertEqual(entry.wait(timeout=6), 128+sig)
+                        for pid in (launcher_pid, engine_pid):
+                            with self.assertRaises(ProcessLookupError):
+                                os.getpgid(pid)  # also rejects a zombie awaiting reaping
+                        self.assertEqual(entry.stderr.read(), b"")
+                    finally:
+                        entry.stdin.close()  # release a surviving fixture on a regression
+                if stubborn:
+                    self.assertTrue((self.root/"received-term").is_file())
+                self.assertFalse(self.output.exists())
+                self.assertEqual(list(self.root.glob(".siant-suite-*")), [])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke("middle")
+        self.assertTrue(self.invoke()["ordered_bitwise_equal"])
 
 
 if __name__ == "__main__":
