@@ -7,6 +7,84 @@ const global = key => key === 'host_dispatch' || key === 'control' || key === 'd
 const bounds = (event, duration) => nonnegative(event.start_ns) && nonnegative(event.end_ns) &&
   event.end_ns >= event.start_ns && nonnegative(duration) && event.end_ns <= duration;
 
+// Probe and RESET happen before the first workload batch or model position.
+// Only the failed startup transaction contributes to this result. P1 reports
+// the sequence directly, P2/P3 include a batch and P5 has a compact receipt.
+export function startupFailure(experiment, result, model) {
+  const stage = result.stage ?? result.stop_reason;
+  if (stage !== 'probe' && stage !== 'reset') {
+    check(result.startup == null && !['probe', 'reset'].includes(result.stop_reason), 'startup.stage');
+    return {};
+  }
+  check(result.status !== 'OK' && result.numeric_checked !== true && result.numeric_valid == null &&
+    (result.failed_batch == null || result.failed_batch === 0) &&
+    (result.batch == null || result.batch === 0) && (result.seq == null || result.seq === 0) &&
+    (!model || (result.stop_reason === stage && result.past === 0 && result.executed_numeric !== true &&
+      result.positions?.length === 0 && result.generated_ids?.length === 0 && result.replayed_ids?.length === 0 &&
+      (result.batch_count == null || result.batch_count === 0))), 'startup.failure');
+  if (result.status === 'TIMEOUT') {
+    const { timeout_ns, max_retries = 0 } = experiment;
+    check(nonnegative(timeout_ns) && timeout_ns > 0 && nonnegative(max_retries) &&
+      result.request_frames === max_retries + 1 &&
+      (max_retries ? result.sim_time_ns >= timeout_ns * result.request_frames : result.sim_time_ns === timeout_ns),
+      'startup.timeout');
+  }
+  let receipt = result.startup;
+  if (!model && experiment.workload !== 'fill32') {
+    check(Array.isArray(result.batches) && result.batches.length === 1 && object(result.batches[0]),
+      'startup.batches');
+    receipt = result.batches[0];
+  }
+  const startup = { stage, truncated: [] };
+  if (receipt != null) {
+    check(object(receipt) && receipt.batch === 0 && receipt.status === result.status &&
+      receipt.start_ns === 0 && receipt.end_ns === result.sim_time_ns &&
+      ['request_frames', 'response_frames', 'instructions', 'request_bytes', 'response_bytes']
+        .every(k => receipt[k] === result[k]), 'startup.receipt');
+    startup.batch = 0;
+  }
+  const tx = receipt ?? result;
+  if (receipt != null || experiment.workload === 'fill32') {
+    check(tx.seq === 0 && tx.epoch === (stage === 'probe' ? 0 : 1), 'startup.sequence');
+    startup.seq = tx.seq;
+  }
+  return { startup };
+}
+
+function startupEvent(raw, event, report, experiment) {
+  const { args: arg, name } = raw;
+  const { resource } = arg;
+  const failure = report.startup;
+  const command = name === 'instruction_start';
+  const allowed = command ? resource === 'cpu' : name === 'request_start'
+    ? ['control', 'uart_tx'].includes(resource)
+    : name === 'response_start' && ['control', 'uart_rx'].includes(resource);
+  check(raw.cat === 'service' && allowed && event.batch === 0 &&
+    (command ? event.instruction === 0 : event.instruction == null) &&
+    (arg.stage == null || arg.stage === failure.stage) && arg.position == null && arg.layer == null &&
+    arg.kv_head == null && event.attempt >= 1 && event.attempt <= report.request_frames &&
+    (arg.seq == null || arg.seq === 0) && (arg.epoch == null || arg.epoch === (failure.stage === 'probe' ? 0 : 1)) &&
+    event.start_ns < event.end_ns, 'trace.startup');
+  if (name === 'request_start' && report.status === 'TIMEOUT' && event.attempt === report.request_frames) {
+    check(event.start_ns + experiment.timeout_ns === report.sim_time_ns, 'trace.deadline');
+  }
+  failure.batch = event.batch;
+  event.stage = failure.stage;
+  if (Object.hasOwn(arg, 'incomplete')) {
+    check(typeof arg.incomplete === 'boolean', 'trace.incomplete');
+    if (arg.incomplete) {
+      check(report.status === 'TIMEOUT' && event.end_ns === report.sim_time_ns, 'trace.incomplete');
+      event.incomplete = true;
+      if (!failure.truncated.includes(resource)) failure.truncated.push(resource);
+    }
+  }
+  if (Object.hasOwn(arg, 'scheduled_end_ns')) {
+    check(event.incomplete && nonnegative(arg.scheduled_end_ns) && arg.scheduled_end_ns > event.end_ns,
+      'trace.scheduled_end_ns');
+    event.scheduled_end_ns = arg.scheduled_end_ns;
+  }
+}
+
 function builder(report, kind) {
   const tracks = new Map();
   let count = 0;
@@ -40,6 +118,23 @@ function builder(report, kind) {
       }
       matches(report.ddr_busy_ns, null, 'ddr');
       matches(report.control_busy_ns, null, 'control');
+      if (report.startup) {
+        const requests = [...tracks.values()].flatMap(lane => lane.events.filter(e => e.name === 'request_start'));
+        check(requests.length === report.request_frames &&
+          requests.every((event, i) => event.attempt === i + 1 && (i > 0 || event.start_ns === 0)), 'trace.requests');
+        // A started CPU interval contributes busy time. Only a completed
+        // instruction can contribute to the execution count.
+        let completed = 0;
+        for (const lane of tracks.values()) {
+          if (lane.resource === 'cpu') completed += lane.events.filter(e => !e.incomplete).length;
+        }
+        // Fabric commands have no CPU interval and may complete instantly.
+        if (!tracks.has('null:control')) check(report.instructions === completed, 'trace.startup_instructions');
+        for (const n of report.nodes) {
+          const busy = key => tracks.get(`${n.node}:${key}`)?.busy_ns ?? 0;
+          check(n.uart_busy_ns == null || n.uart_busy_ns === busy('uart_tx') + busy('uart_rx'), 'trace.uart');
+        }
+      }
       for (const n of report.nodes) {
         matches(n.cpu_busy_ns, n.node, 'cpu');
         matches(n.dma_busy_ns, n.node, 'data');
@@ -91,7 +186,8 @@ export function timelines(dir, manifest, results, reports) {
     check(raw.ph === 'X' && ['service', 'wait', 'window'].includes(raw.cat) && object(arg) &&
       nonnegative(arg.repetition) && arg.repetition > 0 && arg.repetition <= builders.length &&
       typeof raw.name === 'string' &&
-      /^(?:[A-Z][A-Z0-9_.]{0,47}|host_dispatch_start|request_start|response_start|generation [0-9]{1,12})$/.test(raw.name),
+      ((raw.name === 'instruction_start' && reports[arg.repetition - 1].startup) ||
+       /^(?:[A-Z][A-Z0-9_.]{0,47}|host_dispatch_start|request_start|response_start|generation [0-9]{1,12})$/.test(raw.name)),
     'trace.event');
     const i = arg.repetition - 1;
     const resource = arg.resource ?? raw.tid;
@@ -106,7 +202,8 @@ export function timelines(dir, manifest, results, reports) {
       'window', 'generation', 'bytes', 'attempt']);
     check(raw.ts === event.start_ns / 1000 && raw.dur === (event.end_ns - event.start_ns) / 1000 &&
       typeof arg.reason === 'string' && /^[a-z_]{0,40}$/.test(arg.reason), 'trace.timing');
-    if (reports[i].kind === 'model') {
+    if (reports[i].startup) startupEvent(raw, event, reports[i], manifest.experiment);
+    else if (reports[i].kind === 'model') {
       check(typeof arg.stage === 'string' && /^[a-z][a-z0-9_]{0,47}$/.test(arg.stage), 'trace.stage');
       Object.assign(event, { stage: arg.stage }, fields(arg, ['position', 'layer', 'kv_head']));
       check(event.position < reports[i].positions.length &&

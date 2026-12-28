@@ -1,5 +1,5 @@
 import { comparison } from './comparison.mjs';
-import { timeline } from './timeline.mjs';
+import { startupDetails, timeline } from './timeline.mjs';
 import { modelPanels } from './model.mjs';
 import { designChart } from './design.mjs';
 import { calibration } from './calibration.mjs';
@@ -46,7 +46,7 @@ function overview(r) {
   for (const value of flags.filter(Boolean)) meta.append(el('span', '', value));
   panel.append(title, meta);
   if (!success) {
-    const detail = [r.failed_batch != null && '批次 ' + r.failed_batch,
+    const detail = r.startup ? startupDetails(r) : [r.failed_batch != null && '批次 ' + r.failed_batch,
       r.failed_index != null && '指令索引 ' + r.failed_index].filter(Boolean);
     panel.append(el('p', 'run-failure', '运行未成功，以下为已记录的数据。' + detail.join(' · ')));
   }

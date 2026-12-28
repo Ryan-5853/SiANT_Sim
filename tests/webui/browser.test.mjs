@@ -8,7 +8,7 @@ import { createManager } from '../../apps/manager/server.mjs';
 import { Cluster } from '../../apps/manager/cluster.mjs';
 import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
-import { rounds } from './timeline-fixture.mjs';
+import { rounds, startupTimeout } from './timeline-fixture.mjs';
 import { metricsFixture } from './metrics-fixture.mjs';
 import { qwenFixture } from './qwen-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
@@ -548,6 +548,47 @@ test('primary timing chart selects per-node intervals and includes Host dispatch
   await page.locator('#sim-timeline summary').click();
   await page.locator('.timeline-lane').filter({ hasText: 'Host 派发' }).first().waitFor();
   assert.equal(service.router.adapter.history.length, 0);
+});
+
+test('startup timeout distinguishes completed work from an interrupted reply', async t => {
+  const { page } = await open(t, 390, 844, startupTimeout(t).directory, '/#/simulation', { tickMs: 0 });
+  const failure = page.locator('.run-overview .run-failure');
+  assert.match(await failure.innerText(), /启动探测.*批次 0.*已完成 1 条指令.*UART RX 被超时截断/);
+  assert.match(await page.locator('.model-metrics').innerText(), /探测失败/);
+  await page.locator('#sim-timeline summary').click();
+  await page.locator('#sim-timeline rect.interrupted').click();
+  assert.match(await page.locator('.event-detail').innerText(), /观测截止/);
+  assert.match(await page.locator('.event-info').innerText(), /超时截断，尚未完成/);
+  assert.doesNotMatch(await page.locator('.event-info').innerText(), /位置 |原计划结束/);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test('startup timeout without resource observations identifies only the reported transaction', async t => {
+  const { page } = await open(t, 390, 844, startupTimeout(t, 'decoder').directory, '/#/simulation', { tickMs: 0 });
+  const note = await page.locator('.run-overview .run-failure').innerText();
+  assert.match(note, /启动探测.*批次 0.*序号 0.*已完成 1 条指令.*缺少逐段观测/);
+  assert.doesNotMatch(note, /被超时截断/);
+  assert.equal(await page.locator('#sim-timeline').count(), 0);
+});
+
+test('startup timeout preserves subpixel CPU cutoffs and does not claim a completed reset', async t => {
+  const f = startupTimeout(t);
+  Object.assign(f.result, { status: 'TIMEOUT', stage: 'reset', stop_reason: 'reset', instructions: 0,
+    sim_time_ns: 173400, response_frames: 0, response_bytes: 0, command_bytes: 52 });
+  Object.assign(f.result.nodes[0], { cpu_busy_ns: 66, uart_busy_ns: 173334, end_ns: 173400 });
+  f.manifest.experiment.timeout_ns = 173400;
+  f.traceEvents.pop();
+  const cpu = f.traceEvents.at(-1);
+  cpu.dur = 0.066;
+  Object.assign(cpu.args, { end_ns: 173400, incomplete: true });
+  const { page } = await open(t, 390, 844, f.save(), '/#/simulation', { tickMs: 0 });
+  assert.match(await page.locator('.run-overview .run-failure').innerText(), /启动复位.*已完成 0 条指令.*CPU 被超时截断/);
+  assert.match(await page.locator('.model-metrics').innerText(), /复位失败/);
+  await page.locator('#sim-timeline summary').click();
+  await page.locator('#sim-timeline [data-channel="uart_tx"]').click();
+  await page.locator('#sim-timeline rect.interrupted').click();
+  assert.match(await page.locator('.event-detail').innerText(), /66 ns/);
+  assert.match(await page.locator('.event-info').innerText(), /超时截断，尚未完成/);
 });
 
 test('resource timeline keeps round identity, exact intervals and keyboard navigation', async t => {

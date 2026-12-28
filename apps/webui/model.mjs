@@ -1,7 +1,7 @@
 const phases = { prefill: '预填充', decode: '解码', forced: '固定前缀' };
 const stops = {
   max_new_tokens: '达到输出上限', prefix_complete: '前缀结束', eos: '遇到 EOS',
-  probe: '探测结束', reset: '已重置', error: '运行中断',
+  probe: '探测失败', reset: '复位失败', error: '运行中断',
 };
 const num = x => x == null ? '未知' : x.toLocaleString('en-US');
 const bytes = x => x == null ? '未知' : num(x) + ' B';

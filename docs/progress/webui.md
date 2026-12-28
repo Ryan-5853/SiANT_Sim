@@ -292,6 +292,21 @@ SIANT_WEBUI_ROUNDS="$ROUNDS/run" npm test --prefix apps/manager
 
 Linux 的 `integration.simulation_view` 和 `webui.offline` 均通过，后者共 57 项通过、0 失败、0 跳过。三轮四节点 Full 各有 30 条轨道、2,948 个区间。另核对超时、尾块、串行和 Timing 等实际报告。桌面及手机截图为 `simulation-timeline.png`、`simulation-timeline-mobile.png`，均位于 `tests/webui/test-results`。
 
+### 启动探测与复位超时
+
+打开标准仿真结果时，启动失败摘要保留探测或复位阶段、已完成指令数以及有记录的批次和序号。P3 和单轮 Tiny 的资源时间线允许失败的启动事务使用批次 0，尚未生成模型位置。选择截断段可查看观测截止和实际持续时间，极短的截断段以短标记显示。若轨迹未记录计划结束时间，页面不推算。仅有汇总或端点批次的 P1、P2、P5 会提示缺少逐段观测。P5 仍只使用既有摘要入口，不读取原始事件或向量文件。
+
+读取器核对启动状态、可见收据、超时时限、请求次数及有记录的资源忙时。重试从实际获得发送机会时起计时。回归覆盖伪装成功、批次与序号不符、错误时限、截断结束越界、发到一半的应答及 CPU 已占用但尚未完成指令。旧版空轨迹仍保留失败摘要。
+
+在 Linux 仓库根目录执行下列 Bash 命令。可选设置 `SIANT_WEBUI_STARTUP` 为八组离线仿真样例的父目录，子目录名及预期数值见 `timeline.test.mjs`。
+
+```sh
+node --test --test-concurrency=1 tests/webui/{reference,model,simulation,timeline,metrics,comparison,design}.test.mjs
+node --test --test-concurrency=1 --test-name-pattern='^startup timeout|^resource timeline' tests/webui/browser.test.mjs
+```
+
+带样例执行时，报告检查 41 项和 Chromium 定向检查 4 项均通过。另对 P1 至 P5 共八份启动超时报告逐份做 390 × 844 视口检查，含 UART TX 1 ns、CPU 66 ns、UART RX 半帧和共享控制口。仅使用离线仿真数据。
+
 ## FW4 · .ioc 导入与原生工程导出
 
 “外设预览”中的“导入 .ioc”提供登记样例和本地文件两种来源。选择本地文件后需主动点击“分析文件”，仅传输文本。Linux 管理服务将内容传入 `siant-fw import-ioc` 的标准输入，不会打开用户路径或调用 CubeMX。可核对映射行、未映射的键名与行号、沿用样例的项以及资源冲突。未映射值不回显。

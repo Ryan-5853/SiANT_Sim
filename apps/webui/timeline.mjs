@@ -32,10 +32,23 @@ function choices(title, entries) {
   return select;
 }
 
+export function startupDetails(run) {
+  const { stage, batch = run.failed_batch, seq, truncated } = run.startup;
+  const parts = [stage === 'probe' ? '启动探测' : '启动复位'];
+  if (batch != null) parts.push('批次 ' + batch);
+  if (seq != null) parts.push('序号 ' + seq);
+  if (run.failed_index != null) parts.push('指令索引 ' + run.failed_index);
+  if (run.instructions != null) parts.push('已完成 ' + num(run.instructions) + ' 条指令');
+  if (truncated.length) parts.push(truncated.map(key => labels[key]).join('、') + ' 被超时截断');
+  else if (run.timeline?.kind !== 'trace') parts.push('缺少逐段观测，无法定位中断环节');
+  else if (run.status === 'TIMEOUT') parts.push('记录未标明截断环节');
+  return parts;
+}
+
 function annotations(event) {
   const durations = el('div', 'event-durations');
   for (const [label, value] of [
-    ['开始', event.start_ns], ['结束', event.end_ns], ['持续', event.end_ns - event.start_ns],
+    ['开始', event.start_ns], [event.incomplete ? '观测截止' : '结束', event.end_ns], ['持续', event.end_ns - event.start_ns],
   ]) {
     const box = el('div');
     box.append(el('span', '', label), el('b', '', ns(value)));
@@ -48,6 +61,8 @@ function annotations(event) {
     ['窗口', event.window], ['代次', event.generation], ['载荷', event.bytes, ' B'], ['端点', event.endpoint],
     ['序号', event.seq], ['请求', event.request_bytes, ' B'], ['应答', event.response_bytes, ' B'],
   ].filter(([, value]) => value != null).map(([label, value, suffix = '']) => label + ' ' + num(value) + suffix);
+  if (event.incomplete) detail.push('超时截断，尚未完成');
+  if (event.scheduled_end_ns != null) detail.push('原计划结束 ' + ns(event.scheduled_end_ns));
   if (event.reason) detail.push(reasons[event.reason] ?? event.reason);
   if (event.ready_ns != null) detail.push('派发前等待 ' + ns(event.start_ns - event.ready_ns));
   for (const text of detail) meta.append(el('span', '', text));
@@ -137,9 +152,13 @@ function explorer(data) {
         if (event.end_ns <= start || event.start_ns >= end) continue;
         const x = (Math.max(start, event.start_ns) - start) / width() * 1000;
         const x2 = (Math.min(end, event.end_ns) - start) / width() * 1000;
-        const mark = svg('rect', { x, y: 3, width: Math.max(x2 - x, 1), height: 18, 'data-index': i });
+        // A cutoff at the very end of a lane can be narrower than a pixel.
+        // Draw a short end marker inside the lane, keeping the exact detail.
+        const tiny = event.incomplete && event.end_ns <= end && x2 - x < 16;
+        const mark = svg('rect', { x: tiny ? x2 - 16 : x, y: tiny ? 8 : 3, height: tiny ? 8 : 18,
+          width: tiny ? 16 : Math.max(x2 - x, 1), 'data-index': i });
         if (active === lane && selected === i) mark.classList.add('inspected');
-        if (event.name === 'TIMEOUT' || event.name === 'CANCELLED') mark.classList.add('interrupted');
+        if (event.incomplete || event.name === 'TIMEOUT' || event.name === 'CANCELLED') mark.classList.add('interrupted');
         line.append(mark);
       }
       line.onclick = e => {

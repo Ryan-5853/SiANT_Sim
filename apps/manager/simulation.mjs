@@ -1,6 +1,6 @@
 import { basename, dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { timelines } from './timeline.mjs';
+import { startupFailure, timelines } from './timeline.mjs';
 import { check, object, nonnegative, fraction, fields, readJSON, hasEntry, inDirectory } from './report-files.mjs';
 import { compare } from './comparison.mjs';
 import { isModel, readModel } from './model.mjs';
@@ -123,6 +123,7 @@ function summary(manifest, result) {
   return {
     available: true, source: 'siant-sim', measured_hardware: false, ...costs,
     ...accounting(hardware, result, byNode),
+    ...startupFailure(experiment, result, model),
     id, workload: experiment.workload, mode, status, schedule: result.schedule ?? null,
     node_count: count, nodes: byNode.sort((a, b) => a.node - b.node),
     numeric_checked: checked, numeric_valid: checked ? numeric.numeric_valid : null,
