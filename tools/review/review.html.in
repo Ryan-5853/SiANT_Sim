@@ -496,6 +496,14 @@ function decoder(){
  </article>`;
  updateDecoder();
 }
+function segmentProof(a){
+ const label='RX'+a.rx+' · '+a.lo+'–'+a.hi+' · '+a.io+' · ';
+ const src=digest(label+(a.kind==='segment'?'区间':'连续')+'报告',a.digest);
+ if(a.key!=='canonical-f32'||a.kind!=='segment')return src;
+ const f=D.ordered.f32_segments.find(row=>row.report_sha256===a.digest);
+ return src+digest(label+'检查点',f.checkpoints_sha256)+digest(label+'键值缓存',f.kv_sha256)+
+   digest(label+'30 层残差',f.residual_pairs_sha256);
+}
 function showOrderedLayer(){
  const c=D.ordered.cases[modelKey];
  if(!c)return;
@@ -511,19 +519,22 @@ function showOrdered(){
   for(const id of ['orderedAudit','orderedLayers','orderedSources'])$(id).replaceChildren();
   return;
  }
- const t=D.ordered.totals;
+ const t=D.ordered.totals,fp=c.arm===null;
  $('orderedNote').textContent=`独立 CPU 从空缓存开始，按规定次序计算全部 30 层，每步自己选词。检查点和输出分数的摘要与两种调度的宿主 C 记录相同。这里核对的是基础 ${model(modelKey)}。`;
- $('orderedAudit').innerHTML=list([['CPU 复算','512 个位置'],['检查点数值',fmt(c.checked)+' 个'],
-    ['选词和回送','508 次选词，507 次回送'],['末次选词 ID',String(c.last)]])+
+ const scope=fp?list([['当前映像的两路宿主 C','各 512 个位置'],['已核宿主缓存页','64 页'],
+       ['M7 独立恢复','52 段，含重复 548 个位置'],['M7 连续运行','没有整程记录']]):
     list([['当前映像的两路宿主 C','各 512 个位置'],['连续 M7 已核缓存',c.arm+' / 512 个位置'],
-      ['全部六条路径的缓存页',fmt(t.pages)+' 页'],['缓存逐字节比较',fmt(t.compared_kv_bytes)+' B']]);
+      ['两种量化映像的六条路径',fmt(t.pages)+' 页'],['缓存逐字节比较',fmt(t.compared_kv_bytes)+' B']]);
+ $('orderedAudit').innerHTML=list([['CPU 复算','512 个位置'],['检查点数值',fmt(c.checked)+' 个'],
+    ['选词和回送','508 次选词，507 次回送'],['末次选词 ID',String(c.last)]])+scope;
  const tip=c.zeros.length?`共 ${c.zeros.length} 个负零，位置和分量下标为 ${c.zeros.map(([p,i])=>p+' / '+fmt(i)).join('、')}。`:'未发现负零。';
  const panel=$('orderedSources'),opened=!!panel.querySelector('details[open]');
  panel.innerHTML=proof('核对输出分数、缓存与原档',
      `<p class="hint">${tip} 逐步比较保留了负零与正零的区别。这项复算不改变原生 Transformers 的 F32 容差结果。</p>`+
      digest('全部输出分数',c.logits)+digest('按位置排列的键值缓存',c.kv)+
-     digest('独立 CPU 摘要',c.digest)+digest('复算所需的 11 个文件清单',D.ordered.inputs)+
-     digest('六条路径的缓存页复核',D.ordered.cache));
+     digest('独立 CPU 摘要',c.digest)+(fp?
+       digest('复算所需的 6 个文件清单',D.ordered.f32_inputs)+digest('两路宿主和 52 个独立区间的缓存核对',D.ordered.f32_cache):
+       digest('复算所需的 11 个文件清单',D.ordered.inputs)+digest('六条路径的缓存页复核',D.ordered.cache)));
  if(opened)panel.querySelector('details').open=true;
  showOrderedLayer();
 }
@@ -558,7 +569,7 @@ function updateDecoder(){
  }));
  $('decoderProof').innerHTML=proof('检查当前位置与源报告的 SHA-256',
   digest('映像',h.image)+digest('宿主 C · 本位置 588,288 字节',hash)+digest('宿主 C · 全部 512 个位置',h.digest)+
-  here.map(a=>digest(`RX${a.rx} · ${a.lo}–${a.hi} · ${a.io} · ${a.kind==='segment'?'区间':'连续'}报告`,a.digest)).join(''));
+  here.map(segmentProof).join(''));
 }
 
 

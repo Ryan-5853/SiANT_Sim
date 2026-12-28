@@ -22,7 +22,7 @@ import render
 
 GENERATION = "d9387a0"
 INDEX = "dc076eb/long/full512.json"
-ORACLES = ("b049142/inputs.sha256",)
+ORACLES = ("b049142/inputs.sha256", "799a44a/inputs.sha256")
 SESSIONS = {
     "steady4x": ("canonical-w4a8", 2, "steady4c"),
     "steady8x": ("canonical-w8a8", 0, "steady8p"),

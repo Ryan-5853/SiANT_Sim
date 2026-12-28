@@ -189,7 +189,12 @@ try {
       assert.equal(await page.locator('#orderedCase').isVisible(),Boolean(cpu));
       if(cpu){
         assert.ok((await contentOf('#orderedAudit')).includes('75,300,864'));
-        assert.ok((await contentOf('#orderedAudit')).includes(cpu.arm+' / 512'));
+        if(key==='canonical-f32'){
+          assert.equal(cpu.arm,null);
+          const scope=await contentOf('#orderedAudit');
+          assert.ok(scope.includes('52 段') && scope.includes('548') && scope.includes('没有整程记录'));
+          assert.equal(data.ordered.f32_segments.length,52);
+        }else assert.ok((await contentOf('#orderedAudit')).includes(cpu.arm+' / 512'));
         for(const n of [29,0,12]){
           await choose('orderedLayer',String(n));
           const panel=await contentOf('#orderedLayers');
@@ -205,6 +210,22 @@ try {
       for (const schedule of ['paired','pipeline']) {
         await choose('schedule',schedule);
         for (const p of [0,128,511]) await go('decoder',p);
+        if(key==='canonical-f32'){
+          const segments=data.ordered.f32_segments.filter(q=>q.schedule===schedule);
+          const positions=[...new Set(segments.map(q=>q.first))];
+          for(const pos of positions){
+            await go('decoder',pos);
+            const body=await page.locator('#decoderProof').textContent();
+            for(const part of segments.filter(q=>q.first<=pos&&q.last>=pos)){
+              for(const k of ['report_sha256','kv_sha256','residual_pairs_sha256','checkpoints_sha256'])
+                assert.ok(body.includes(part[k]),k+' '+schedule+' at '+pos);
+            }
+          }
+          if(schedule==='pipeline'){
+            await go('decoder',64);
+            assert.ok(!(await page.locator('#decoderProof').textContent()).includes('30 层残差'));
+          }
+        }
         await layout('decoder');
       }
     }

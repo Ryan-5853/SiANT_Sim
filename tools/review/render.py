@@ -1028,21 +1028,59 @@ CACHE_PIN = "71c953c4fcbb89d225c13a3c956e0125581ae2d2c93c97dbc3cb2e06808eda15"
 
 
 def greedy_inputs(key):
-    return {"Full": "dc076eb/long/full512.json",
+    entries = {"Full": "dc076eb/long/full512.json",
             "Host": "dc076eb/long/summary.json",
             "attention": "3c78dcc/attention/summary.json",
             "metadata": f"3c78dcc/attention/vectors/canonical-{key}/metadata.json",
             "paired": f"dc076eb/long/canonical-{key}-paired.json",
-            "pipeline": f"dc076eb/long/canonical-{key}-pipeline.json",
-            "wave": f"ba4c83e/{key}/52000000.json"}
+            "pipeline": f"dc076eb/long/canonical-{key}-pipeline.json"}
+    if key != "f32":
+        entries["wave"] = f"ba4c83e/{key}/52000000.json"
+    return entries
 
 
-def greedy_cases(runs, cases, kernels, preview):
-    data = file_bytes(runs/"b049142/inputs.sha256")
-    require(sha(data) == ORACLE_INPUTS, "greedy inputs")
+F32_CPU = "66a66fb015174cf612641a9a9a882a00a293b6e986c6229f04d323c28bbcecec"
+F32_CACHE = "ec2dc900fea59650c15c6953f6e0e07e1cc7fbbb49d36197a08dda834c4e2c74"
+F32_INPUTS = "08302d4289a71373693a1b2938f4d77acfae043a44343607a27c7d300f27365b"
+
+
+def f32_segments(runs, runtime):
+    kv = read(runs/"7dcd8eb/kv-f32.json", F32_CACHE)
+    require(kv["schema"] == "siant-layer-kv-f32-512-1" and
+            all(kv[k] is False for k in ("hardware_verified", "continuous_hal", "simulated_timing")),
+            "F32 cache scope")
+    entries = kv["independent_hal_segments"]
+    joined = sorted((r["schedule"], r["rx"], r["mmio"], r["first"], r["last"], r["report_sha256"])
+                    for r in entries)
+    other = sorted((r["mode"], r["rx"], r["io"], r["lo"], r["hi"], r["digest"])
+                   for r in runtime if r["key"] == "canonical-f32" and r["kind"] == "segment")
+    covered = {(s, rx, p) for s, rx, _, first, last, _ in joined for p in range(first, last+1)}
+    require(joined == other and len(joined) == len(set(joined)) == 52 and len(covered) == 539 and
+            sum(row["last"]+1-row["first"] for row in entries) == 548 and
+            {p for s, rx, p in covered if s == "paired" and rx == 2} == set(range(512)),
+            "F32 independent segments")
+    require(kv["totals"] == dict(c_sessions=2, c_positions=1024, hal_segments=52,
+                                 hal_positions_with_repeats=548, rejected=9), "F32 cache coverage")
+    cache = kv["cases"]["canonical-f32"]
+    require(set(cache["sessions"]) == {"steadyfp", "steadyfl"} and
+            all(s["backend"] == "c" for s in cache["sessions"].values()), "F32 session kind")
+    return cache, entries
+
+
+def inputs_for(runs, file, expected, names):
+    data = file_bytes(runs/file)
+    require(sha(data) == expected, "greedy inputs")
     pins = {line[66:]: line[:64] for line in data.decode("ascii").splitlines()}
-    require(len(pins) == 11 and set(pins) == {f for k in GREEDY for f in greedy_inputs(k).values()},
-            "greedy evidence list")
+    require(set(pins) == {p for k in names for p in greedy_inputs(k).values()}, "greedy evidence list")
+    return pins
+
+
+def greedy_cases(runs, cases, kernels, preview, runtime):
+    quantized = inputs_for(runs, "b049142/inputs.sha256", ORACLE_INPUTS, GREEDY)
+    floating = inputs_for(runs, "799a44a/inputs.sha256", F32_INPUTS, ["f32"])
+    require(all(quantized[p] == floating[p] for p in quantized.keys() & floating.keys()),
+            "F32 and quantized source mismatch")
+    f32, segments = f32_segments(runs, runtime)
     kv = read(runs/CACHE_RECORD, CACHE_PIN)
     end = kv["w8_rx0_through"]
     require(kv["schema"] == "siant-layer-kv-512-2" and kv["hardware_verified"] is False
@@ -1055,13 +1093,17 @@ def greedy_cases(runs, cases, kernels, preview):
             "cache byte totals")
     source = {item["key"]: item["layer"]["tensors"] for item in kernels["cases"]}
     results = {}
-    for precision, pin in GREEDY.items():
+    for precision, pin in {**GREEDY, 'f32': F32_CPU}.items():
         key = "canonical-"+precision
-        report = read(runs/f"b049142/ordered-greedy-512-{precision}.json", pin)
-        cache = kv["cases"][key]
+        float_case = precision == "f32"
+        tag = "799a44a" if float_case else "b049142"
+        pins = floating if float_case else quantized
+        report = read(runs/tag/f"ordered-greedy-512-{precision}.json", pin)
+        cache = f32 if float_case else kv["cases"][key]
+        schema = "siant-ordered-f32-512-1" if float_case else "siant-ordered-greedy-512-1"
         require(report["archives_sha256"] == {k: pins[p] for k, p in greedy_inputs(precision).items()},
                 "greedy source")
-        require(report["schema"] == "siant-ordered-greedy-512-1" and report["precision"] == precision and
+        require(report["schema"] == schema and report["precision"] == precision and
                 report["hardware_verified"] is False and report["native_comparison"] is False, "CPU scope")
         require(report["positions"] == 512 and report["selections"] == 508 and
                 report["fed_back_tokens"] == 507 and report["last_selection_fed_back"] is False and
@@ -1071,9 +1113,15 @@ def greedy_cases(runs, cases, kernels, preview):
                     "logits_sha256", "kv_bytes", "keys_sha256", "values_sha256", "kv_sha256", "kv_steps_sha256")),
                 "CPU and cache")
         layers = report["residual_sha256"]
-        require(len(layers) == 30 and [dict(layer=i, **row) for i, row in enumerate(layers)] == cache["residual_sha256"]
-                and layers[0] == {k: source[key][k] for k in ("h", "x")}, "all-layer residuals")
-        m7 = "steady4x" if precision == "w4a8" else "steady8x"
+        require(len(layers) == 30 and [dict(layer=i, **row) for i, row in enumerate(layers)] == cache["residual_sha256"],
+                "all-layer residuals")
+        if float_case:
+            combined = sha(b"".join(bytes.fromhex(row[k]) for row in layers for k in ("h", "x")))
+            require(combined == report["residuals_sha256"] == cache["residual_pairs_sha256"],
+                    "F32 joint residuals")
+        else:
+            require(layers[0] == {k: source[key][k] for k in ("h", "x")}, "first-layer residuals")
+        m7 = {"w4a8": "steady4x", "w8a8": "steady8x"}.get(precision)
         for name, s in cache["sessions"].items():
             count = end+1 if name == "steady8x" else 512
             require(s["positions"] == count == 16*s["pages"], "page count")
@@ -1099,8 +1147,9 @@ def greedy_cases(runs, cases, kernels, preview):
                     require(anchors[pos] == sample["kv_sha256"], "ordered KV step")
         results[key] = dict(layers=layers, digest=pin, zeros=report["negative_zero_locations"],
                             checked=report["elements"], kv=report["kv_sha256"], logits=report["logits_sha256"],
-                            arm=cache["sessions"][m7]["positions"], last=report["last_generated_id"])
-    return dict(cases=results, inputs=ORACLE_INPUTS, cache=CACHE_PIN, totals=totals)
+                            arm=cache["sessions"][m7]["positions"] if m7 else None, last=report["last_generated_id"])
+    return dict(cases=results, inputs=ORACLE_INPUTS, cache=CACHE_PIN, totals=totals,
+                f32_inputs=F32_INPUTS, f32_cache=F32_CACHE, f32_segments=segments)
 
 
 def collect(evidence, info):
@@ -1122,7 +1171,7 @@ def collect_sources(runs, info):
     runtime = runtime_records(runs, cases, info["hal"], info["wire"], info["preview"])
     return dict(info=info, keys=KEYS, host=host,
                 kernels=kernels, ledger=digest_records(runs, cases),
-                ordered=greedy_cases(runs, cases, kernels, info["preview"]),
+                ordered=greedy_cases(runs, cases, kernels, info["preview"], runtime),
                 quality=quality_records(runs, cases), sequential=sequential_records(runs, cases),
                 sampling=sampling_records(runs), first=first_error(runs),
                 fault=fault_records(runs), gaps=gap_records(runs, cases),
