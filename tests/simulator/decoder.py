@@ -57,6 +57,7 @@ class Decoder(unittest.TestCase):
 
     def config(self):
         self.partial_outputs()
+        self.cancellation()
         self.ex["model"] = "missing/manifest.json"
         self.assertIn("model:", self.invoke(2)["error"])
         # The final position can produce one ID but cannot consume it.
@@ -157,6 +158,38 @@ class Decoder(unittest.TestCase):
         self.assertEqual(stop["past"], 0)
         self.hw["command"]["max_records"] = 7
         self.assertIn("max_records", self.invoke(2, schedule="paired")["error"])
+
+    def cancellation(self):
+        import signal
+
+        if sys.platform != "linux":
+            return
+        script = Path(__file__).resolve().with_name("decoder_term.py")
+        for mode in ("before", "spawn", "read", "after", "success", "custom", "ignore"):
+            with self.subTest(mode=mode):
+                root = self.root / mode
+                output = root / "output"
+                output.mkdir(parents=True)
+                sentinel = output / "existing"
+                sentinel.write_bytes(b"do not touch")
+                p = subprocess.run([sys.executable, "-B", script, BINARY.parent, mode],
+                                   cwd=root, capture_output=True, timeout=10)
+                cancelled = mode in ("before", "spawn", "read", "after")
+                self.assertEqual(p.returncode, -signal.SIGTERM if cancelled else 0, p.stderr)
+                child = root / "child.status"
+                if mode == "before":
+                    self.assertFalse(child.exists())
+                else:
+                    expected = -signal.SIGTERM if mode in ("spawn", "read") else 0
+                    self.assertEqual(int(child.read_text()), expected)
+                self.assertEqual(sentinel.read_bytes(), b"do not touch")
+                files = {p.name for p in output.iterdir()}
+                if cancelled:
+                    self.assertEqual(files, {"existing"})
+                else:
+                    self.assertEqual(files, {"existing", "validation.json", "result.json"})
+                    self.assertEqual(read(output / "validation.json"), {"steps": []})
+                    self.assertEqual(read(output / "result.json"), {"status": "OK"})
 
     def partial_outputs(self):
         from siant_decoder import pending_outputs

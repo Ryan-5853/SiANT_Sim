@@ -3,10 +3,13 @@
 import hashlib
 import heapq
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from statistics import median
 from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
@@ -518,29 +521,72 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
     return run, report
 
 
-def run_once(folder, manifest, spec, argv, repetition, trace, save):
-    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", dir=folder) as errors:
+@contextmanager
+def decoder_processes():
+    """Defer normal POSIX termination through child creation and cleanup."""
+    requested = reading = False
+
+    def checkpoint():
+        if requested:
+            raise SystemExit(128 + signal.SIGTERM)
+
+    def on_term(_signum, _frame):
+        nonlocal requested
+        if not requested:
+            requested = True
+            if reading:
+                checkpoint()
+
+    @contextmanager
+    def launch(argv, errors):
+        nonlocal reading
+        checkpoint()
         with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=errors,
                               text=True, encoding="utf-8") as proc:
             try:
-                result = None
-                first = proc.stdout.readline()
-                if first:
-                    header = json.loads(first)
-                    check_layout(header, spec)
-                    if repetition == 1:
-                        manifest.update(model=header["model"], measurement=(
-                            "loaded model and token IDs through DDR logits read, "
-                            "synthetic host sampling 0 ns, excluding tokenization"))
-                        save(folder / "manifest.json", manifest)
-                    result = consume(proc.stdout, folder, manifest, header, repetition, trace, save)
-                    if proc.stdout.readline():
-                        raise RuntimeError("unexpected data after native footer")
-                code = proc.wait()
+                reading = True
+                checkpoint()
+                yield proc
             except BaseException:
+                reading = False
                 if proc.poll() is None:
                     proc.terminate()
-                raise
+                raise  # Popen.__exit__ waits for this child before unwinding.
+            finally:
+                reading = False
+
+    # Leave an inherited ignore policy or an embedding application's custom
+    # signal handler alone. Never address a process group or a saved PID.
+    handle = (os.name == "posix" and threading.current_thread() is threading.main_thread()
+              and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL)
+    if handle:
+        signal.signal(signal.SIGTERM, on_term)
+    try:
+        yield launch, checkpoint
+    finally:
+        if handle:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            if requested:
+                signal.raise_signal(signal.SIGTERM)
+
+
+def run_once(folder, manifest, spec, argv, repetition, trace, save, launch):
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", dir=folder) as errors:
+        with launch(argv, errors) as proc:
+            result = None
+            first = proc.stdout.readline()
+            if first:
+                header = json.loads(first)
+                check_layout(header, spec)
+                if repetition == 1:
+                    manifest.update(model=header["model"], measurement=(
+                        "loaded model and token IDs through DDR logits read, "
+                        "synthetic host sampling 0 ns, excluding tokenization"))
+                    save(folder / "manifest.json", manifest)
+                result = consume(proc.stdout, folder, manifest, header, repetition, trace, save)
+                if proc.stdout.readline():
+                    raise RuntimeError("unexpected data after native footer")
+            code = proc.wait()
         errors.seek(0)
         message = errors.read().strip()
     if code == 2:
@@ -580,9 +626,10 @@ def run_decoder(folder, path, manifest, native_arguments, save):
     # A native configuration failure can occur after the header, or even
     # after earlier positions were streamed. Only publish closed reports
     # once the footer and process status have both been accepted.
-    with pending_outputs(folder) as stage:
+    with decoder_processes() as (launch, checkpoint), pending_outputs(folder) as stage:
         try:
-            code, run = archive_decoder(stage, manifest, spec, argv, save)
+            code, run = archive_decoder(stage, manifest, spec, argv, save, launch)
+            checkpoint()
         except (RuntimeError, json.JSONDecodeError, UnicodeError) as error:
             save(folder / "manifest.json", manifest)
             save(folder / "result.json", dict(status="INTERNAL", error=str(error)))
@@ -591,13 +638,13 @@ def run_decoder(folder, path, manifest, native_arguments, save):
     return code
 
 
-def archive_decoder(folder, manifest, spec, argv, save):
+def archive_decoder(folder, manifest, spec, argv, save, launch):
     ex = manifest["experiment"]
     runs = []
     with ExitStack() as stack:
         trace = Trace(stack, folder) if ex["trace"] else None
         for index in range(1, ex["repetitions"] + 1):
-            code, run, report = run_once(folder, manifest, spec, argv, index, trace, save)
+            code, run, report = run_once(folder, manifest, spec, argv, index, trace, save, launch)
             runs.append(run)
             if code:
                 print(f"{ex['id']}: {run['stage']} {run['status']}", file=sys.stderr)

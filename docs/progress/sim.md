@@ -1246,3 +1246,11 @@ ctest --test-dir "$b" --output-on-failure -R '^p5\.decoder_config$'
 python3 -B tests/simulator/decoder.py "$b/bin/siant-sim" configs/experiments \
     out/models/93efa2f097d5 Decoder.truncated_native Decoder.timeout_boundary Decoder.handshake
 ```
+
+### P5 普通取消时回收原生进程和临时数据
+
+在 `5561cfc` 的 Linux 命令行中，只给本次新建的 `siant-sim` 进程发送 SIGTERM，原生写端收到 SIGPIPE 后由测试子收割器回收，`.decoder-*` 留下 165,898 B。该字节数随中断时刻变化。同一 W8A8、paired、单位置 504、Timing、全账本及轨迹的隔离复测中，修复后由 CLI 回收自己的直接子进程，输出目录剩余 0 文件、0 B，父进程观察到的 CLI 返回值仍为 −15。
+
+POSIX 主线程只在默认 SIGTERM 策略下暂时处理本次取消。创建子进程期间先记下请求，拿到 `Popen` 对象后才能中止它。读取期间可直接中断，按已有子进程句柄终止并等待，清理阶段的重复请求不打断回收。最后恢复默认策略并向自身重新递送 SIGTERM。程序不扫描进程、不使用保存的 PID、进程组或其他输出目录。已进入正式文件发布阶段时允许完成本批已关闭文件的发布。继承的忽略或自定义信号策略保持原状。SIGKILL、掉电以及自行修改信号策略的宿主不在此保证内。
+
+`p5.decoder_config` 无需权重。Linux 子进程夹具覆盖启动前、创建中、读取中并再次取消、退出后发布前、正常退出、自定义处理和忽略策略，逐项核对退出状态、子进程回收、临时目录、完整结果和既有文件。`ctest --test-dir build/release -R '^p5\.decoder_config$' --repeat until-fail:3 --output-on-failure` 连续三轮通过。上文同一 W8A8 单位置正常复测的 9,586 批账本与归一化结果摘要均未变。
