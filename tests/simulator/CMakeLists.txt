@@ -423,3 +423,11 @@ add_test(NAME p6.wave_overlap
             --check "$<TARGET_FILE:siant-wave-check>" --engine "$<TARGET_FILE:siant-wave-run>"
             --feedback "$<TARGET_FILE:siant-wave-feedback>")
 set_tests_properties(p6.wave_overlap PROPERTIES LABELS "p6;offline" TIMEOUT 240)
+
+# Each fault test executes real four-node schedules. Avoid overlapping its
+# sanitizer allocation history with other memory-heavy tests under ctest -j.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" wave_config)
+if("${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${wave_config}}" MATCHES "-fsanitize=")
+    set_tests_properties(p6.wave_overlap PROPERTIES RUN_SERIAL TRUE)
+endif()
+unset(wave_config)

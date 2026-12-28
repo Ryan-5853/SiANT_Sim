@@ -93,7 +93,7 @@ void bounds(const Layout& l) {
     reject([&]{ wave_plan_step(l,{},0,504,gen); });
 }
 
-void corrupt(const Layout& l) {
+Targets corrupt(const Layout& l) {
     std::vector<Size> gen(8);
     const auto original = wave::base_step(l,{},0,504,gen);
     auto p = wave_plan_step(l,{},0,504,gen);
@@ -134,6 +134,8 @@ void corrupt(const Layout& l) {
         next.insert(next.begin(),ops.back());
         ops.pop_back();
     });
+    // Return only indices located before any edit, never mutated plan data.
+    return ids;
 }
 
 // A sparse image is used by Timing only. Suppress the first or every
@@ -145,7 +147,7 @@ ReplyInjection drop(Size id, bool recover) {
     };
 }
 
-void sessions(const Layout& l) {
+void sessions(const Layout& l, Targets targets) {
     const auto image = std::filesystem::path(name(l.model.precision));
     CHECK(!std::filesystem::exists(image));
     {
@@ -155,22 +157,24 @@ void sessions(const Layout& l) {
         CHECK(f.good());
     }
     const Policy policy{10'000'000,1,false};
-    const auto targets = locate(wave_plan_step(l,{},0,504,std::vector<Size>(8)));
     for (Size index : {targets.tail,targets.split}) {
         Session s(l,{},policy,false,image);
         EQ(s.start().status,Status::ok);
-        const auto a = s.submit(504,"prefill",drop(index+1,true));
-        EQ(a.schedule.status,Status::ok);
-        const auto& tx = a.schedule.transactions.at(index);
-        const auto& ops = a.program.batches[index].records;
-        EQ(tx.request_frames,2u);
-        EQ(tx.instructions,ops.size());
-        EQ(tx.data_read_bytes,ops.front().a[3]);
-        EQ(tx.data_write_bytes,index == targets.tail ? ops.back().a[3] : 0u);
-        CHECK(a.schedule.transactions[index+1].start_ns >= tx.end_ns);
-        if (index == targets.split)
-            CHECK(a.schedule.transactions[targets.reuse].start_ns >= tx.end_ns);
-        EQ(s.past(),1u);
+        // Drop the complete transaction log before delivering the next token.
+        {
+            const auto a = s.submit(504,"prefill",drop(index+1,true));
+            EQ(a.schedule.status,Status::ok);
+            const auto& tx = a.schedule.transactions.at(index);
+            const auto& ops = a.program.batches[index].records;
+            EQ(tx.request_frames,2u);
+            EQ(tx.instructions,ops.size());
+            EQ(tx.data_read_bytes,ops.front().a[3]);
+            EQ(tx.data_write_bytes,index == targets.tail ? ops.back().a[3] : 0u);
+            CHECK(a.schedule.transactions[index+1].start_ns >= tx.end_ns);
+            if (index == targets.split)
+                CHECK(a.schedule.transactions[targets.reuse].start_ns >= tx.end_ns);
+            EQ(s.past(),1u);
+        }
         const auto failed = s.submit(3575,"prefill",drop(index+1,false));
         EQ(failed.schedule.status,Status::timeout);
         EQ(failed.schedule.failed_batch,index+1);
@@ -254,8 +258,8 @@ int main(int argc, char** argv) {
             reject([&]{ wave_layout(tiny("tiny-dense",fmt),options,{}); });
             const auto l = wave_layout(smollm2(fmt),options,{});
             bounds(l);
-            corrupt(l);
-            sessions(l);
+            const auto targets = corrupt(l);
+            sessions(l,targets);
         }
         return 0;
     } catch (const std::exception& e) {
