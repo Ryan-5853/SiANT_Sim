@@ -307,6 +307,23 @@ SIANT_WEBUI_MODEL="$MODEL_RUN" npm test --prefix apps/manager
 
 运行 `npm test --prefix apps/manager` 可复现测试。可选环境变量 `SIANT_WEBUI_DECODER` 指向未附独立检查的 Full 成功目录，`SIANT_WEBUI_PROBE` 指向首个探测超时目录，`SIANT_WEBUI_REFERENCE` 指向附有独立检查的 Full 成功目录。实际截图为 `tests/webui/test-results/simulation-decoder.png`、`simulation-reference-overview.png`、`simulation-reference.png` 和 `simulation-reference-mobile.png`。
 
+### 固定词元之后的自由生成
+
+`--simulation` 按 `prompt_ids` 和 `forced_ids` 的先后顺序读取固定输入。开始生成时，首个选词位置的零基下标为两段长度之和减一。每次选词的时间须等于对应位置的结束时刻，最后一次选词不再反馈。词表内的任意 ID 都可作为 `eos_id`，旧清单缺省为 0。固定输入中的同名词元不会使生成停止。选中 EOS 且同时达到输出上限时，记录为 EOS。
+
+兼容原有 `siant-numpy-ordered-binary32-v1` 报告。若报告含 `run_adapter`，额外检查名称 `siant-smollm2-run-v1`、首个选词下标（仅固定输入时为 `null`）、EOS、停止原因和两项工具摘要的格式。管理台不会读取工具源码，摘要的真实性仍依赖外部校验。生成报告在首差处截止，若首差早于首个选词位置，已对照的生成 ID 必须为空。
+
+Linux 上使用四份 W8A8 离线仿真结果与独立参考联调。下表的 ID 均为模型输出，四份记录的 binary32 差异数均为 0。
+
+| 目录 | 首次选词下标 | 生成 ID | 停止原因 | 比较项数 |
+| --- | ---: | --- | --- | ---: |
+| `control` | 0 | 6515 | 达到输出上限 | 147072 |
+| `combined` | 5 | 3575 | 达到输出上限 | 882432 |
+| `custom-eos` | 4 | 260 | 遇到 EOS | 735360 |
+| `forced-eos` | 5 | 3575、282 | 达到输出上限 | 1029504 |
+
+将 `SIANT_WEBUI_GENERATION` 设为包含以上四个目录的父目录后，运行 `node --test --test-concurrency=1 tests/webui/{reference,model,design}.test.mjs`。本轮 22 项通过，未设置变量时使用合成夹具检查同类边界。另以 Chromium 核对后三组的输入、生成 ID、停止原因和页面宽度，3 项通过。未重复运行全套 CTest，未接入实体设备。
+
 ## UI4 · 模拟通路审计与重启隔离
 
 点击总览的“MockRouter · 审计”，查看独占状态、模拟回读能力、当前目标、选择代次与最近记录。未实现实板驱动。`uart` 和 `mock_update` 只表示模拟会话用途。测试可以注入断开失败、超时、UID 变化、过期回读和模拟适配器离线，管理 API 不接受故障注入或驱动路径。

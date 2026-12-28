@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, symlinkSync } from 'node:fs';
 import { openSimulation } from '../../apps/manager/simulation.mjs';
-import { channelFixture, decoderFixture, ledgerFixture, rowFixture } from './reference-fixture.mjs';
+import { channelFixture, decoderFixture, ledgerFixture, rowFixture, samplingFixture } from './reference-fixture.mjs';
 
 test('W4 row fitting requires its own converter and step digest alongside a matching reference', t => {
   const f = rowFixture(t);
@@ -193,6 +193,91 @@ test('external mismatches include first numerical difference, never mark an unch
   greedy.reference.numeric_valid = false;
   greedy.reference.first_mismatch = { position: 3, field: 'greedy', actual: point.greedy, reference: point.reference_greedy };
   assert.equal(openSimulation(greedy.attach()).index.validation.first_mismatch.expected, 11);
+  greedy.reference.first_mismatch.reference = { id: 12, margin: 1.5 };
+  assert.throws(() => openSimulation(greedy.attach()), /reference.greedy/);
+});
+
+test('decoder compares greedy choices from the last fixed position, including forced history', t => {
+  const f = samplingFixture(t);
+  const { index, extras } = openSimulation(f.bind());
+  assert.equal(index.numeric_valid, true);
+  assert.deepEqual(index.input_ids, [2,5,7,8]);
+  assert.deepEqual(index.generated_ids, [8,9]);
+  assert.equal(index.stop_reason, 'max_new_tokens');
+  assert.equal(extras.get('validation/2').reference.greedy.id, 8);
+  assert.equal(extras.get('validation/3').reference.reference_greedy.id, 9);
+  delete f.reference.run_adapter;
+  assert.equal(openSimulation(f.attach()).index.numeric_valid, true);
+  f.reference.positions[2].greedy.id = 42;
+  assert.throws(() => openSimulation(f.attach()), /reference.prediction/);
+  for (const [settings, expected] of [
+    [{ generated: [] }, 'prefix_complete'], [{ generated: [7] }, 'eos'],
+    [{ forced: [], generated: [11], max: 4, eos: 11 }, 'eos'],
+    [{ forced: [7,12], generated: [11] }, 'max_new_tokens'],
+  ]) {
+    const run = openSimulation(samplingFixture(t, settings).bind()).index;
+    assert.equal(run.stop_reason, expected);
+    assert.equal(run.numeric_valid, true);
+  }
+});
+
+test('a divergence in the fixed history has no selection and never validates the suffix', t => {
+  const f = samplingFixture(t, { forced: [7,12], generated: [8] });
+  const r = f.reference;
+  const first = { position: 2, layer: 0, index: 4, field: 'x', actual: 2, reference: 1, absolute_error: 1 };
+  r.positions.pop();
+  r.input_ids.pop();
+  r.positions[2].max_abs_by_field.x = 1;
+  Object.assign(r.positions[2], { numeric_valid: false, first_mismatch: first, differing_binary32: 1 });
+  Object.assign(r, { elements: 147072 * 3, numeric_valid: false, first_mismatch: first, generated_ids: [],
+    max_abs_error: 1, differing_binary32: 1 });
+  const { index, extras } = openSimulation(f.bind());
+  assert.equal(index.numeric_valid, false);
+  assert.equal(index.validation.positions_checked, 3);
+  assert.equal(extras.get('validation/3').reference, undefined);
+  r.generated_ids.push(42);
+  assert.throws(() => openSimulation(f.attach()), /reference.inputs/);
+});
+
+test('decoder rejects early EOS feedback and inconsistent boundaries even with rebound digests', t => {
+  for (const settings of [{ generated: [7,8] }, { generated: [8], max: 2 }]) {
+    assert.throws(() => openSimulation(samplingFixture(t, settings).bind()), /decoder.stop/);
+  }
+  for (const edit of [
+    f => f.manifest.experiment.eos_id = 49152,
+    f => f.manifest.experiment.eos_id = null,
+    f => f.summary.stop_reason = 'eos',
+    f => f.summary.positions[2].phase = 'decode',
+    f => { f.summary.ttft_ns--; f.summary.token_times_ns = f.summary.token_times_ns.map(n => n - 1); },
+    f => f.reference.run_adapter.first_sample_position--,
+    f => f.reference.run_adapter.eos_id = 0,
+    f => f.reference.run_adapter.stop_reason = 'prefix_complete',
+    f => f.reference.run_adapter.oracle_sha256 = 'unknown',
+    f => f.reference.positions[3].reference_greedy.id = 42,
+  ]) {
+    const f = samplingFixture(t);
+    edit(f);
+    assert.throws(() => openSimulation(f.bind()), /decoder\.(prompt|stop|inputs)|reference\.(run_adapter|prediction)/);
+  }
+});
+
+const generation = process.env.SIANT_WEBUI_GENERATION;
+if (generation) test('real W8A8 generation reports agree on every sampled position and stop reason', () => {
+  for (const [name, first, generated, stop] of [
+    ['control', 0, [6515], 'max_new_tokens'], ['combined', 5, [3575], 'max_new_tokens'],
+    ['custom-eos', 4, [260], 'eos'], ['forced-eos', 5, [3575,282], 'max_new_tokens'],
+  ]) {
+    const { index, extras } = openSimulation(generation + '/' + name);
+    assert.deepEqual(index.generated_ids, generated);
+    assert.equal(index.stop_reason, stop);
+    assert.equal(index.past, first + generated.length);
+    assert.equal(index.numeric_valid, true);
+    assert.equal(index.validation.elements, index.past * 147072);
+    assert.equal(index.validation.differing_binary32, 0);
+    for (const [i, id] of generated.entries()) {
+      assert.equal(extras.get('validation/' + (first + i)).reference.reference_greedy.id, id);
+    }
+  }
 });
 
 test('paired projections require two or four nodes with two windows each', t => {

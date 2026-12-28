@@ -72,12 +72,45 @@ function convertedFixture(t, precision, mode, row) {
   if (row) manifest.model.quantization = 'row-symmetric-rne-fitted-w4-v1';
   Object.assign(manifest.model, conversion);
   Object.assign(reference, structuredClone(conversion));
+  bindReference(f);
+  return f;
+}
+
+function bindReference(f) {
   f.write();
   for (const name of ['manifest', 'summary', 'validation-summary']) {
     const file = readFileSync(f.directory + '/' + name + '.json');
-    reference[name.replace('-', '_') + '_sha256'] = createHash('sha256').update(file).digest('hex');
+    f.reference[name.replace('-', '_') + '_sha256'] = createHash('sha256').update(file).digest('hex');
   }
-  return f;
+}
+
+// Keep the prompt and feedback distinct from the forced EOS in the middle.
+export function samplingFixture(t, { forced = [7], generated = [8,9], max = generated.length, eos = 7 } = {}) {
+  const f = decoderFixture(t);
+  const { manifest, summary, validation, reference } = f;
+  const prompt = [2,5];
+  const fixed = [...prompt, ...forced];
+  const first = fixed.length - 1;
+  const input = [...fixed, ...generated.slice(0, -1)];
+  const times = generated.map((_, i) => (fixed.length + i) * 50000000);
+  const stop = !max ? 'prefix_complete' : generated.at(-1) === eos ? 'eos' : 'max_new_tokens';
+  Object.assign(manifest.experiment, { prompt_ids: prompt, forced_ids: forced, replay_ids: [],
+    max_new_tokens: max, eos_id: eos });
+  Object.assign(summary, { input_ids: input, generated_ids: generated, token_times_ns: times,
+    ttft_ns: times[0] ?? null, tokens_per_second: times.length > 1 ? 20 : null,
+    sim_time_ns: input.length * 50000000, past: input.length, stop_reason: stop });
+  Object.assign(reference, { prompt_ids: [...prompt], forced_ids: [...forced], generated_ids: [...generated],
+    input_ids: [...input], max_new_tokens: max, elements: 147072 * input.length,
+    run_adapter: { name: 'siant-smollm2-run-v1', adapter_sha256: 'b'.repeat(64), oracle_sha256: 'c'.repeat(64),
+      eos_id: eos, first_sample_position: max ? first : null, stop_reason: stop } });
+  for (const list of [summary.positions, validation.steps, reference.positions]) list.length = input.length;
+  for (const [i, input_id] of input.entries()) {
+    const phase = i < prompt.length ? 'prefill' : i < fixed.length ? 'forced' : 'decode';
+    for (const list of [summary.positions, validation.steps]) Object.assign(list[i], { input_id, phase });
+    const id = generated[i - first] ?? 42;
+    Object.assign(reference.positions[i], { input_id, greedy: { id, margin: 1.5 }, reference_greedy: { id, margin: 1.5 } });
+  }
+  return { ...f, bind: () => { bindReference(f); return f.attach(); } };
 }
 
 export function longFixture(t, count = 512) {
