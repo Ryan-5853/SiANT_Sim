@@ -387,3 +387,21 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_custom_target(siant-replay-studies DEPENDS siant-norm-run siant-sync-probe
                   siant-norm-sync-probe siant-packed-preflight)
+
+# The next two projection schedules use the existing packed V2 and norm
+# transformations. No WaveSession symbol enters the original executables.
+add_library(siant-wave-session OBJECT ../../src/runtime/session.cpp)
+target_compile_definitions(siant-wave-session
+    PUBLIC Session=WaveSession infer=wave_infer greedy=wave_greedy
+    PRIVATE plan_step=wave_plan_step)
+target_link_libraries(siant-wave-session PUBLIC siant_core)
+add_library(siant-wave-plan STATIC wave_plan.cpp)
+target_link_libraries(siant-wave-plan PUBLIC siant-packed-plan siant-norm-plan)
+add_executable(siant-wave-feedback feedback_engine.cpp)
+target_compile_definitions(siant-wave-feedback PRIVATE make_layout=wave_layout)
+target_link_libraries(siant-wave-feedback PRIVATE siant-wave-session siant-wave-plan)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    foreach(target IN ITEMS siant-wave-session siant-wave-plan siant-wave-feedback)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+    endforeach()
+endif()
