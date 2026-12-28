@@ -1513,3 +1513,39 @@ python3 -IBS tests/simulator/kv_cross.py --runs runs --runtime "$rt" --through 2
 `--output` 只创建新文件，已有路径会被拒绝。省略输出选项时只打印 JSON。`--check` 重新核算并逐字节比较。3.10 生成、3.12 复核的 16,584 字节报告 SHA-256 为 `71c953c4fcbb89d225c13a3c956e0125581ae2d2c93c97dbc3cb2e06808eda15`。
 
 `--through` 只选择 W8 RX0 的末位置，包含该位置，要求它位于一个完整的 16 步页尾。历史 255 固定指向 `steady8x-256.json`，摘要为 `5a07edc24a1230a8bc743b99ca69b4d4351ce086d89fa15766fffdeaa30f709d`。即使后来已有完整 512 位置，复核该前缀时也不读取新的后续页或终态。待独立锁定 `steady8x-complete.json` 后，可在新文件中用 `--through 511 --w8-review-sha256 "$trusted"` 核对完整样本。本节没有将该后续运行计为已通过。
+
+## D5 F32 的两条连续宿主 C 路径与独立 HAL 恢复段
+
+`tests/simulator/kv_f32.py` 只读复核已封存的 `canonical-f32`。它复用原 `kv_cross.py` 的缓存索引、检查点读取、逐层残差和整页校验，锁定该文件的 SHA-256 为 `00d8d993efe2bed18cc141331b5e6d7bcf5bd25521ae887ae86cd0a128dab04a`。上述 W4A8 和 W8A8 的输入、程序和报告均保持原样。
+
+- Full 源为 `runs/dc076eb/long/full512.json` 中的 pipeline、归一化参数常驻记录。K 和 V 取自 `runs/3c78dcc/attention/vectors/canonical-f32`，各按层、KV 头、位置、通道排列。核对时映射到每个位置的 30 层、3 头、每头 K 后 V 的检查点顺序。该核查使用已验证的 Full 索引与原始缓存文件，无需重新执行模型。
+- 连续宿主 C 的 `steadyfp` 为 paired，`steadyfl` 为 pipeline，两者都用 stream。各自从 5 个提示词元开始，512 个位置、508 次选择、507 次反馈，末次选择不回送。两条路径分别核对 32 个连续页、零次恢复，每条包含 75,300,864 个 binary32。合计检查 602,406,912 字节的原始读回，其中 47,185,920 字节为 K/V。所有位置的 K/V 字节、检查点和 logits 摘要、各页累计摘要都与对应基准一致。
+- HAL 软件仿真仅计入固定 `grid-pre3` 导出的 52 个独立恢复区间。每条路径各有五段，零基起点和长度依次为 (0,1)、(127,2)、(255,2)、(383,2)、(510,2)。paired RX2 另有 32 个独立的 16 步区间。每段单独从 Full 按头截取前缀，重建恢复元数据和末态摘要，与同区间 C 的请求、应答、流量和检查点报告对照，并逐个核对 HAL 原始读回。512 末态没有下一个输入。各段互有重叠，累计核对 548 个位置、322,381,824 字节，其中 K/V 占 25,251,840 字节。没有连续 M7 证据，没有接板或计时。
+
+| HAL 路径 | 外设建模 | 独立区间 | 位置数含重复 |
+|---|---|---:|---:|
+| paired RX0 | hooks | 5 | 9 |
+| paired RX2 | pages | 37 | 521 |
+| pipeline RX0 | pages | 5 | 9 |
+| pipeline RX2 | pages | 5 | 9 |
+
+`cases["canonical-f32"]` 只在 `sessions` 中列出两条连续 C 路径。HAL 数据单列于顶层 `independent_hal_segments`，每段的摘要都从该段起点重新累计。`continuous_hal` 固定为 false。独立有序 CPU 的 512 位置贪心报告 SHA-256 为 `66a66fb015174cf612641a9a9a882a00a293b6e986c6229f04d323c28bbcecec`。按其数组下标对应本报告显式层号后，30 层 h、x 共 60 份摘要及 K、V、检查点、logits 均相符。此项检验有序 F32 语义，原生框架的浮点差异仍需单列。
+
+| F32 内容 | SHA-256 |
+|---|---|
+| 512 个位置的 K/V 原始字节顺序串联 | `4920fb8c885f79f2a716b7347e4f9ebaeb2fd3ffc20dd25784ae7a507294b7b2` |
+| 512 份单位置 K/V 摘要的 32 字节原值依次串联 | `9b6a5bb351975a544e48a6277f0afc041e6548865f80ad7c45c297371c69ee84` |
+| 按层顺序每层 h 后 x 的 60 份摘要原值串联 | `92f0dfd6a4f0e472efdfa5b9d30a71d99573521de4bfa4ab697db62575bc1977` |
+
+Linux 上轻测无需外部数据。完整复核同时需要原始运行目录和指定版本的 `index.json`、同目录 `review.json`。导出索引 SHA-256 固定为 `5195285da34ffaa1df7801d92785639ba9efeeb539058343d8e6c3564c6cd075`，导出本身没有原始检查点。复验应保留此版索引，即使后续复核另有扩充。命令从仓库根执行，`build` 为已有可写目录，`--output` 只创建新文件。
+
+```bash
+python3 -IBS tests/simulator/test_kv_f32.py
+r=runs/accept-0aaad35-20261227
+args=(--runs runs --runtime "$r/steady-runtime" --resume "$r/resume-runtime"
+      --index "$r/review/grid-pre3/export/index.json")
+python3 -IBS tests/simulator/kv_f32.py "${args[@]}" --output build/kv-f32.json
+python3 -IBS tests/simulator/kv_f32.py "${args[@]}" --check build/kv-f32.json
+```
+
+7 组轻测在 Python 3.10、3.12、3.13 均通过，覆盖错段、伪连续标记、误反馈、恢复帧缺失、不同应答、层序和尾部破坏。原有 CTest `p5.kv_cross` 通过 1/1。真实输入另在内存中验证 9 个错位、换头、替换、翻位和截断反例。Python 3.10 生成的 29,569 字节报告 SHA-256 为 `ec2dc900fea59650c15c6953f6e0e07e1cc7fbbb49d36197a08dda834c4e2c74`，3.12 和 3.13 的 `--check` 逐字节复核通过。工具只保存小报告。
