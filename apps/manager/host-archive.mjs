@@ -129,7 +129,7 @@ function collect(path, archived) {
   new SteadyHost(path, cluster, captured);
   const files = {}, sessions = {}, payload = new Map();
   let full_index_sha256;
-  for (const row of cluster.host_sessions.sort((a,b) => Number(a.mode === 'hal') - Number(b.mode === 'hal'))) {
+  for (const row of [...cluster.host_sessions].sort((a,b) => Number(a.mode === 'hal') - Number(b.mode === 'hal'))) {
     checkClosure(row);
     const { tag, mode, precision, schedule, rx, began_ms, ended_ms, exit_code, image_sha256,
       origin_sha256, report_sha256 } = row;
@@ -162,7 +162,7 @@ function collect(path, archived) {
   }
   const manifest = { schema, simulated: true, hardware_verified: false, deployable: false, timed: false,
     source, full_index_sha256, sessions, files };
-  return { manifest, payload };
+  return { manifest, payload, rows: cluster.host_sessions };
 }
 
 // Enumerate the archive only. The runtime may contain unrelated multi-GB
@@ -186,19 +186,43 @@ function exactTree(root, files) {
   walk(root, tree);
 }
 
-export function verifyArchive(path, original) {
+function inspectArchive(path, { original, expected }) {
+  check(expected === undefined || digest(expected), '--host-archive-sha256');
   return inDirectory(path, dir => {
     const bytes = readBytes(dir, manifestName, 128*1024);
+    const manifest_sha256 = sha(bytes);
+    check(expected === undefined || expected === manifest_sha256, 'Host 归档清单与预期摘要不符');
     const parsed = parseObject(asText(bytes), manifestName);
     check(parsed.schema === schema && object(parsed.source) && object(parsed.sessions), manifestName);
-    const { manifest, payload } = collect(path, parsed);
+    const { manifest, payload, rows } = collect(path, parsed);
     exactTree(dir, payload);
     check(bytes.equals(encode(manifest)), 'manifest mismatch');
     if (original) check(bytes.equals(encode(collect(original).manifest)), 'original mismatch');
-    return { schema, manifest_sha256: sha(bytes), sessions: tags.length, files: payload.size,
+    const summary = { schema, manifest_sha256, sessions: tags.length, files: payload.size,
       bytes: bytes.length + Object.values(manifest.files).reduce((sum, f) => sum + f.bytes, 0),
       compared_to_original: !!original };
+    return { summary, rows };
   });
+}
+
+export function verifyArchive(path, original) {
+  return inspectArchive(path, { original }).summary;
+}
+
+function freeze(value) {
+  if (value && typeof value === 'object') {
+    Object.values(value).forEach(freeze);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export function openHostArchive(path, expected) {
+  // Keep only the rows from the verified read. Never reopen the files to
+  // populate the service or report the extraction time as original evidence.
+  const { summary, rows } = inspectArchive(path, { expected });
+  for (const row of rows) row.progress.modified_ms = row.ended_ms;
+  return freeze({ rows, info: { ...summary, expected_matched: expected !== undefined } });
 }
 
 export function exportArchive(original, destination) {

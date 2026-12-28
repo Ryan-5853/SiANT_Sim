@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { eventStream } from './events.mjs';
 import { Cluster, Problem } from './cluster.mjs';
 import { SteadyHost } from './steady-host.mjs';
+import { openHostArchive } from './host-archive.mjs';
 import { Arbiter } from './debug/arbiter.mjs';
 import { Queue } from './jobs/queue.mjs';
 import { Journal, defaultJournal } from './jobs/journal.mjs';
@@ -73,16 +74,28 @@ async function body(req, limit = 8192) {
 
 export function createManager({
   cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation, cubeReport,
-  cubeRoot, cubeRunner, cubeClocks, cubeResources, feedback, hostSession, hostPollMs = 5000,
+  cubeRoot, cubeRunner, cubeClocks, cubeResources, feedback, hostSession, hostArchive, hostArchiveSha256, hostPollMs = 5000,
 } = {}) {
+  if (hostArchive !== undefined && hostSession !== undefined) {
+    throw new Error('--host-session 与 --host-archive 不能同时使用');
+  }
+  if (hostArchiveSha256 !== undefined && hostArchive === undefined) {
+    throw new Error('--host-archive-sha256 须同时指定 --host-archive');
+  }
   const reports = openSimulation(simulation);
   const archive = openFeedback(feedback);
   const cube = loadCubeReport(cubeReport, cubeClocks);
   const resourceReview = loadResourceReview(cubeResources, cube);
   const steady = hostSession === undefined ? null : new SteadyHost(hostSession, cluster);
+  if (hostArchive !== undefined) {
+    const frozen = openHostArchive(hostArchive, hostArchiveSha256);
+    cluster.host_sessions = frozen.rows;
+    cluster.host_archive = frozen.info;
+  }
   const previews = new PreviewService();
   const builds = new CubeBuilds(cube, previews, cluster.serviceId, cubeRoot, cubeRunner);
-  const db = journal ?? new Journal();
+  // Validate offline inputs before opening the command-line task database.
+  const db = typeof journal === 'function' ? journal() : journal ?? new Journal();
   const router = new Arbiter(cluster, undefined, db);
   const queue = new Queue(cluster, router, { journal: db, firmware });
   async function handle(req, res) {
@@ -284,15 +297,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: '8787' }, simulation: { type: 'string' }, 'cubemx-report': { type: 'string' },
     'cubemx-resources': { type: 'string' },
-    'host-session': { type: 'string' }, feedback: { type: 'string' }, 'cubemx-root': { type: 'string' }, 'cubemx-clocks': { type: 'string' },
+    'host-session': { type: 'string' }, 'host-archive': { type: 'string' }, 'host-archive-sha256': { type: 'string' },
+    feedback: { type: 'string' }, 'cubemx-root': { type: 'string' }, 'cubemx-clocks': { type: 'string' },
   } });
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
     throw new Error('端口范围为 0–65535，0 表示自动选择');
   }
   const manager = createManager({
-    journal: defaultJournal(), simulation: values.simulation, feedback: values.feedback, cubeReport: values['cubemx-report'],
+    journal: defaultJournal, simulation: values.simulation, feedback: values.feedback, cubeReport: values['cubemx-report'],
     cubeResources: values['cubemx-resources'],
-    hostSession: values['host-session'], cubeRoot: values['cubemx-root'], cubeClocks: values['cubemx-clocks'],
+    hostSession: values['host-session'], hostArchive: values['host-archive'],
+    hostArchiveSha256: values['host-archive-sha256'], cubeRoot: values['cubemx-root'], cubeClocks: values['cubemx-clocks'],
   });
   console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => manager.stop());

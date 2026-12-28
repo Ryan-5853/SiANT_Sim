@@ -43,7 +43,7 @@ bundle="$archive_parent/host"
 node apps/manager/host-archive.mjs export "$STEADY_RUNTIME" "$bundle"
 node apps/manager/host-archive.mjs verify "$bundle" "$STEADY_RUNTIME"
 node apps/manager/host-archive.mjs verify "$bundle"
-node apps/manager/server.mjs --port 8787 --host-session "$bundle"
+node apps/manager/server.mjs --port 8787 --host-archive "$bundle"
 ```
 
 导出和校验均复用 `SteadyHost` 的读取与审阅逻辑。八条会话须各有 512 步、32 份快照、508 个选词、完整结束事件、前后有序的 UTC 记录和零退出码。缺少关闭报告、仍在写入、只有分段审阅或 M7 与指定配对 C 不一致均拒绝导出。另复算每个运行文件清单及配置摘要，关联规划器、权重、初始 KV、C 动态库或 HAL ELF 的登记摘要。八份审阅须使用同一 Full 索引。相同精度下两种 C 调度逐步核对数值与选词，批次数按各自记录验证。
@@ -55,6 +55,20 @@ node apps/manager/server.mjs --port 8787 --host-session "$bundle"
 `node --test --test-concurrency=1 tests/webui/host-archive.test.mjs` 在临时目录生成合成八路夹具，覆盖离开原始目录后的读取、只改原日志尾、元数据与快照损坏、缺件、配对与索引不符、额外状态、路径和覆盖拒绝。
 
 2026-12-28 在 Linux 的独立副本中固定单核、低优先级复测。`webui.offline` 首次在 180 秒达到原有时限，当时 200 项通过。只把临时构建目录生成的该项 CTest 时限放宽至 420 秒后，245 项通过，0 失败、0 跳过，用时 296.53 秒。仓库时限未改。最后把缺少关闭标记和已有输出目录的拒绝检查提前，再带 `SIANT_WEBUI_HOST_SESSION` 运行 `host-archive.test.mjs` 与 `steady-host.test.mjs`，含 Chromium 和真实日志共 12 项通过，0 失败、0 跳过。真实六条 C 和 W4A8 RX2 完整关闭，W8A8 RX0 仍在生成，实档导出按预期拒绝，未创建输出。八路完整导出与原件比对在本轮只用合成数据验证。
+
+### 固定八路归档的只读入口
+
+启动前选择一种读取方式。持续生成中的目录用 `--host-session`，该模式沿用原有轮询与单路读取。对已经导出的八路记录，用 `--host-archive` 在启动时核对整包。若已有单独登记的清单 SHA-256，可同时提供 64 位小写十六进制摘要。将 `HOST_ARCHIVE_SHA256` 设为可信发布记录中的值。
+
+```sh
+node apps/manager/server.mjs --port 8787 --host-archive "$bundle" \
+  --host-archive-sha256 "$HOST_ARCHIVE_SHA256"
+```
+
+- 两种输入互斥，单给摘要也会被拒绝。与 `--feedback`、`--simulation` 等其他只读来源可同时使用，分别保留各自的身份和核对结论。静态入口要求文件集合、内部摘要、来源与审阅完整。若给出预期值，还核对 `manifest.json` 的原字节。启动校验失败不打开命令行的模拟任务库。
+- 通过后只保留这次读取已核对的八路摘要和状态，不再轮询或重读目录。服务停止前移动、覆盖目录不会改变页面。需要切换归档时重启服务。界面在“来源与边界”显示 SmolLM2-135M、清单 SHA-256 和是否匹配指定摘要。未提供预期值时仅能确认内部一致。显示的归档截止时间取自关闭记录，避免把解包时间当作原运行时间。
+- `GET /api/v1/snapshot` 的 `host_sessions` 沿用原字段。仅静态模式增加 `host_archive`，包含清单摘要、文件计数、体积和 `expected_matched`。`compared_to_original` 固定为假，服务启动时没有访问原始运行目录。静态会话不产生 `host.observed` 更新，不产生设备、租约或部署资格。八条会话都是软件模拟。
+- Linux 单核执行 `SIANT_WEBUI_HOST_SESSION="$STEADY_RUNTIME" node --test --test-concurrency=1 tests/webui/{host-archive,steady-host,state,api}.test.mjs`，24 项通过、0 失败、0 跳过。临时八路夹具覆盖启动拒绝、运行期间移走文件、320 像素显示及跨服务切换。另从命令行在独立副本核对指定摘要、互斥与错误摘要拒绝。实际运行中的目录只用于动态模式复测。
 
 ## UI1 · 四板五节点
 

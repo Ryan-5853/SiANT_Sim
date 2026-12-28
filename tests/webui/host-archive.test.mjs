@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, w
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exportArchive, verifyArchive } from '../../apps/manager/host-archive.mjs';
+import { createManager } from '../../apps/manager/server.mjs';
+import { applyEvent } from '../../apps/webui/state.mjs';
 import { SteadyHost } from '../../apps/manager/steady-host.mjs';
 import { archive, session } from './steady-fixture.mjs';
 
@@ -150,3 +152,74 @@ test('verify rejects extra or indirect files, changes with rebound hashes, and a
     assert.throws(() => verifyArchive(output,source), /original mismatch/);
   });
 });
+
+test('static Host startup rejects incompatible options, missing sessions, swapped receipts and a different pin', t => {
+  const { source, output } = setup(t);
+  const summary = exportArchive(source, output);
+  const reject = (options, reason) => assert.throws(() => createManager({ hostArchive: output, ...options,
+    journal: () => assert.fail('invalid archive must fail before opening a journal') }), reason);
+  reject({ hostSession: source }, /不能同时/);
+  reject({ hostArchive: undefined, hostArchiveSha256: summary.manifest_sha256 }, /须同时/);
+  reject({ hostArchiveSha256: 'xyz' }, /host-archive-sha256/);
+  reject({ hostArchiveSha256: sha('other release') }, /预期摘要/);
+  const missing = join(output, 'cases','steadyfl');
+  renameSync(missing, missing + '-hold');
+  reject({}, /steadyfl/);
+  renameSync(missing + '-hold', missing);
+  change(join(output,'steady8x-complete.json'), patch({ peer_report_sha256:
+    load(join(output,'steady4c-complete.json')).report_sha256 }), () => reject({}, /steady8x/));
+  change(join(output,'manifest.json'), patch({ hardware_verified: true }), () => reject({}, /manifest/));
+});
+
+test('static Host snapshots stay fixed without their directory and retire the digest on service changes',
+  { timeout: 30000 }, async t => {
+    const { open } = await import('./browser-harness.mjs');
+    const { source, output } = setup(t);
+    const summary = exportArchive(source,output);
+    const pin = summary.manifest_sha256;
+    const rig = await open(t, 1440, 960, undefined, '#/host', {
+      tickMs: 0, hostArchive: output, hostArchiveSha256: pin, hostPollMs: 1,
+    });
+    const { service, page } = rig;
+    const snapshot = async () => (await fetch(new URL('/api/v1/snapshot', rig.base))).json();
+    const first = await snapshot();
+    assert.equal(first.host_archive.manifest_sha256, pin);
+    assert.equal(first.host_archive.expected_matched, true);
+    assert.equal(first.host_archive.compared_to_original, false);
+    assert.equal(first.host_sessions.length, 8);
+    assert.ok(first.host_sessions.every(r => r.state === 'closed' && r.review === 'linked' &&
+      r.progress.modified_ms === r.ended_ms && !r.deployable && r.simulated && !r.hardware_verified));
+    assert.ok(!JSON.stringify(first).includes(output));
+    assert.throws(() => { service.cluster.host_sessions[0].saved.nodes[0].frames = 0; }, TypeError);
+    const row = first.host_sessions[0];
+    assert.equal(applyEvent(first, { event_type: 'host.observed', service_id: first.service_id,
+      target_id: null, cursor: String(BigInt(first.cursor)+1n), revision: '2',
+      payload: { ...row, revision: '2', state: 'observed' } }), 'gap');
+    await page.locator('#host-scope').filter({ hasText: '八路闭合归档' }).waitFor();
+    assert.equal(await page.locator('#host-select option').count(), 8);
+    assert.match(await page.innerText('.hs-archive'), /清单与指定摘要一致/);
+    assert.equal(await page.innerText('.hs-archive code'), pin);
+    assert.match(await page.innerText('.hs-source'), /SmolLM2-135M/);
+    assert.match(await page.innerText('.hs-nodes'), /四个 M7 软件实例/);
+
+    renameSync(output, output + '-moved');
+    await page.setViewportSize({ width: 320, height: 780 });
+    await page.selectOption('#host-select', 'steadyfl');
+    await page.locator('.hs-progress h2').filter({ hasText: '宿主 C' }).waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.equal(await page.innerText('.hs-archive code'), pin);
+    assert.deepEqual((await snapshot()).host_sessions, first.host_sessions);
+    assert.equal(service.cluster.jobs.length, 0);
+    assert.equal(service.router.adapter.history.length, 0);
+
+    await rig.restart({ hostArchive: output + '-moved', hostArchiveSha256: undefined });
+    await page.locator('.hs-archive').filter({ hasText: '未指定外部摘要' }).waitFor();
+    assert.equal(await page.innerText('.hs-archive code'), pin);
+    assert.equal((await snapshot()).host_archive.expected_matched, false);
+    await rig.restart({ hostArchive: undefined, hostArchiveSha256: undefined, hostSession: source,
+      hostPollMs: 5000 });
+    await page.locator('.hs-source').filter({ hasText: '本机动态文件' }).waitFor();
+    assert.equal(await page.locator('.hs-archive').count(), 0);
+    assert.doesNotMatch(await page.innerText('#host-view'), /八路闭合归档/);
+    assert.equal((await snapshot()).host_archive, undefined);
+  });

@@ -27,7 +27,7 @@ function metric(title, value, text) {
   return box;
 }
 
-function progress(row) {
+function progress(row, archive) {
   const line = node('section', null, 'panel hs-progress');
   const head = node('div', null, 'hs-line');
   const badge = node('span', states[row.state], 'hs-badge');
@@ -57,7 +57,7 @@ function progress(row) {
       review ? number(review.verified_binary32) + ' 项记录' : '未作数值结论'));
   line.append(head, chart, stage);
   const note = node('p', null, 'hs-footnote');
-  note.append(node('span', '日志更新时间 ' + stamp(p?.modified_ms)),
+  note.append(node('span', archive ? '归档记录截止 ' + stamp(row.ended_ms) : '日志更新时间 ' + stamp(p?.modified_ms)),
     node('span', '', 'hs-age'));
   line.append(note);
   return line;
@@ -108,11 +108,18 @@ function nodes(row) {
   return card;
 }
 
-function source(row) {
+function source(row, archive) {
   const section = node('section', null, 'panel hs-source');
   section.append(node('h2', '来源与边界'));
   const dl = node('dl');
   const pair = (name,value) => dl.append(node('dt', name), node('dd', value));
+  if (archive) {
+    const info = node('p', null, 'hs-archive');
+    info.append(node('strong', archive.expected_matched ? '清单与指定摘要一致' : '归档内部一致，未指定外部摘要'),
+      node('span',' · SHA-256'), node('code', archive.manifest_sha256));
+    section.append(info);
+    pair('模型', 'SmolLM2-135M · ' + row.name);
+  }
   pair('会话', row.tag + ' · 流式归一化');
   pair('开始', stamp(row.began_ms));
   pair('进程关闭', labels[row.closure] + (row.ended_ms ? ' · ' + stamp(row.ended_ms) : ''));
@@ -131,7 +138,9 @@ function source(row) {
     if (digest) details.append(node('span', key),node('code', digest));
   }
   if (row.origin_sha256) section.append(details);
-  section.append(node('p', '本机动态文件，未登记外部摘要，未复读原始回读字节。' +
+  const origin = archive ? '启动时校验并固定八路记录，未复读原始回读字节。' :
+    '本机动态文件，未登记外部摘要，未复读原始回读字节。';
+  section.append(node('p', origin +
     '核对项数来自独立报告，墙钟时间用于判断新旧，不代表实板性能或验收通过。'));
   return section;
 }
@@ -139,6 +148,9 @@ function source(row) {
 let previous, service;
 export function showHost(snapshot, online, now) {
   const rows = snapshot.host_sessions, selector = byId('host-select');
+  const archive = snapshot.host_archive;
+  byId('host-scope').textContent = archive ?
+    'SmolLM2-135M · 八路闭合归档 · 软件模拟 · 未接实板' : '四节点软件运行 · 仅观察 · 未接实板';
   const content = byId('host-content'), warning = byId('host-offline');
   warning.hidden = online;
   warning.textContent = '管理服务已断开，仅保留上次收到的记录。';
@@ -147,7 +159,9 @@ export function showHost(snapshot, online, now) {
     if (service !== snapshot.service_id || previous) {
       const empty = node('section', null, 'panel hs-empty');
       empty.append(node('h2', '未载入 Host 会话'), node('p', '在 Linux 启动管理服务时指定本地稳态会话目录。'),
-        node('code', 'node apps/manager/server.mjs --host-session <会话根目录>'));
+        node('code', 'node apps/manager/server.mjs --host-session <会话根目录>'),
+        node('p', '查看已关闭的八路归档时，可另选静态入口。'),
+        node('code', 'node apps/manager/server.mjs --host-archive <归档目录>'));
       content.replaceChildren(empty);
       byId('host-revision').textContent = '';
       service = snapshot.service_id;
@@ -178,11 +192,11 @@ export function showHost(snapshot, online, now) {
   selector.onchange = () => showHost(snapshot, online, now);
   if (previous !== row) {
     const view = node('div', null, 'hs-grid');
-    view.append(nodes(row), source(row));
+    view.append(nodes(row), source(row, archive));
     const same = previous?.tag === row.tag;
     const expanded = same && content.querySelector('details')?.open;
     const focused = same && document.activeElement === content.querySelector('summary');
-    content.replaceChildren(progress(row), notices(row), view);
+    content.replaceChildren(progress(row, archive), notices(row), view);
     const details = content.querySelector('details');
     if (expanded && details) details.open = true;
     if (focused) (details?.querySelector('summary') ?? selector).focus({ preventScroll: true });

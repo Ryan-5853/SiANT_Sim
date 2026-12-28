@@ -18,6 +18,7 @@ export function applyEvent(snapshot, event) {
     return 'updated';
   }
   if (event.event_type === 'host.observed') {
+    if (snapshot.host_archive) return 'gap';
     const index = snapshot.host_sessions?.findIndex(row => row.tag === event.payload.tag) ?? -1;
     const known = snapshot.host_sessions?.[index];
     if (!known || event.target_id !== null || event.revision !== event.payload.revision ||
