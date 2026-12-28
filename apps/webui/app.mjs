@@ -1,7 +1,7 @@
 import { applyEvent, fresh, selectedIds, stateOf, uartBlock, versionState } from './state.mjs';
 import { Terminal } from './terminal.mjs';
 import { Jobs } from './jobs.mjs';
-import { showHost } from './host-view.mjs';
+import { showHost, reviewPage } from './host-view.mjs';
 import { Configuration } from './configuration.mjs';
 import { showFeedback } from './feedback.mjs';
 import { showSimulation } from './simulation.mjs';
@@ -458,7 +458,7 @@ function draw() {
 }
 
 $('#overview').onclick = () => {
-  if (['#/simulation', '#/feedback', '#/host'].includes(location.hash)) location.hash = '/';
+  if (['simulation', 'feedback', 'host'].includes(reviewPage())) location.hash = '/';
   else { drawer(false); clearFilters(); window.scrollTo(0, 0); }
 };
 for (const page of ['simulation', 'feedback', 'host']) {
@@ -503,9 +503,10 @@ function navigate() {
   // A history change must not hide an active lease or confirmation dialog.
   const modal = document.querySelector('dialog[open]');
   if (modal) return modal.addEventListener('close', navigate, { once: true });
-  const feedback = location.hash === '#/feedback';
-  const simulation = location.hash === '#/simulation';
-  const host = location.hash === '#/host';
+  const page = reviewPage();
+  const feedback = page === 'feedback';
+  const simulation = page === 'simulation';
+  const host = page === 'host';
   const report = feedback || simulation;
   drawer(false);
   window.scrollTo(0, 0);

@@ -1,3 +1,4 @@
+import { reviewTarget, reviewLink } from './host-view.mjs';
 import { openBoot } from './boot-review.mjs';
 
 const $ = id => document.getElementById(id);
@@ -164,7 +165,7 @@ const mmioModes = new Map([
   ['hooks', '常规访问钩子'], ['pages', '外设页模拟'], ['audit', '访问钩子并记录外设轨迹'],
 ]);
 
-function routeDetails(label, rows, go) {
+function routeDetails(label, rows, go, archive, run) {
   const reports = el('details', 'fb-hash'), selector = el('select'), info = el('div');
   const tag = el('summary', '', '记录范围与摘要 · ' + rows.length + ' 条');
   tag.setAttribute('aria-label', label + ' · ' + tag.textContent);
@@ -177,6 +178,10 @@ function routeDetails(label, rows, go) {
   notice.setAttribute('role', 'status');
   reports.append(tag, filter, selector, notice, info);
   let position, selected, manual = false, visible = [];
+  if (run && reviewTarget(archive)?.tag === run.tag) {
+    selected = rows.find(r => r.kind === 'continuous');
+    reports.open = manual = true;
+  }
   const contains = r => r.first <= position && position <= r.last;
 
   function render() {
@@ -199,6 +204,11 @@ function routeDetails(label, rows, go) {
     digest(info, 'HAL 测试 ELF', row.elf_sha256);
     if (row.restore_sha256) digest(info, '恢复元数据', row.restore_sha256);
     digest(info, '本次报告', row.report_sha256);
+    if (run && row.kind === 'continuous') {
+      digest(info, 'HAL 审核索引', archive.hal_review_sha256);
+      digest(info, archive.expected_matched ? 'Host 清单 · 与指定摘要一致' : 'Host 清单 · 未指定外部摘要', archive.manifest_sha256);
+      info.append(reviewLink('host', archive, run));
+    }
   }
   function update(n) {
     position = n;
@@ -230,7 +240,7 @@ function range(r) {
   return r.first === r.last ? String(r.first) : r.first + '–' + r.last;
 }
 
-function routeCard(label, rows, go) {
+function routeCard(label, rows, go, archive, run) {
   const card = el('section', 'fb-hal-lane'), title = el('div', 'fb-line');
   const current = el('b', 'fb-source');
   card.setAttribute('aria-label', label);
@@ -249,6 +259,7 @@ function routeCard(label, rows, go) {
   const summary = el('p', 'fb-hal-summary');
   summary.append(el('span', '', full ? '从 0 连跑至 511' : '无整程连跑记录'),
     el('span', '', '独立段 ' + segments.length + ' 条'), el('span', '', '去重 ' + covered.size + ' 个位置'));
+  if (run) summary.append(el('span', '', '整程对应 Host · ' + run.tag));
   card.append(title, summary);
   if (segments.length) {
     const positions = segments.slice(0, 4).map(range).join('、');
@@ -264,7 +275,7 @@ function routeCard(label, rows, go) {
     pairs.append(node);
   }
   if (segments.length) card.append(pairs);
-  const details = rows.length ? routeDetails(label, rows, go) : null;
+  const details = rows.length ? routeDetails(label, rows, go, archive, run) : null;
   if (details) card.append(details.reports);
   return { card, update(position) {
     details?.update(position);
@@ -308,11 +319,18 @@ function halCoverage(index, item, go) {
         data.key !== item.key || data.image_sha256 !== item.image_sha256 ||
         !Array.isArray(data.runs) || data.runs.length !== extra.records[item.key].count ||
         responseHash !== extra.records[item.key].sha256) throw new Error();
+    const archive = index.host_archive;
+    const session = archive?.continuous?.find(r => r.key === item.key);
+    if (session && (archive.hal_review_sha256 !== extra.review_sha256 ||
+        JSON.stringify(data.host_archive) !== JSON.stringify(archive) ||
+        !data.runs.some(r => r.kind === 'continuous' && r.schedule === session.schedule &&
+          r.rx === session.rx && r.report_sha256 === session.report_sha256))) throw new Error();
     const grid = el('div', 'fb-hal-grid');
     lanes = [];
     for (const [i, schedule] of ['pipeline','paired'].entries()) for (const rx of [0,2]) {
       const rows = data.runs.filter(r => r.schedule === schedule && r.rx === rx);
-      const lane = routeCard(names[i] + ' · RX' + rx, rows, go);
+      const run = session?.schedule === schedule && session.rx === rx ? session : null;
+      const lane = routeCard(names[i] + ' · RX' + rx, rows, go, archive, run);
       grid.append(lane.card);
       lanes.push(lane);
     }
@@ -323,6 +341,11 @@ function halCoverage(index, item, go) {
     slot.replaceChildren(el('p', 'fb-footnote', '下方只比较独立段。同段及分段表示既有一条记录跨两步，也有相邻两段各覆盖一步。点击可定位到首个位置。末组为 510 和 511，末次选词不再回送。'),
       grid, el('p', 'fb-footnote', '管理台核对审核索引、已登记映像、逐位置摘要与批次数。生成计数不含初始化和恢复。短程与注意力子任务另计。'), hashes);
     update(position);
+    const destination = grid.querySelector('details[open] select');
+    if (destination && grid.isConnected) {
+      destination.focus({ preventScroll: true });
+      destination.closest('.fb-hal-lane').scrollIntoView({ block: 'start' });
+    }
   }
   function fail() {
     lanes = null;
@@ -942,6 +965,12 @@ export async function showFeedback(api, current, reread = false) {
   try {
     const index = await api('/feedback');
     if (!current()) return;
+    const target = reviewTarget(index.host_archive);
+    if (target === false) {
+      report.append(el('p', 'panel run-empty', '当前未载入链接对应的联合归档。请从导航重新打开生成核查。'));
+      status('归档不符');
+      return;
+    }
     if (index.available === false) {
       const empty = el('section', 'panel run-empty');
       empty.append(el('h2', '', '尚未载入生成归档'),
@@ -963,7 +992,7 @@ export async function showFeedback(api, current, reread = false) {
     for (const row of [...index.cases].sort((a, b) => Number(b.has_long) - Number(a.has_long))) {
       select.add(new Option(model(row), row.key));
     }
-    select.value = index.cases.some(row => row.key === keyBefore) ? keyBefore : 'canonical-f32';
+    select.value = index.cases.some(row => row.key === keyBefore) ? keyBefore : target?.key ?? 'canonical-f32';
     label.append(select);
     const modes = el('div');
     modes.id = 'feedback-modes';
@@ -973,7 +1002,8 @@ export async function showFeedback(api, current, reread = false) {
     const body = el('div', 'fb-content');
     report.append(toolbar, body);
     let request = 0;
-    select.onchange = async () => {
+    select.onchange = async event => {
+      if (event && target) history.replaceState(null, '', '#/feedback');
       const token = ++request, key = select.value;
       const prior = key === keyBefore ? restore : null;
       restore = null;

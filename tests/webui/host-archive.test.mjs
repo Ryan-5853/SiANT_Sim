@@ -7,7 +7,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
   writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exportArchive, verifyArchive } from '../../apps/manager/host-archive.mjs';
+import { exportArchive, verifyArchive, openHostArchive, matchContinuous } from '../../apps/manager/host-archive.mjs';
+import { verifyHalReview } from '../../apps/manager/hal-review.mjs';
+import { Cluster } from '../../apps/manager/cluster.mjs';
+import { open } from './browser-harness.mjs';
+import { fixture, indexFor } from './feedback-fixture.mjs';
 import { createManager } from '../../apps/manager/server.mjs';
 import { applyEvent } from '../../apps/webui/state.mjs';
 import { SteadyHost } from '../../apps/manager/steady-host.mjs';
@@ -215,7 +219,6 @@ test('static Host startup rejects incompatible options, missing sessions, swappe
 
 test('static Host snapshots stay fixed without their directory and retire the digest on service changes',
   { timeout: 30000 }, async t => {
-    const { open } = await import('./browser-harness.mjs');
     const { source, output } = setup(t);
     const summary = exportArchive(source,output);
     const pin = summary.manifest_sha256;
@@ -264,4 +267,141 @@ test('static Host snapshots stay fixed without their directory and retire the di
     assert.equal(await page.locator('.hs-archive').count(), 0);
     assert.doesNotMatch(await page.innerText('#host-view'), /八路闭合归档/);
     assert.equal((await snapshot()).host_archive, undefined);
+  });
+
+// These HAL and Full inputs only exist in the test process. The production
+// review pin is not involved and there is no manager override for it.
+function jointFixture(runs) {
+  const { cases, doc } = fixture();
+  const full = doc.full_sha256 = load(runs.steady4x.review).full_index_sha256;
+  doc.runs = [];
+  const files = {};
+  for (const tag of ['steady4x', 'steady8x']) {
+    const bytes = readFileSync(join(runs[tag].path, 'report.json'));
+    const report = JSON.parse(bytes);
+    files[tag] = { data: report, hash: sha(bytes) };
+    const { name: key, rx, schedule, image_sha256, mmio, steps, generated_ids, checkpoints_sha256 } = report;
+    const item = structuredClone(cases.get(key));
+    cases.set(key, item);
+    item.image_sha256 = image_sha256;
+    Object.assign(item.long, { steps: steps.map(({ checkpoints, batches, ...step }) => step),
+      generated_ids, checkpoints_sha256, vocab: 49152 });
+    const elf_sha256 = report.header.elf_sha256;
+    item.short.schedules.find(s => s.schedule === schedule).paths.find(p => p.id === 'hal-rx' + rx).elf_sha256 = elf_sha256;
+    item.long.schedules.find(s => s.schedule === schedule).batches = steps.map(s => s.batches);
+    for (const first of [0,510]) doc.runs.push({
+      kind: first ? 'segment' : 'continuous', key, rx, schedule, first, last: 511, image_sha256, elf_sha256, mmio,
+      report_sha256: first ? sha('segment ' + tag) : sha(bytes),
+      restore_sha256: first ? sha('restore ' + tag) : null, restore_frames: first ? 3600 : 0,
+      steps_sha256: sha(Buffer.from(steps.slice(first).map(r => r.sha256).join(''), 'hex')),
+      workload_batches: (512 - first) * 8, mcu_frames: (512 - first) * 4,
+    });
+  }
+  function verify(rows = doc.runs) {
+    const bytes = Buffer.from(JSON.stringify({ ...doc, runs: rows }));
+    const extra = verifyHalReview(bytes, sha(bytes), cases, full);
+    return { index: indexFor(cases, full, extra), cases, segments: extra.groups };
+  }
+  return { files, full, verify, rows: doc.runs };
+}
+
+test('joint Host and HAL review requires both continuous reports and exact Full steps, batches and picks', t => {
+  const { runs } = setup(t);
+  const { files, full, verify, rows } = jointFixture(runs);
+  const feedback = verify();
+  const compare = (fb = feedback, file = files.steady8x) => matchContinuous('steady8x', file, full, fb);
+  assert.equal(compare().generated, 508);
+  const missing = verify(rows.filter(r => r.rx !== 0 || r.kind === 'segment'));
+  assert.equal(matchContinuous('steady4x', files.steady4x, full, missing).positions, 512);
+  assert.throws(() => compare(missing), /steady8x.*缺少 HAL 整程/);
+  assert.throws(() => compare({ index: {} }), /缺少 HAL 审核索引/);
+  assert.throws(() => matchContinuous('steady4x', files.steady4x, sha('another'), feedback), /Full 索引/);
+  for (const change of [{ report_sha256: rows[0].report_sha256 }, { mmio: 'hooks' }, { mmio: undefined },
+    { mcu_frames: 2047 }]) {
+    const other = verify(rows.map((r,i) => i === 2 ? { ...r, ...change } : r));
+    assert.throws(() => compare(other), /steady8x.*不一致/);
+  }
+  for (const edit of [
+    r => r.header.elf_sha256 = sha('other'), r => r.image_sha256 = sha('other'),
+    r => r.steps[0].input_id++, r => r.steps[511].top1++, r => r.steps[127].top2_f32le = '0000803e',
+    r => r.steps[383].logits_sha256 = sha('other'), r => r.steps[4].sha256 = sha('other'),
+    r => { r.steps[4].batches++; r.steps[5].batches--; },
+    r => r.checkpoints_sha256 = sha('other'), r => r.generated_ids[507]++,
+  ]) {
+    const file = structuredClone(files.steady8x);
+    edit(file.data);
+    file.hash = sha(JSON.stringify(file.data));
+    const other = verify(rows.map((r,i) => i === 2 ? { ...r, report_sha256: file.hash } : r));
+    assert.throws(() => compare(other, file), /steady8x.*不一致/);
+  }
+});
+
+test('joint Host and HAL links select the matching continuous run and reject stale archives',
+  { timeout: 30000 }, async t => {
+    const { source, output, runs } = setup(t);
+    const { manifest_sha256: pin } = exportArchive(source, output);
+    const { verify, rows } = jointFixture(runs);
+    const partial = verify(rows.filter(r => r.rx !== 0 || r.kind === 'segment'));
+    assert.throws(() => openHostArchive(output, pin, partial), /steady8x.*缺少 HAL 整程/);
+    assert.equal(partial.index.host_archive, undefined);
+    const feedback = verify();
+    const { index, cases, segments } = feedback;
+    const frozen = openHostArchive(output, pin, feedback);
+    assert.equal(index.host_archive, frozen.info);
+    const cluster = new Cluster();
+    cluster.host_sessions = frozen.rows;
+    cluster.host_archive = frozen.info;
+    const { page } = await open(t, 1440, 960, undefined, '#/host', { tickMs: 0, cluster });
+    let mixed = false;
+    await page.route('**/api/v1/feedback**', route => {
+      const [key, section] = new URL(route.request().url()).pathname.split('/').slice(4);
+      if (!key) return route.fulfill({ json: index });
+      if (!section) return route.fulfill({ json: cases.get(key) });
+      const data = structuredClone(segments.get(key));
+      if (mixed) data.host_archive.manifest_sha256 = sha('other');
+      return route.fulfill({ json: data });
+    });
+    const host = page.locator('#host-select'), link = page.locator('.hs-source .hs-link');
+    const panel = page.locator('#feedback-hal');
+    const widthFits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    await host.selectOption('steady4c');
+    assert.equal(await link.count(), 0);
+    for (const [tag, key, rx, width] of [
+      ['steady4x','canonical-w4a8',2,1440], ['steady8x','canonical-w8a8',0,320],
+    ]) {
+      await page.setViewportSize({ width, height: 900 });
+      await host.selectOption(tag);
+      await link.waitFor();
+      assert.ok(await widthFits());
+      const hashes = [pin, index.hal_review.review_sha256, runs[tag].report_sha256];
+      const sourceText = await page.textContent('.hs-source');
+      assert.ok(hashes.every(h => sourceText.includes(h)));
+      await link.click();
+      const lane = panel.locator('.fb-hal-lane[aria-label="配对 · RX' + rx + '"]');
+      await lane.locator('.hs-link').waitFor();
+      assert.equal(await page.inputValue('#feedback-case'), key);
+      assert.match(await lane.innerText(), /512 个位置与 508 次选词一致/);
+      assert.ok(await widthFits());
+      const laneText = await lane.innerText();
+      assert.ok(hashes.every(h => laneText.includes(h)));
+      const choose = lane.locator('select');
+      assert.match(await choose.locator('option:checked').innerText(), /整程连跑/);
+      await choose.selectOption({ label: '510–511 · 恢复段' });
+      assert.equal(await lane.locator('.hs-link').count(), 0);
+      await choose.selectOption({ label: '0–511 · 整程连跑' });
+      await lane.locator('.hs-link').click();
+      await link.waitFor();
+      assert.equal(await host.inputValue(), tag);
+    }
+    mixed = true;
+    await link.click();
+    await panel.getByText(/未能读取相符的 HAL/).waitFor();
+    assert.equal(await panel.locator('.hs-link').count(), 0);
+    await page.goto(page.url().replace(pin, sha('another')));
+    await page.getByText('归档不符').waitFor();
+    assert.equal(await panel.count(), 0);
+    await page.goto(page.url().replace('#/feedback/', '#/host/'));
+    await page.locator('#host-content').getByText(/当前未载入链接对应的联合归档/).waitFor();
+    assert.equal(await link.count(), 0);
+    assert.equal(cluster.jobs.length, 0);
   });

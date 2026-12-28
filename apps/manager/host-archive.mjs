@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual as same } from 'node:util';
 import { check, hasEntry, inChild, inDirectory, object, parseObject, readBytes } from './report-files.mjs';
 import { SteadyHost } from './steady-host.mjs';
-import { pairedC, slots } from './steady-records.mjs';
+import { identity, pairedC, slots } from './steady-records.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
@@ -164,7 +164,7 @@ function collect(path, archived) {
   }
   const manifest = { schema, simulated: true, hardware_verified: false, deployable: false, timed: false,
     source, full_index_sha256, sessions, files };
-  return { manifest, payload, rows: cluster.host_sessions };
+  return { manifest, payload, rows: cluster.host_sessions, captured };
 }
 
 // Enumerate the archive only. The runtime may contain unrelated multi-GB
@@ -188,7 +188,36 @@ function exactTree(root, files) {
   walk(root, tree);
 }
 
-function inspectArchive(path, { original, expected }) {
+// Both inputs have passed their own readers. A matching Full index or
+// complete segment coverage alone does not identify a continuous run.
+export function matchContinuous(tag, file, full, feedback) {
+  const { name: key, schedule, rx } = identity(tag);
+  const { data: report, hash: report_sha256 } = file;
+  const { index, cases, segments } = feedback;
+  const label = tag + ' / ' + key + ' / ' + schedule + ' RX' + rx;
+  check(index.hal_review && segments, 'Host 联合核对缺少 HAL 审核索引');
+  check(index.hal_review.full_sha256 === full && index.sha256.full === full, label + ' Full 索引不一致');
+  const item = cases.get(key);
+  const run = segments.get(key)?.runs.find(r => r.kind === 'continuous' && r.schedule === schedule && r.rx === rx);
+  check(run, label + ' 缺少 HAL 整程连跑记录');
+  check(report.name === key && report.schedule === schedule && report.rx === rx &&
+    run.report_sha256 === report_sha256 && report.header.elf_sha256 === run.elf_sha256 &&
+    report.image_sha256 === item.image_sha256 && report.mmio === run.mmio, label + ' 整程报告或来源不一致');
+  check(report.cumulative.batches === run.workload_batches &&
+    report.cumulative.observations.arm_workload_batches === run.mcu_frames, label + ' 批次或 MCU 生成帧不一致');
+  const reference = item.long;
+  const counts = reference.schedules.find(r => r.schedule === schedule).batches;
+  // SteadyHost has already checked 333 checkpoints per position. The HAL
+  // reader binds the digest and total batches to these exact Full steps.
+  for (const [i, { batches, checkpoints, ...step }] of report.steps.entries()) {
+    check(batches === counts[i] && same(step, reference.steps[i]), label + ' 推理位置 ' + i + ' 不一致');
+  }
+  check(report.checkpoints_sha256 === reference.checkpoints_sha256 &&
+    same(report.generated_ids, reference.generated_ids), label + ' 累计读回或选词不一致');
+  return { tag, key, schedule, rx, report_sha256, positions: report.steps.length, generated: report.generated_ids.length };
+}
+
+function inspectArchive(path, { original, expected, feedback }) {
   check(expected === undefined || digest(expected), '--host-archive-sha256');
   return inDirectory(path, dir => {
     const bytes = readBytes(dir, manifestName, 128*1024);
@@ -196,13 +225,18 @@ function inspectArchive(path, { original, expected }) {
     check(expected === undefined || expected === manifest_sha256, 'Host 归档清单与预期摘要不符');
     const parsed = parseObject(asText(bytes), manifestName);
     check(parsed.schema === schema && object(parsed.source) && object(parsed.sessions), manifestName);
-    const { manifest, payload, rows } = collect(path, parsed);
+    const { manifest, payload, rows, captured } = collect(path, parsed);
     exactTree(dir, payload);
     check(bytes.equals(encode(manifest)), 'manifest mismatch');
     if (original) check(bytes.equals(encode(collect(original).manifest)), 'original mismatch');
     const summary = { schema, manifest_sha256, sessions: tags.length, files: payload.size,
       bytes: bytes.length + Object.values(manifest.files).reduce((sum, f) => sum + f.bytes, 0),
       compared_to_original: !!original };
+    if (feedback) {
+      summary.continuous = Object.keys(pairedC).map(tag => matchContinuous(tag,
+        captured.get('cases/' + tag + '/report.json'), manifest.full_index_sha256, feedback));
+      summary.hal_review_sha256 = feedback.index.hal_review.review_sha256;
+    }
     return { summary, rows };
   });
 }
@@ -219,12 +253,23 @@ function freeze(value) {
   return value;
 }
 
-export function openHostArchive(path, expected) {
+export function openHostArchive(path, expected, feedback) {
   // Keep only the rows from the verified read. Never reopen the files to
   // populate the service or report the extraction time as original evidence.
-  const { summary, rows } = inspectArchive(path, { expected });
+  const { summary, rows } = inspectArchive(path, { expected, feedback });
   for (const row of rows) row.progress.modified_ms = row.ended_ms;
-  return freeze({ rows, info: { ...summary, expected_matched: expected !== undefined } });
+  const info = { ...summary, expected_matched: expected !== undefined };
+  if (feedback) {
+    // Bind the two supplementary responses to this startup, too. The
+    // published HAL review digest always refers to the original bytes.
+    feedback.index.host_archive = info;
+    for (const { key } of info.continuous) {
+      const group = feedback.segments.get(key);
+      group.host_archive = info;
+      feedback.index.hal_review.records[key].sha256 = sha(JSON.stringify(group));
+    }
+  }
+  return freeze({ rows, info });
 }
 
 // Only roll back entries we created. An unrelated file, a modified payload

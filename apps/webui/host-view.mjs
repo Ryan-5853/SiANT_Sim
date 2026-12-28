@@ -21,6 +21,29 @@ function node(tag, value, name) {
   return element;
 }
 
+// A cross-page link refers to a particular pair of archives. Browser
+// history must not silently reinterpret a session tag after a restart.
+const joint = /^#\/(host|feedback)\/(steady[48]x)\/([a-f0-9]{64})\/([a-f0-9]{64})$/;
+export const reviewPage = () => location.hash.match(joint)?.[1] ??
+  location.hash.match(/^#\/(host|feedback|simulation)$/)?.[1];
+
+export function reviewTarget(archive) {
+  const match = location.hash.match(joint);
+  if (!match) return null;
+  const [, , tag, manifest, review] = match;
+  if (archive?.manifest_sha256 !== manifest || archive.hal_review_sha256 !== review) return false;
+  return archive.continuous?.find(row => row.tag === tag) ?? false;
+}
+
+export function reviewLink(to, archive, run) {
+  const link = node('a', to === 'host' ? '查看 Host 会话 ' + run.tag : '查看生成核查中的整程连跑', 'text hs-link');
+  link.href = ['#', to, run.tag, archive.manifest_sha256, archive.hal_review_sha256].join('/');
+  const text = node('p', 'M7 配对 RX' + run.rx + ' · 整程报告、' + run.positions + ' 个位置与 ' +
+    run.generated + ' 次选词一致。');
+  text.append(link);
+  return text;
+}
+
 function metric(title, value, text) {
   const box = node('div');
   box.append(node('dt', title), node('dd', value), node('small', text));
@@ -120,6 +143,8 @@ function source(row, archive) {
     section.append(info);
     pair('模型', 'SmolLM2-135M · ' + row.name);
   }
+  const run = archive?.continuous?.find(r => r.tag === row.tag && r.report_sha256 === row.report_sha256);
+  if (run) section.append(reviewLink('feedback', archive, run));
   pair('会话', row.tag + ' · 流式归一化');
   pair('开始', stamp(row.began_ms));
   pair('进程关闭', labels[row.closure] + (row.ended_ms ? ' · ' + stamp(row.ended_ms) : ''));
@@ -134,7 +159,8 @@ function source(row, archive) {
   details.append(node('summary', '查看关联摘要 · SHA-256'));
   for (const [key, digest] of [['运行来源',row.origin_sha256],['映像',row.image_sha256],
     ['最新位置',row.progress?.sha256],['累计回读',row.saved?.checkpoints_sha256],
-    ['整程报告',row.report_sha256],['核对报告',row.receipt?.sha256]]) {
+    ['整程报告',row.report_sha256],['核对报告',row.receipt?.sha256],
+    ['HAL 审核索引', run && archive.hal_review_sha256]]) {
     if (digest) details.append(node('span', key),node('code', digest));
   }
   if (row.origin_sha256) section.append(details);
@@ -154,6 +180,15 @@ export function showHost(snapshot, online, now) {
   const content = byId('host-content'), warning = byId('host-offline');
   warning.hidden = online;
   warning.textContent = '管理服务已断开，仅保留上次收到的记录。';
+  const target = reviewTarget(archive);
+  if (target === false) {
+    if (content.querySelector('.hs-mismatch')) return;
+    byId('host-picker').hidden = true;
+    byId('host-revision').textContent = '';
+    content.replaceChildren(node('p', '当前未载入链接对应的联合归档。请从导航重新打开 Host 会话。', 'panel hs-warn hs-mismatch'));
+    previous = service = null;
+    return;
+  }
   byId('host-picker').hidden = !rows;
   if (!rows) {
     if (service !== snapshot.service_id || previous) {
@@ -180,16 +215,20 @@ export function showHost(snapshot, online, now) {
     previous = null;
     return;
   }
-  if (service !== snapshot.service_id || !previous || selector.options.length !== choices.length ||
+  if (service !== snapshot.service_id || !previous || (target && selector.value !== target.tag) ||
+      selector.options.length !== choices.length ||
       choices.some((row,i) => selector.options[i].value !== row.tag)) {
-    const selected = selector.value;
+    const selected = target?.tag ?? selector.value;
     selector.replaceChildren(...choices.map(r => new Option(heading(r),r.tag)));
     selector.value = choices.find(r => r.tag === selected)?.tag ?? choices[0].tag;
     service = snapshot.service_id;
     previous = null;
   }
   const row = rows.find(r => r.tag === selector.value);
-  selector.onchange = () => showHost(snapshot, online, now);
+  selector.onchange = () => {
+    if (target) history.replaceState(null, '', '#/host');
+    showHost(snapshot, online, now);
+  };
   if (previous !== row) {
     const view = node('div', null, 'hs-grid');
     view.append(nodes(row), source(row, archive));

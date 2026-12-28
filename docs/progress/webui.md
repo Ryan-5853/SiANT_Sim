@@ -98,10 +98,28 @@ node apps/manager/server.mjs --port 8787 --host-archive "$bundle" \
   --host-archive-sha256 "$HOST_ARCHIVE_SHA256"
 ```
 
-- 两种输入互斥，单给摘要也会被拒绝。与 `--feedback`、`--simulation` 等其他只读来源可同时使用，分别保留各自的身份和核对结论。静态入口要求文件集合、内部摘要、来源与审阅完整。若给出预期值，还核对 `manifest.json` 的原字节。启动校验失败不打开命令行的模拟任务库。
+- 两种输入互斥，单给摘要也会被拒绝。可以同时载入其他只读来源。与 `--feedback` 同用时还有下文的联合核对。静态入口要求文件集合、内部摘要、来源与审阅完整。若给出预期值，还核对 `manifest.json` 的原字节。启动校验失败不打开命令行的模拟任务库。
 - 通过后只保留这次读取已核对的八路摘要和状态，不再轮询或重读目录。服务停止前移动、覆盖目录不会改变页面。需要切换归档时重启服务。界面在“来源与边界”显示 SmolLM2-135M、清单 SHA-256 和是否匹配指定摘要。未提供预期值时仅能确认内部一致。显示的归档截止时间取自关闭记录，避免把解包时间当作原运行时间。
 - `GET /api/v1/snapshot` 的 `host_sessions` 沿用原字段。仅静态模式增加 `host_archive`，包含清单摘要、文件计数、体积和 `expected_matched`。`compared_to_original` 固定为假，服务启动时没有访问原始运行目录。静态会话不产生 `host.observed` 更新，不产生设备、租约或部署资格。八条会话都是软件模拟。
 - Linux 单核执行 `SIANT_WEBUI_HOST_SESSION="$STEADY_RUNTIME" node --test --test-concurrency=1 tests/webui/{host-archive,steady-host,state,api}.test.mjs`，24 项通过、0 失败、0 跳过。临时八路夹具覆盖启动拒绝、运行期间移走文件、320 像素显示及跨服务切换。另从命令行在独立副本核对指定摘要、互斥与错误摘要拒绝。实际运行中的目录只用于动态模式复测。
+
+### 联合核对 Host 与 M7 整程连跑
+
+将 `runs` 指向含已登记 HAL 审核索引的生成归档根目录，`bundle` 指向冻结的八路 Host 归档。以下入口需要正式登记对应审核索引后才能使用。
+
+```sh
+node apps/manager/server.mjs --port 8787 --feedback "$runs" \
+  --host-archive "$bundle" --host-archive-sha256 "$HOST_ARCHIVE_SHA256"
+```
+
+- 同时指定 `--host-archive` 和 `--feedback` 时，两份档案先分别核验。管理台再从同一次读取的内容核对 `steady4x` 对应的 W4A8 配对 RX2 和 `steady8x` 对应的 W8A8 配对 RX0。两条都必须有 0–511 整程连跑。独立段即使覆盖全部位置，也不能替代连跑。缺索引、缺一条或有任一差异时，启动在打开任务库前失败。只有其一或使用动态 `--host-session` 时沿用各自的核验范围。
+- 对照项含 Full 索引、整程报告原文 SHA-256、映像、HAL ELF、外设访问方式、生成批次和 MCU 生成帧。逐一核对 512 步的输入、阶段、读回和 logits 摘要、前两名及分值位串、字节数和批次，再核对累计读回与 508 次选词。沿用 HAL 审核索引的独立登记摘要。Host 清单未指定预期摘要时，联合核对仅能证明两路所列字段与已登记来源一致，不能为八路整包提供独立的发布凭据。未接实板。
+- 从 Host「来源与边界」点「查看生成核查中的整程连跑」，直接打开对应模型、配对通路与整程记录。从「记录范围与摘要」选择整程可返回对应会话，选择恢复段不会出现回跳。链接在浏览器片段中携带会话名及两份归档的 SHA-256，切换档案后旧链接会提示不匹配。两页均可对照 Host 清单、HAL 审核索引和整程报告摘要。
+- 联合模式下，`GET /api/v1/snapshot` 和 `GET /api/v1/feedback` 的 `host_archive` 提供相同的 `continuous` 和 `hal_review_sha256`。对应两份 `segments` 响应也包含该摘要对象，`hal_review.records[key].sha256` 仍覆盖实际响应。审核文件原文摘要 `hal_review.review_sha256` 不随管理台响应改变。
+
+2026-12-28 在 Linux 单核的临时副本运行 `env -u SIANT_WEBUI_FEEDBACK -u SIANT_WEBUI_HOST_SESSION node --test --test-concurrency=1 tests/webui/{host-archive,steady-host,feedback-hal,feedback-browser,feedback}.test.mjs`。首次合跑时旧测试按单例关闭 Chromium，第二次创建上下文失败。改为按文件共享浏览器后，23 项通过、0 失败、0 跳过。两路联合正例和 1440 / 320 像素互跳使用合成夹具，覆盖换档、混入别档响应和选中恢复段。另以 0aaad35 旧归档核实单独加载成功，与冻结 Host 同用时因缺 HAL 审核索引在打开任务库前拒绝。
+
+已审核的 217 条中间索引仅通过独立校验函数复核，未设为发布凭据。W4A8 整程报告 `63884134b2b68ea717ebe1c515aa260a753437096cb5f319cd19a4f4031bf3ca` 与闭合会话吻合。仅更换该报告摘要并重新计算测试索引摘要时，独立索引校验可通过，联合核对拒绝。中间索引缺 W8A8 配对 RX0 整程。真实两路联合复验等待最终档案。
 
 ## UI1 · 四板五节点
 

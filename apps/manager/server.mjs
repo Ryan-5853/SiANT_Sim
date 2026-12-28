@@ -89,7 +89,7 @@ export function createManager({
   const resourceReview = loadResourceReview(cubeResources, cube);
   const steady = hostSession === undefined ? null : new SteadyHost(hostSession, cluster);
   if (hostArchive !== undefined) {
-    const frozen = openHostArchive(hostArchive, hostArchiveSha256);
+    const frozen = openHostArchive(hostArchive, hostArchiveSha256, feedback === undefined ? undefined : archive);
     cluster.host_sessions = frozen.rows;
     cluster.host_archive = frozen.info;
   }
