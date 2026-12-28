@@ -28,6 +28,7 @@
     "PACKED_DIR": "runs/046e563",
     "PAIRED_BASELINE_DIR": "runs/122044e/extended",
     "PAIRED_SWEEP_DIR": "runs/bdca9d5/paired-sweep",
+    "QUALITY_REPORT": "runs/d5-quality/quality.json",
     "QWEN_CHECK_PYTHON": "build/qwen-oracle/bin/python",
     "QWEN_DECODER_DIR": "out/models/qwen-decoder-v1",
     "QWEN_DIR": "out/models/qwen-attention-v1",

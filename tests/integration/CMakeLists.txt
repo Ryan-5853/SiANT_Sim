@@ -309,6 +309,28 @@ if(SIANT_SEQUENTIAL_REPORT)
             TIMEOUT 1800 RUN_SERIAL TRUE)
     endif()
 endif()
+add_test(NAME integration.quality_guards
+    COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_quality_audit.py")
+set_tests_properties(integration.quality_guards PROPERTIES LABELS "p5;p6;integration;offline" TIMEOUT 30)
+set(SIANT_QUALITY_REPORT "" CACHE FILEPATH "Optional fixed and held-out SmolLM2 metrics")
+if(SIANT_QUALITY_REPORT)
+    if(NOT SIANT_MODEL_DIR)
+        message(FATAL_ERROR "SIANT_QUALITY_REPORT needs SIANT_MODEL_DIR and its sibling calibration profiles")
+    endif()
+    get_filename_component(quality_models "${SIANT_MODEL_DIR}" DIRECTORY)
+    set(quality_args --models "${quality_models}" --sha256 "f6233e7d1a0d7f2c6a354c0919161bc3de49932633a7c634706c4add1ce23d5b")
+    add_test(NAME integration.quality_archive
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_quality_audit.py"
+            --check "${SIANT_QUALITY_REPORT}" ${quality_args})
+    set_tests_properties(integration.quality_archive PROPERTIES LABELS "p5;p6;integration;model-assets" TIMEOUT 120)
+    if(SIANT_NATIVE_ORACLE_PYTHON)
+        add_test(NAME integration.quality_replay
+            COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/test_quality_audit.py" --replay ${quality_args})
+        set_tests_properties(integration.quality_replay PROPERTIES LABELS "p5;p6;integration;model-assets"
+            ENVIRONMENT "OMP_NUM_THREADS=2;MKL_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;HF_HUB_OFFLINE=1;TRANSFORMERS_OFFLINE=1;TOKENIZERS_PARALLELISM=false"
+            TIMEOUT 2400 RUN_SERIAL TRUE)
+    endif()
+endif()
 if(SIANT_NATIVE_ORACLE_PYTHON AND SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_RUNS AND SIANT_CONTEXT_GREEDY_DIR)
     # Passing these checks reproduces the historical deviations. It does
     # not make the native Transformers tolerance check pass.
