@@ -560,6 +560,10 @@ if(SIANT_REFERENCE_PYTHON)
     endif()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME integration.raw_input_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_raw_inputs.py")
+    set_tests_properties(integration.raw_input_guards PROPERTIES LABELS "integration;offline" TIMEOUT 30)
+
     add_test(NAME integration.delivery_guards
         COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_lab_review.py")
     set_tests_properties(integration.delivery_guards PROPERTIES LABELS "integration;offline" TIMEOUT 30)
