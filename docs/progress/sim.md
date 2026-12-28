@@ -1307,3 +1307,57 @@ done
 ```
 
 整行 JSON 含末尾 LF。W8A8 为 114,471 B，SHA-256 为 `474ac96c2d87b65ea7d26cd9684aa64fa5e1c36e00d3a9f90d1aaa79b6c92c0a`。W4A8 为 98,727 B，SHA-256 为 `b925678df74b3e43d1977a5833b1dd9d308dcd630d0829ee42bdf1f33dd2a332`。
+
+## P5 第 0 层因果注意力的端点观测
+
+`siant-attention-probe` 是单独的 C++ 测试目标。基础 W8A8 和 W4A8 各使用已归档的 512 个输入词元，按精度对应到 `runs/f5277be/timing/sources/canonical-<precision>-paired.json`。归档只提供输入 ID 和身份核对资料，不提供缓存、状态或预期向量。端点从空缓存开始，使用原始量化映像和现有 v0.1 原语。
+
+每个位置用 `plan_step` 生成标准四节点 `paired`、`stream`、双窗口计划，截取从嵌入到第 0 层所有注意力头写回完成的依赖闭合前缀，在输出投影之前停止。八个端点只探测、复位一次。后续位置继承实际提交的序号与窗口代次，重新作废临时区，保留此前已发布的 KV。每步校对 KV 所有者、写入位置、读取范围、FIRST、缩放值与头映射，并由 `run_cluster`、`finish_cluster` 执行图验证、请求应答及排空检查。跳过的帧不计入序号或代次，因此不能直接拿这段连续帧流与完整模型的连续帧流核对。
+
+- 每步保存第 0 层旋转前的 K、已提交到缓存的旋转后 K、V 和该位置的旋转表。对每个实际的注意力工作批，在应答到达且同端点下一批尚未启动时，核对局部 Q、K、V 和旋转表。末块的 ATT_END 只读状态，仍能从内存取到 ATT_STEP 写入的 `[m,s,z]`。
+- 零基位置 1、127、128、511 分别覆盖历史长度 2、128、129、512。每个位置额外导出旋转前后 Q、所有块的 9 头在线状态和最终 9 头输出。每个 KV 头服务 3 个连续查询头，头维 64，每块最多 128 行。JSON 中 `first` 为零基历史行，`fresh` 表示 FIRST，`batch` 是本位置一基工作批号，`instruction` 和 `end_instruction` 为批内零基记录号。非末块的结束记录号为空。F32 以小端原始字节的十六进制串表示。
+- 两套均实跑 512 个首层片段。四段各 128 个位置，每位置依次为 132、141、150、159 批，合计每精度 74,496 个工作批、11,520 条 ATT_STEP 和 4,608 条 ATT_END。仅选中的四个位置导出 72 个头状态和 36 个头输出。未执行输出投影、后续子层或 logits 采样。本项不能证明全部 30 层、独立生成、整模型时序或实板性能。
+
+Linux GCC 11.4 Release 下两项定向 CTest 均通过，另以 Debug 加 ASan、UBSan 通过 `p5.attention_probe`。无权重测试用 Tiny Dense 和 Tiny Zero 独立核对分半旋转、FP64 直接 Softmax、每块状态和最终归一化，拒绝非法 ID、缺失换行、超长或短输入。只替换位置 5 的词元，位置 0–4 不变。位置 15 的查询和首块状态不变，从覆盖位置 5 的第二块起出现差异并影响输出。重新构建的旧 `siant-quant-probe` 和原 Release ELF 逐字节一致。
+
+### 复验与输出摘要
+
+从仓库根运行下列命令，原生目标从标准输入读取每行一个十进制词元，要求每行以 LF 结束。外层先校验映像和冻结输入。输出仅经管道计算摘要，无须保存全量 JSON。
+
+```bash
+set -eo pipefail
+b=build/attention-check
+cmake -S . -B "$b" -G Ninja -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build "$b" --parallel 1 --target siant-attention-probe siant-quant-probe
+ctest --test-dir "$b" --no-tests=error --output-on-failure -R '^p5\.(attention|quant)_probe$'
+models="$(realpath out/models/93efa2f097d5)"
+sources=runs/f5277be/timing/sources
+for p in w8a8 w4a8; do
+    python3 -IBS - "$sources" "$models/$p" "$p" <<'PY' | "$b/bin/siant-attention-probe" smollm2 "$p" "$models/$p/weights.bin" | sha256sum
+import hashlib, json, sys
+from pathlib import Path
+sys.path.insert(0, "tools/models")
+from siant_image import load_manifest
+source, image, precision = sys.argv[1:]
+def read(name, expected):
+    data = (Path(source) / name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(name)
+    return json.loads(data)
+plan = read("plans.json", "2797ba59470d69fab3128b5a2cb789984bd0b5ec00b663ed1a4c4dac9d323cd6")
+key = "canonical-" + precision + "-paired"
+case = plan["cases"][key]
+host = read(key + ".json", case["vintage_host_sha256"])["host"]
+spec = load_manifest(Path(image) / "manifest.json", verify_image=True)
+if spec["precision"] != precision or not spec["image"]["sha256"] == case["image_sha256"] == host["image_sha256"]:
+    raise ValueError("image mismatch")
+for token in host["input_ids"]:
+    print(token)
+PY
+done
+```
+
+| 精度 | 原始标准输出字节数，含 LF | SHA-256 |
+|---|---:|---|
+| W8A8 | 2,775,635 | `9941f389d1d3f2d1a5770666012792b3a860b60a6424629fecfb0724dcaccd3c` |
+| W4A8 | 2,775,676 | `4f743de3e3b75020871a7c81a946aebaf22a9bdbe5922ab2c800bfc42b471edf` |
