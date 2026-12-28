@@ -15,7 +15,9 @@ import test_auto19 as auto
 from test_auto19 import ROOT, hand, layout, legacy, port, require, reset, segment, vf
 
 ENGINES = {"db62553b56afab8441dfab26598e69eac16c88acd067720742dd7070ef540a43",
-           "1359a064f7e5bd2aa4c9cb3740b88db7054f92ca5fc0e489443578db22b6625d"}
+           "1359a064f7e5bd2aa4c9cb3740b88db7054f92ca5fc0e489443578db22b6625d",
+           # Ninja Release after DDR dependency preflight (5916dcd).
+           "f6c1c31055d11af9ab20d1341962d233907645133f94e542d09ef9da85ec87a4"}
 STEP, LENGTH = 588288, 7
 ENTRY = HERE/"chain19_entry.py"
 SCOPE = dict(auto.SCOPE, kind="siant-generated-main-feedback19", model="smollm2",
