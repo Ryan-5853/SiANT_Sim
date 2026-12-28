@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, watch,
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync,
   writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exportArchive, verifyArchive, openHostArchive, matchContinuous } from '../../apps/manager/host-archive.mjs';
 import { verifyHalReview } from '../../apps/manager/hal-review.mjs';
@@ -134,26 +134,28 @@ test('Host export rolls back only its own files on cancellation or a change duri
     const { source, output } = setup(t);
     const stamp = join(source, 'SOURCE'), original = readFileSync(stamp);
     const keep = join(output, 'keep');
+    const barrier = new URL('./host-export-barrier.mjs', import.meta.url).href;
     for (const [action, expected, message] of [
       ['SIGINT', 130, 'SIGINT'], ['SIGTERM', 143, 'SIGTERM'],
-      ['change', 1, 'original mismatch'], ['extra', 1, 'unexpected archive entries'],
+      ['change', 1, 'original mismatch'], ['closed', 1, 'export barrier closed'],
+      ['extra', 1, 'unexpected archive entries'],
     ]) {
-      let triggered = false, stdout = '', stderr = '';
-      // The CLI has collected its input as soon as it reserves the new
-      // directory. Use this boundary, not a machine-dependent sleep.
-      const watcher = watch(dirname(output), (_, entry) => {
-        if (triggered || entry !== 'host' || !existsSync(output)) return;
-        triggered = true;
-        if (action === 'change') writeFileSync(stamp, 'c'.repeat(40) + '\n' + 'b'.repeat(40) + '\n');
-        else if (action === 'extra') writeFileSync(keep, 'unrelated');
-        else child.kill(action);
-      });
-      const child = spawn(process.execPath, [cli, 'export', source, output]);
+      let stdout = '', stderr = '';
+      const child = spawn(process.execPath, ['--import', barrier, cli, 'export', source, output],
+        { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
       child.stdout.on('data', data => { stdout += data; });
       child.stderr.on('data', data => { stderr += data; });
+      const closed = once(child, 'close');
       try {
-        const [code, reason] = await once(child, 'close');
-        assert.equal(triggered, true);
+        // Use private pipes instead of an inotify watch or a timed race.
+        const ready = await Promise.race([once(child.stdio[3], 'data'), closed.then(() => [])]);
+        assert.equal(ready[0]?.toString(), '1', stderr);
+        assert.ok(existsSync(join(output, 'logs', 'steady8x.log')));
+        if (action === 'change') writeFileSync(stamp, 'c'.repeat(40) + '\n' + 'b'.repeat(40) + '\n');
+        else if (action === 'extra') writeFileSync(keep, 'unrelated');
+        else if (action !== 'closed') assert.ok(child.kill(action));
+        child.stdin.end(action === 'closed' ? undefined : '1');
+        const [code, reason] = await closed;
         assert.equal(reason, null);
         assert.equal(code, expected, stderr);
         assert.equal(stdout, '');
@@ -163,7 +165,8 @@ test('Host export rolls back only its own files on cancellation or a change duri
           assert.equal(readFileSync(keep, 'utf8'), 'unrelated');
         } else assert.equal(existsSync(output), false);
       } finally {
-        watcher.close();
+        if (!child.stdin.writableEnded) child.stdin.end();
+        await closed;
         if (action === 'change') writeFileSync(stamp, original);
       }
     }
