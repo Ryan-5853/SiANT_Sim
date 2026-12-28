@@ -16,6 +16,23 @@ node apps/manager/server.mjs --port 8787
 
 本机访问 [模拟管理台](http://127.0.0.1:8787/)。从另一台电脑查看时可用 `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@server`，如本地端口占用就换第一个端口。服务硬编码监听 127.0.0.1，拒绝非本机 Host、非同源写操作及非同源 WebSocket。只适用于可信单用户主机，未提供局域网身份认证。测试每次独立启动随机回环端口，结束时关闭。浏览器截图生成在 `tests/webui/test-results/`，不纳入 Git。
 
+## UI1 / UI4 · 只读 Host 会话
+
+在 Linux 管理服务启动时选择本机稳态运行目录。浏览器打开 `#/host` 或从导航栏选择「Host 会话」。这个入口独立于 `--feedback`、`--simulation` 和 LAB-01 的五颗模拟设备。未传目录时只显示使用提示。界面没有上传、启动、接管或执行命令的功能。
+
+```sh
+node apps/manager/server.mjs --port 8787 --host-session "$STEADY_RUNTIME"
+node --test --test-concurrency=1 tests/webui/steady-host.test.mjs
+SIANT_WEBUI_HOST_SESSION="$STEADY_RUNTIME" node --test --test-concurrency=1 tests/webui/steady-host.test.mjs
+```
+
+- `$STEADY_RUNTIME` 指向已有的 `logs/`、`cases/` 及核对摘要的共同父目录。只登记 canonical SmolLM2、stream 归一化的固定会话。宿主 C 配对和流水分别为 W4A8 的 `steady4c`、`steady4l`，W8A8 的 `steady8p`、`steady8l`，F32 的 `steadyfp`、`steadyfl`。四个 M7 软件实例共用一组稳态记录。W4A8 RX2 用 `steady4x` 对 `steady4c`，W8A8 RX0 用 `steady8x` 对 `steady8p`。只比较相同映像和配对调度，未出现的会话不列入选择器。
+- 管理端只读固定文件名，不接受 HTTP 路径或从记录中解析外部路径。每 5 秒按文件身份、字节数、修改时间及元数据变化检查。拒绝符号链接、非普通文件及多硬链接。每路日志上限 192 KiB，来源 32 KiB，单段 64 KiB，关闭报告 512 KiB，单份核对记录 48 KiB。不加载固件、权重、原始回读文件或 KV 内容。
+- `GET /api/v1/snapshot` 配置后增加 `host_sessions`。变更通过已有游标推送 `host.observed`，`target_id=null`，按标签、修订号和服务实例重放。记录来源为 `steady_host`，仅返回状态、计数、摘要和来源时间。十分钟未见新位置标记为过期。断线时仅保留上次收到的记录，服务重连后补发或重读，服务停止后清除轮询。模拟设备的状态、占用、告警和写入资格沿用各自来源。
+- 进度读取 `logs/<tag>.begin`、`.log` 与 `cases/<tag>/origin.json`，仅计完整换行记录。第 0 至 4 位为提示，第 4 位开始选词，位置 511 的选择不回送。每 16 步的 `through-NNN/report.json` 逐段核对输入、逻辑帧、KV 摘要和四节点计数。端点 0–3 为节点，128–131 为对应控制端点。工作计数排除 16 个启动帧。无快照时节点计数保持未知，错误或缺失的分段会撤下相关计数。
+- 512 步、32 段和日志结束标记尚需整程 `report.json` 与所有分段绑定、`.end` 及 `.exit` 正常退出才表示完整关闭。核对记录单独读取根目录的 `<tag>-complete.json` 或 M7 已落盘区间内最新的 `<tag>-<步数>.json`。M7 还要求对应 C 整程、位置日志、快照与 C 核对报告的来源和索引一致。只呈现记录涵盖的步数，缺失或冲突时撤下相应结论。动态目录未登记外部信任摘要，未复读二进制，不能替代正式归档的独立数值核验。时钟只描述文件时效，无硬件连接、时序测量、实板验收或部署资格。
+- 无环境变量的测试仅在临时目录构造合成数据，覆盖部分行、过期、元数据缺失、计数冲突、跨路混用、摘要失配、异常退出、断线重放、键盘操作、窄屏与停服。可选真实日志测试要求上述六路 C 已关闭且具备独立核对、`steady4x` 已有完整位置，`steady8x` 可选。Chromium 证据保存在 `tests/webui/test-results/steady-host-{1440,390,c,rx0}.png`，RX0 有记录时才截图。
+
 ## UI1 · 四板五节点
 
 - 集群 LAB-01 全部为合成观测。B01 有两个槽位，另三板各一颗。按整板和节点合并选中集合，基于稳定目标 ID 去重。支持搜索、状态筛选、版本差异、单颗详情、按需刷新和原始字段查询。MCU 03 仅保留历史 REPORT，串口用途未知，禁止自动探测。MCU 04 显示模拟故障。温度、缺失的运行版本如实留空。

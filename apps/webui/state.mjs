@@ -17,6 +17,21 @@ export function applyEvent(snapshot, event) {
     snapshot.cursor = event.cursor;
     return 'updated';
   }
+  if (event.event_type === 'host.observed') {
+    const index = snapshot.host_sessions?.findIndex(row => row.tag === event.payload.tag) ?? -1;
+    const known = snapshot.host_sessions?.[index];
+    if (!known || event.target_id !== null || event.revision !== event.payload.revision ||
+        event.payload.source !== 'steady_host' || event.payload.physical_protocol !== null ||
+        ['mode','precision','schedule','rx','mmio','name','model','norm_policy'].some(k => event.payload[k] !== known[k]) ||
+        event.payload.simulated !== true || event.payload.hardware_verified !== false ||
+        event.payload.deployable !== false || event.payload.timed !== false || event.payload.external_access !== false) {
+      return 'gap';
+    }
+    snapshot.cursor = event.cursor;
+    if (BigInt(event.revision) <= BigInt(snapshot.host_sessions[index].revision)) return 'duplicate';
+    snapshot.host_sessions[index] = event.payload;
+    return 'updated';
+  }
   if (event.event_type === 'job.changed') {
     const index = snapshot.jobs.findIndex(job => job.job_id === event.job_id);
     snapshot.cursor = event.cursor;

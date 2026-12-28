@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>集群总览 · SiANT 模拟管理台</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/host-view.css">
   <link rel="stylesheet" href="/terminal.css">
   <link rel="stylesheet" href="/jobs.css">
   <link rel="stylesheet" href="/configuration.css">
@@ -35,6 +36,7 @@
     </div>
     <button class="nav-page" aria-current="page" id="overview"><svg class="icon"><use href="/icons.svg#pulse"/></svg>集群总览</button>
     <button class="nav-page" id="open-simulation"><svg class="icon"><use href="/icons.svg#chart"/></svg>仿真结果</button>
+    <button class="nav-page" id="open-host"><svg class="icon"><use href="/icons.svg#clock"/></svg>Host 会话</button>
     <button class="nav-page" id="open-feedback"><svg class="icon"><use href="/icons.svg#link"/></svg>生成核查</button>
     <nav id="feedback-nav" aria-label="生成核查目录" hidden>
       <div class="tree-heading">本次核查</div>
@@ -68,6 +70,7 @@
     <button id="open-side" class="mobile" aria-label="展开设备树"><svg class="icon"><use href="/icons.svg#menu"/></svg></button>
     <div class="crumb" id="cluster-crumb"><svg class="icon"><use href="/icons.svg#tree"/></svg> LAB-01 <span>/</span> 计算集群</div>
     <div class="crumb" id="simulation-crumb" hidden><svg class="icon"><use href="/icons.svg#chart"/></svg> <b id="report-owner">siant-sim</b> <span>/</span> 离线报告</div>
+    <div class="crumb" id="host-crumb" hidden><svg class="icon"><use href="/icons.svg#clock"/></svg> Host <span>/</span> 四节点会话</div>
     <div class="crumb" id="feedback-crumb" hidden><svg class="icon"><use href="/icons.svg#link"/></svg> 固件验证 <span>/</span> 生成核查</div>
     <div class="mobile mobile-logo">SiANT</div>
     <div class="sim"><svg class="icon"><use href="/icons.svg#box"/></svg><span id="source">模拟数据</span></div>
@@ -139,6 +142,15 @@
     </div>
     <footer>SiANT-Sim · 模拟管理台 <span id="cursor"></span></footer>
     <div id="notice" role="status" hidden></div>
+  </main>
+  <main id="host-view" hidden>
+    <div class="page-heading">
+      <div><h1>Host 会话</h1><p>四节点软件运行 · 仅观察 · 未接实板</p></div>
+      <label id="host-picker" hidden>运行记录<select id="host-select"></select></label>
+    </div>
+    <p id="host-offline" role="status" hidden></p>
+    <div id="host-content"></div>
+    <footer>独立于模拟设备与调试通路 <span id="host-revision"></span></footer>
   </main>
   <main id="feedback-view" hidden>
     <div class="page-heading">

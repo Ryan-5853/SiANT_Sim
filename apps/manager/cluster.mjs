@@ -229,6 +229,7 @@ export class Cluster extends EventEmitter {
       server_time_ms: this.clock(), inventory_revision: this.revision,
       cluster_id: 'LAB-01', boards: this.boards, targets: [...this.targets.values()],
       routers: this.routers, jobs: this.jobs,
+      ...(this.host_sessions && { host_sessions: this.host_sessions }),
     });
   }
 }

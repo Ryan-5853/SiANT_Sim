@@ -1,6 +1,7 @@
 import { applyEvent, fresh, selectedIds, stateOf, uartBlock, versionState } from './state.mjs';
 import { Terminal } from './terminal.mjs';
 import { Jobs } from './jobs.mjs';
+import { showHost } from './host-view.mjs';
 import { Configuration } from './configuration.mjs';
 import { showFeedback } from './feedback.mjs';
 import { showSimulation } from './simulation.mjs';
@@ -71,6 +72,7 @@ function setConnection(connected, message = '') {
   $('#warning').hidden = !message;
   text($('#warning'), message);
   if (snapshot) {
+    if (!$('#host-view').hidden) showHost(snapshot, connected, now());
     terminal.connection(snapshot, connected);
     // Connection transitions invalidate live ownership even while a tab's
     // animation frames are suspended. Keep dated observations visible.
@@ -408,6 +410,7 @@ function requestDraw() {
 
 function draw() {
   if (!snapshot) return;
+  if (!$('#host-view').hidden) return showHost(snapshot, online, now());
   const counts = { all: snapshot.targets.length };
   const query = $('#query').value.toLowerCase().trim();
   const filter = $('#filter').value;
@@ -455,10 +458,10 @@ function draw() {
 }
 
 $('#overview').onclick = () => {
-  if (['#/simulation', '#/feedback'].includes(location.hash)) location.hash = '/';
+  if (['#/simulation', '#/feedback', '#/host'].includes(location.hash)) location.hash = '/';
   else { drawer(false); clearFilters(); window.scrollTo(0, 0); }
 };
-for (const page of ['simulation', 'feedback']) {
+for (const page of ['simulation', 'feedback', 'host']) {
   $('#open-' + page).onclick = () => {
     drawer(false);
     if (location.hash === '#/' + page) window.scrollTo(0, 0);
@@ -502,19 +505,21 @@ function navigate() {
   if (modal) return modal.addEventListener('close', navigate, { once: true });
   const feedback = location.hash === '#/feedback';
   const simulation = location.hash === '#/simulation';
+  const host = location.hash === '#/host';
   const report = feedback || simulation;
   drawer(false);
   window.scrollTo(0, 0);
-  document.title = (feedback ? '生成核查' : simulation ? '仿真结果' : '集群总览') + ' · SiANT 模拟管理台';
-  for (const id of ['#tree', '#side > .tree-heading', '#cluster-crumb', '#cluster-view']) $(id).hidden = report;
+  document.title = (host ? 'Host 会话' : feedback ? '生成核查' : simulation ? '仿真结果' : '集群总览') + ' · SiANT 模拟管理台';
+  for (const id of ['#tree', '#side > .tree-heading', '#cluster-crumb', '#cluster-view']) $(id).hidden = report || host;
+  for (const id of ['#host-view', '#host-crumb']) $(id).hidden = !host;
   for (const id of ['#simulation-view', '#simulation-crumb']) $(id).hidden = !simulation;
   for (const id of ['#feedback-view', '#feedback-crumb']) $(id).hidden = !feedback;
   $('#simulation-nav').hidden = $('#feedback-nav').hidden = true;
   for (const button of document.querySelectorAll('.nav-page')) button.removeAttribute('aria-current');
-  $(feedback ? '#open-feedback' : simulation ? '#open-simulation' : '#overview').setAttribute('aria-current', 'page');
-  $('#open-side').setAttribute('aria-label', report ? '展开导航' : '展开设备树');
-  text($('#source'), feedback ? '归档 · 只读' : simulation ? '仿真 · 只读' : '模拟数据');
-  text($('#side-source'), feedback ? '固件 · 软件模拟' : simulation ? 'siant-sim · 合成参数' : '模拟环境 · LAB-01');
+  $(host ? '#open-host' : feedback ? '#open-feedback' : simulation ? '#open-simulation' : '#overview').setAttribute('aria-current', 'page');
+  $('#open-side').setAttribute('aria-label', report || host ? '展开导航' : '展开设备树');
+  text($('#source'), host ? 'Host · 只读' : feedback ? '归档 · 只读' : simulation ? '仿真 · 只读' : '模拟数据');
+  text($('#side-source'), host ? 'Host · 软件模拟' : feedback ? '固件 · 软件模拟' : simulation ? 'siant-sim · 合成参数' : '模拟环境 · LAB-01');
   clearInterval(redraw);
   if (report) {
     audit.close();

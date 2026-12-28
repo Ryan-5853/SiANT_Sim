@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { eventStream } from './events.mjs';
 import { Cluster, Problem } from './cluster.mjs';
+import { SteadyHost } from './steady-host.mjs';
 import { Arbiter } from './debug/arbiter.mjs';
 import { Queue } from './jobs/queue.mjs';
 import { Journal, defaultJournal } from './jobs/journal.mjs';
@@ -16,6 +17,7 @@ import { parseObject } from './report-files.mjs';
 
 const routes = new Map([
   ['/', 'index.html'], ['/style.css', 'style.css'], ['/app.mjs', 'app.mjs'],
+  ['/host-view.mjs', 'host-view.mjs'], ['/host-view.css', 'host-view.css'],
   ['/state.mjs', 'state.mjs'], ['/icons.svg', 'icons.svg'],
   ['/terminal.mjs', 'terminal.mjs'], ['/terminal.css', 'terminal.css'],
   ['/jobs.mjs', 'jobs.mjs'], ['/jobs.css', 'jobs.css'],
@@ -69,11 +71,12 @@ async function body(req, limit = 8192) {
 
 export function createManager({
   cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation, cubeReport,
-  cubeRoot, cubeRunner, cubeClocks, feedback,
+  cubeRoot, cubeRunner, cubeClocks, feedback, hostSession, hostPollMs = 5000,
 } = {}) {
   const reports = openSimulation(simulation);
   const archive = openFeedback(feedback);
   const cube = loadCubeReport(cubeReport, cubeClocks);
+  const steady = hostSession === undefined ? null : new SteadyHost(hostSession, cluster);
   const previews = new PreviewService();
   const builds = new CubeBuilds(cube, previews, cluster.serviceId, cubeRoot, cubeRunner);
   const db = journal ?? new Journal();
@@ -228,7 +231,7 @@ export function createManager({
     socket.on('close', () => connections.delete(socket));
   });
   const stream = eventStream(server, cluster, router, local);
-  let timer, poll, stages, heartbeat;
+  let timer, poll, stages, heartbeat, observe;
   return {
     server, cluster, router, queue,
     async start(port = 8787) {
@@ -237,6 +240,7 @@ export function createManager({
         server.listen(port, '127.0.0.1', resolve);
       });
       heartbeat = setInterval(stream.heartbeat, heartbeatMs);
+      if (steady) observe = setInterval(() => steady.poll(), hostPollMs);
       if (tickMs) {
         timer = setInterval(() => cluster.hostTick(), tickMs);
         stages = setInterval(() => queue.tick(), stageMs);
@@ -252,6 +256,7 @@ export function createManager({
       clearInterval(poll);
       clearInterval(stages);
       clearInterval(heartbeat);
+      clearInterval(observe);
       previews.close();
       router.close();
       queue.db.close();
@@ -267,14 +272,14 @@ export function createManager({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: '8787' }, simulation: { type: 'string' }, 'cubemx-report': { type: 'string' },
-    feedback: { type: 'string' }, 'cubemx-root': { type: 'string' }, 'cubemx-clocks': { type: 'string' },
+    'host-session': { type: 'string' }, feedback: { type: 'string' }, 'cubemx-root': { type: 'string' }, 'cubemx-clocks': { type: 'string' },
   } });
   if (!/^\d{1,5}$/.test(values.port) || Number(values.port) > 65535) {
     throw new Error('端口范围为 0–65535，0 表示自动选择');
   }
   const manager = createManager({
     journal: defaultJournal(), simulation: values.simulation, feedback: values.feedback, cubeReport: values['cubemx-report'],
-    cubeRoot: values['cubemx-root'], cubeClocks: values['cubemx-clocks'],
+    hostSession: values['host-session'], cubeRoot: values['cubemx-root'], cubeClocks: values['cubemx-clocks'],
   });
   console.log('SiANT 模拟管理服务', await manager.start(Number(values.port)));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => manager.stop());
