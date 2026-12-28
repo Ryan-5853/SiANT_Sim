@@ -127,6 +127,16 @@ def run(args):
     print(summary["ctest_passed"], "CTest tests passed,", output/"acceptance.json")
 
 
+def check_interpreter(inventory):
+    """Record the interpreter supplied to CMake, keeping explicit model environments separate."""
+    rows = [entry for entry in inventory["tests"] if entry["name"] == "p1.fill"]
+    require(len(rows) == 1 and rows[0].get("command"), "p1.fill interpreter missing")
+    # Preserve a virtualenv path. Matching the target inode alone would conflate venvs.
+    chosen = os.path.abspath(sys.executable)
+    require(os.path.abspath(rows[0]["command"][0]) == chosen, "unexpected CTest interpreter")
+    return dict(executable=chosen, version=sys.version.split()[0])
+
+
 def execute(args, output, work, ui):
     preset = args.preset
     src, build, archive = work/"source", work/"build", work/"source.tar"
@@ -153,7 +163,7 @@ def execute(args, output, work, ui):
     summary = dict(schema_version=1, revision=head, source_sha256=digest(archive), preset=preset,
                    laboratory=bool(args.assets), cubemx_rebuild=args.rebuild, measured_hardware=False,
                    flashed=False, deployable=False)
-    flags = ["-DSIANT_REVISION="+head[:12]]
+    flags = ["-DSIANT_REVISION="+head[:12], "-DPython3_EXECUTABLE:FILEPATH="+os.path.abspath(sys.executable)]
     if args.assets:
         default = src/"configs/acceptance/linux-lab.json"
         profile = args.inputs or default
@@ -183,6 +193,7 @@ def execute(args, output, work, ui):
     cli = ["ctest", "--test-dir", build]
     step("inventory", [*cli, "--show-only=json-v1"])
     tests = json.loads((output/"inventory.log").read_bytes())
+    summary["python"] = check_interpreter(tests)
     if args.assets:
         names = {r["name"] for r in tests["tests"]}
         required = {"integration.board_suite", "integration.cubemx_bind", "integration.arm_replay",
@@ -216,6 +227,10 @@ def execute(args, output, work, ui):
                     "integration.quality_restore_guards", "integration.quality_restore",
                     "integration.sampling_guards", "integration.sampling_history", "integration.sampling_runs",
                     "integration.quality_guards", "integration.quality_archive", "integration.quality_replay",
+                    "p5.quant_probe", "integration.quant_projection_guards", "integration.quant_projection",
+                    "integration.qwen_staging", "integration.decoder_compact_guards",
+                    "integration.decoder_history_guards", "integration.decoder_digest_archive",
+                    "integration.decoder_digest_replay",
                     "integration.ordered_replay",
                     "integration.double_archive", "integration.double_replay",
                     "integration.native_report", "integration.native_capture", "integration.native_witness",

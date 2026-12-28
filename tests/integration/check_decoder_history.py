@@ -138,7 +138,20 @@ def check_case(name, previous, reports, ledgers, revision):
     return rows
 
 
+def archived(folder, pin):
+    index = json.loads(small(folder/"index.json", pin), object_pairs_hook=unique)
+    expected = {f"{case}/{file}" for case in CASES for file in ("suite.json", "metrics.csv")}
+    require(index["schema"] == "siant-decoder-digest-history-1"
+            and index["measured_hardware"] is False and index["frame_replayable"] is False
+            and set(index["files"]) == expected, "compact index")
+    for name in sorted(expected):
+        raw = small(folder/name)
+        require(hashlib.sha256(raw).hexdigest() == index["files"][name], f"archive mismatch: {name}")
+    return index["receipt"]
+
+
 def verify(args, folder):
+    reference = archived(folder, args.archive_sha256) if args.archive_sha256 else None
     rows = []
     for name, (images, precisions, *_) in CASES.items():
         output = folder/name
@@ -155,6 +168,10 @@ def verify(args, folder):
                    ordered_elements=sum(r.get("elements", 0) for r in rows),
                    batches=sum(r["batch_count"] for r in rows), bytes=sum(r["batches_bytes"] for r in rows),
                    measured_hardware=False, native_f32_checked=False)
+    if reference is not None:
+        # The archived receipt describes the original full scan, even in reports-only mode.
+        require(encode(reference) == encode(dict(receipt, archived_ledgers_scanned=True)),
+                "archive receipt mismatch")
     print(json.dumps(receipt, sort_keys=True))
 
 
@@ -167,7 +184,10 @@ def main():
     parser.add_argument("--models", type=Path)
     parser.add_argument("--ledgers", action="store_true", help="also stream historical batches and validations")
     parser.add_argument("--revision", help="require the exact build revision")
+    parser.add_argument("--archive-sha256", help="also check a published index, file list and build receipt")
     args = parser.parse_args()
+    if args.archive_sha256 is not None and (not args.reports or len(args.archive_sha256) != 64):
+        parser.error("--archive-sha256 needs a SHA-256 pin and --reports")
     if bool(args.simulator) != bool(args.models):
         parser.error("supply --models together with --simulator")
     try:

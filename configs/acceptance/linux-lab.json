@@ -5,6 +5,7 @@
     "CONTEXT_FORCED_DIR": "runs/d4273f8/contexts",
     "CONTEXT_GREEDY_DIR": "runs/53155b3/greedy",
     "CONTEXT_TEACHER": "runs/93ac969/teacher.json",
+    "DECODER_DIGEST_DIR": "runs/04fc1c4/compact",
     "DESIGN_DIR": "runs/122044e/extended",
     "DOUBLE_REPORT": "runs/d5-double-512/double.json",
     "F32_NUMERIC": "runs/resume-20261227/numeric",

@@ -29,6 +29,16 @@ class Receipts(unittest.TestCase):
         self.inventory = dict(tests=[dict(name=n) for n in ("host", "webui.offline")])
         self.xml = self.receipt()
 
+    def test_inventory_python(self):
+        row = dict(name="p1.fill", command=[sys.executable, "cli.py"])
+        model = dict(name="p5.reference_decoder", command=["/other/model/python"])
+        result = acceptance.check_interpreter({"tests": [row, model]})
+        self.assertEqual(Path(result["executable"]), Path(sys.executable).absolute())
+        self.assertEqual(result["version"], sys.version.split()[0])
+        for entries in ([row, row], [model], [dict(row, command=[])], [dict(row, command=model["command"])]):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                acceptance.check_interpreter({"tests": entries})
+
     def test_names(self):
         self.assertEqual(acceptance.reconcile(self.inventory, self.xml, True)["node"]["pass"], 3)
         with self.assertRaises(ValueError):

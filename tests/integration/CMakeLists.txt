@@ -397,6 +397,54 @@ if(SIANT_F32_NUMERIC)
     set_tests_properties(integration.f32_witness PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 90)
 endif()
 
+# The lightweight checks use only the interpreter's standard library.
+foreach(case IN ITEMS decoder_compact decoder_history)
+    add_test(NAME integration.${case}_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_${case}.py")
+    set_tests_properties(integration.${case}_guards PROPERTIES LABELS "p5;p6;integration;offline" TIMEOUT 60)
+endforeach()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME integration.qwen_staging
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_qwen_context_staged.py")
+    set_tests_properties(integration.qwen_staging PROPERTIES LABELS "p6;integration;offline" TIMEOUT 60)
+    # The scalar diagnostics deliberately use the same system expf as the ordered CPU.
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -IBS -c "import ctypes; ctypes.CDLL('libm.so.6').expf"
+        RESULT_VARIABLE has_math_library ERROR_QUIET)
+    if(has_math_library EQUAL 0)
+        add_test(NAME integration.quant_projection_guards
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_quantized_projection.py")
+        set_tests_properties(integration.quant_projection_guards PROPERTIES LABELS "p5;integration;offline" TIMEOUT 45)
+        if(SIANT_MODEL_DIR)
+            add_test(NAME integration.quant_projection
+                COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_quantized_projection.py"
+                    --models "${SIANT_MODEL_DIR}" --probe "$<TARGET_FILE:siant-quant-probe>")
+            set_tests_properties(integration.quant_projection PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 180)
+        endif()
+    endif()
+endif()
+
+set(SIANT_DECODER_DIGEST_DIR "" CACHE PATH "Optional compact decoder archive from 04fc1c4")
+if(SIANT_DECODER_DIGEST_DIR)
+    if(NOT SIANT_FEEDBACK_RUNS)
+        message(FATAL_ERROR "SIANT_DECODER_DIGEST_DIR needs SIANT_FEEDBACK_RUNS for the original ledgers")
+    endif()
+    add_test(NAME integration.decoder_digest_archive
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_decoder_history.py"
+            --reports "${SIANT_DECODER_DIGEST_DIR}" --history "${SIANT_FEEDBACK_RUNS}/d4273f8"
+            --archive-sha256 "511756bc38bf5c7fa9575a371b5641701961ee257ab485ccd8ed5df61664069a" --revision 04fc1c4b79c1 --ledgers)
+    set_tests_properties(integration.decoder_digest_archive PROPERTIES LABELS "p5;p6;integration;model-assets"
+        TIMEOUT 300 RUN_SERIAL TRUE)
+    if(SIANT_REFERENCE_PYTHON AND SIANT_QUALITY_MODELS)
+        add_test(NAME integration.decoder_digest_replay
+            COMMAND "${SIANT_REFERENCE_PYTHON}" -IBS "${suite}/check_decoder_history.py"
+                --history "${SIANT_FEEDBACK_RUNS}/d4273f8" --models "${SIANT_QUALITY_MODELS}"
+                --simulator "${simulator}" --revision "${SIANT_REVISION}")
+        set_tests_properties(integration.decoder_digest_replay PROPERTIES LABELS "p5;p6;integration;model-assets"
+            ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;TOKENIZERS_PARALLELISM=false"
+            TIMEOUT 2400 RUN_SERIAL TRUE)
+    endif()
+endif()
+
 if(SIANT_REFERENCE_PYTHON)
     set(sampling "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/test_smollm2_run.py")
     set(sampling_env "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;TOKENIZERS_PARALLELISM=false")
