@@ -2,11 +2,13 @@
 from copy import deepcopy
 from pathlib import Path
 import json
+import math
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -118,6 +120,43 @@ class StreamTiming(unittest.TestCase):
             damaged[part][k]=v
             with self.assertRaises(ValueError):
                 timing.check_page(page,None,rows,damaged)
+
+    @staticmethod
+    def utilization(cpu, uart, dma):
+        # A single interval, with all lane counters in integral nanoseconds.
+        row = dict.fromkeys(timing.COUNTS, 0)
+        row.update(position=0, start_ns=0, end_ns=70, nodes=[])
+        for c, u, d in zip(cpu, uart, dma, strict=True):
+            node = dict.fromkeys(timing.BY_NODE, 0)
+            node.update(cpu_busy_ns=c, uart_busy_ns=u, dma_busy_ns=d)
+            row["nodes"].append(node)
+        return timing.summarize([row])
+
+    def test_ordered_utilization(self):
+        # Same total for CPU and UART. Ordered binary64 additions give
+        # distinct means. DMA finishes two representable values below 1/4.
+        result = self.utilization([7,7,7,21], [21,7,7,7], [10,40,10,10])
+        self.assertEqual(result["cpu_utilization_mean"].hex(), "0x1.3333333333334p-3")
+        self.assertEqual(result["uart_utilization_mean"].hex(), "0x1.3333333333333p-3")
+        self.assertEqual(result["dma_utilization_mean"].hex(), "0x1.ffffffffffffep-3")
+        self.assertEqual(result["dma_utilization_peak"], 4/7)
+        edges = self.utilization([0]*4, [70]*4, [70,0,70,0])
+        for lane, expected in (("cpu",0.0), ("uart",1.0), ("dma",0.5)):
+            self.assertEqual(edges[lane+"_utilization_mean"], expected)
+
+    def test_reject_one_ulp_change(self):
+        # Supply only the recomputed point. Exercise the real summary reader
+        # and --check comparison without a model or an archived experiment.
+        point = self.utilization([7,7,7,21], [21,7,7,7], [10,40,10,10])
+        result = {"points": {"fixture": point}}
+        altered = deepcopy(result)
+        altered["points"]["fixture"]["cpu_utilization_mean"] = math.nextafter(
+            point["cpu_utilization_mean"], 0.0)
+        timing.write(self.folder/"summary.json", altered)
+        args = ["stream_timing.py", "--check", str(self.folder), "--plans-sha256", "a"*64]
+        with patch.object(timing, "report", return_value=result), patch.object(sys, "argv", args):
+            with self.assertRaisesRegex(ValueError, "changed summary"):
+                timing.main()
 
     def test_timing_boundary(self):
         rows=[]

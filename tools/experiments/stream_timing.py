@@ -239,7 +239,12 @@ def summarize(rows):
                   window_occupancy_fraction=result["window_total_ns"]/(duration*WINDOWS))
     for lane in ("cpu", "dma", "uart"):
         key = lane+"_utilization"
-        result[key+"_mean"] = sum(node[key] for node in nodes)/4
+        # Frozen reports add the four binary64 ratios from node 0 to 3.
+        # Python 3.12+ sum() can round differently via compensated summation.
+        total = 0.0
+        for node in nodes:
+            total += node[key]
+        result[key+"_mean"] = total/4
         result[key+"_peak"] = max(node[key] for node in nodes)
     return result
 

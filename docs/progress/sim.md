@@ -600,6 +600,22 @@ python3 -B tools/experiments/stream_timing.py --plans-sha256 "$digest" --check r
 
 Release 的 `p6.stream_timing`、`p6.feedback_stream` 和 `p6.ospi_sensitivity` 通过。Debug 开启 ASan、UBSan 后通过 `p6.stream_timing` 及 16 位置证据检查。另在 16 位置样本副本注入 17 个错误，均被拒绝。12 组完整档案通过 `p6.stream_timing_evidence`。单核 Linux 正式生成耗时 2,395.07 秒，最大常驻内存 151,628 KiB，结果目录共 12,574,172 B。
 
+### P6 四节点利用率的跨版本复算
+
+使用 `runs/f5277be/timing` 的同一份冻结输入时，Python 3.10.12 可以复验原摘要。3.12.13 和 3.13.12 的浮点 `sum` 在四节点利用率均值上产生相同的 140 处差异，其中 CPU 54 处、UART 51 处、DMA 35 处。138 处相差 1 个浮点末位，2 处 DMA 均值相差 2 个末位，其他字段完全一致。
+
+现在先用各节点整数忙时除以同一统计区间时长，再从正零开始按节点 0、1、2、3 依次做 binary64 加法，最后除以 4，保持原档案的舍入顺序。短测用 70 ns 区间和忙时 `[7,7,7,21]`、`[21,7,7,7]` 覆盖总量相同、顺序不同而均值相差 1 个末位的情形，并覆盖全闲、满载和 `[10,40,10,10]` 的两步偏差。
+
+Linux Release 的 `p6.stream_timing`、`p6.stream_timing_evidence` 在以上三版解释器各通过 2/2。每版从 12 份结果重建的完整摘要含末尾换行，字节及 SHA-256 均与上文相同。临时副本只把 F32、paired、52 MB/s 全序列 CPU 均值向下改一个末位，三个版本的 `--check` 均返回 2 并报告 `changed summary`。未重跑模型，未变更原归档中的生成器摘要、计划或精确比对规则。
+
+```bash
+set -e
+digest=2797ba59470d69fab3128b5a2cb789984bd0b5ec00b663ed1a4c4dac9d323cd6
+for py in python3.10 python3.12 python3.13; do
+    "$py" -B tools/experiments/stream_timing.py --plans-sha256 "$digest" --check runs/f5277be/timing
+done
+```
+
 ## D5 长序列有序 F32 与原生框架对照
 
 [诊断工具](../../tools/reference/smollm2_long.py)使用锁定的 SmolLM2-135M、Transformers 4.52.4 和 PyTorch 2.8.0+cpu。所有坐标从零起算。v0.1 内核、原始参考与判据保持不变。对每个有限 binary32 值，先转为 binary64，再比较原生值和有序值的绝对差是否超过 `0.0001 + 0.001 × abs(有序值)`。下列四组的 `numeric_valid` 均为 false。
