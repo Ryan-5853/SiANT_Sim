@@ -308,6 +308,7 @@ def execute(args, output, work, ui):
                     "integration.wave_archive", "integration.wave_replay",
                     "integration.sequential_guards", "integration.sequential_archive", "integration.sequential_replay",
                     "integration.quality_restore_guards", "integration.quality_restore",
+                    "integration.delivery_guards",
                     "integration.rebuild_cleanup", "integration.layer24_guards", "integration.layer24_replay",
                     "integration.generation_replay_guards", "integration.generation_replay",
                     "integration.native_phase_guards", "integration.native_phase_inputs", "integration.native_phases",

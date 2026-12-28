@@ -65,15 +65,11 @@ def receipts(home, matrix, revision, archive_sha):
         copy_plain(path, home/"acceptance"/name)
 
 
-def assemble(home, assets, matrix, host):
-    pins = ev.trusted()
-    runs = assets/"runs"
+def stage_inputs(home, runs, suite, host, revision, pins):
+    """Assemble the same complete, compact evidence for CTest and publication."""
     legacy = runs/qa.BASE[:7]/"deliverables"/(LABEL+qa.BASE[:7])
     generation = runs/ev.GENERATION
-    suite = assets/"out/st/h723ze-suite-v3"
     _, manifest = ev.host_files(host, pins["host"])
-    revision, archive_sha = snapshot(ev.SOURCE, home)
-    receipts(home, matrix, revision, archive_sha)
     for name, pin in qa.BOARD.items():
         copy_plain(ev.checked(legacy/name, pin), home/"board"/name)
     # Assemble only under the private release work tree. The destination becomes
@@ -86,6 +82,15 @@ def assemble(home, assets, matrix, host):
     (home/"offline").rmdir()
     ev.supplement(home/"evidence", runs, legacy/"evidence/runs", generation, suite, pins["generation"])
     ev.copy_pinned(host, home/"evidence/host", manifest)
+
+
+def assemble(home, assets, matrix, host):
+    pins = ev.trusted()
+    runs = assets/"runs"
+    suite = assets/"out/st/h723ze-suite-v3"
+    revision, archive_sha = snapshot(ev.SOURCE, home)
+    receipts(home, matrix, revision, archive_sha)
+    stage_inputs(home, runs, suite, host, revision, pins)
     info = verify.describe(home, revision, archive_sha, git=False, manager=False)
     collect.write_new(home/"metadata.json", (json.dumps(info, sort_keys=True, indent=2)+"\n").encode())
     collect.write_new(home/"README.md", verify.readme(info))
