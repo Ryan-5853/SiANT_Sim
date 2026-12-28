@@ -180,6 +180,16 @@ def host_files(directory, pin):
     return doc, pins
 
 
+def snapshots(parent, tag, receipt):
+    """Require the same ordered 32 reports in the final and independent records."""
+    rows = []
+    for start in range(0, 512, 16):
+        name = f"through-{start+15:03d}"
+        rows.append(dict(folder=name, past=start, count=16, report_sha256=digest(parent/name/"report.json")))
+    require(identical(receipt["snapshots"], rows) and
+            identical(qa.read(parent/"report.json")["snapshots"], rows), f"Host snapshots {tag}")
+
+
 def check_session(host, tag, data, full):
     """Validate the declared Host session against its independent post-run check."""
     if tag in SESSIONS:
@@ -192,6 +202,7 @@ def check_session(host, tag, data, full):
     receipt = host/(tag+"-complete.json")
     raw = qa.read(checked(receipt, data["review_sha256"]))
     parent = host/"cases"/tag
+    snapshots(parent, tag, raw)
     report = digest(parent/"report.json")
     origin = digest(parent/"origin.json")
     common = dict(positions=512, generated=508, verified_binary32=75300864,

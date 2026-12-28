@@ -193,6 +193,29 @@ class Evidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unreleased review"):
             ev.validate_review(self.a, "3"*40, "2"*64)
 
+    def test_host_snapshots(self):
+        pages = []
+        for i in range(32):
+            name = f"through-{16*i+15:03d}"
+            (self.a/name).mkdir()
+            report = self.a/name/"report.json"
+            report.write_bytes(str(i).encode())
+            pages.append(dict(folder=name, past=16*i, count=16, report_sha256=rc.digest(report)))
+        emit = lambda rows: (self.a/"report.json").write_text(json.dumps(dict(snapshots=rows)))
+        check = lambda rows: ev.snapshots(self.a, "unit", {"snapshots": rows})
+        emit(pages)
+        check(pages)
+        for bad in (pages[:-1], pages + pages[:1], pages[::-1], [{**pages[0], "past": False}, *pages[1:]]):
+            with self.assertRaisesRegex(ValueError, "Host snapshots"):
+                check(bad)
+            emit(bad)
+            with self.assertRaisesRegex(ValueError, "Host snapshots"):
+                check(pages)
+            emit(pages)
+        (self.a/"through-511/report.json").write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "Host snapshots"):
+            check(pages)
+
     def test_unfinished_host(self):
         doc = dict(schema="siant-host-archive-v1", simulated=True, hardware_verified=False,
                    timed=False, deployable=False, files={}, sessions={})

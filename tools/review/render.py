@@ -668,6 +668,9 @@ def sampling_records(runs):
 
         record, summary = checked("reference-check"), checked("summary")
         exp = checked("manifest")["experiment"]
+        original = read(folder/"generation"/(name+".json"), index[name+".json"])
+        require("norm_policy" not in original and exp == {**original, "norm_policy": "stream"},
+                "sampling experiment and historical manifest differ")
         require(exp["precision"] == "w8a8" and exp["mode"] == "full" and exp["sampling"] == "greedy", "sampling mode")
         fixed = exp["prompt_ids"] + exp["forced_ids"]
         select = record["run_adapter"]
