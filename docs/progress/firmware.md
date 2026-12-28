@@ -1376,3 +1376,40 @@ python3 -I -B -S tests/firmware/test_routes_exact.py \
 ```
 
 `$routes` 为原始路由检查的两份 JSON 所在目录。设置 `SIANT_FW_ST_ROOT`、`SIANT_H723_SUITE` 和 `SIANT_FW_UNICORN_WHEEL` 即可运行独立 CTest `firmware.routes_exact`。该测试沿用 Linux 归档并在本地私有目录编译和执行模型，不重新启动 CubeMX。结论仅适用于指定归档、固定实验接线和合成 MMIO。
+
+### v3 与自动启动测试 ELF 的完整地址核对
+
+`tests/firmware/test_image_audit.py` 用 Linux 本地工具和锁定来源重建 v3 的八个工程，逐一核对项目报告和 ELF、MAP、BIN、HEX 的同格式原件。另在临时目录按 `5fe02d5` 的方案重链 RX0、RX2 两个 `auto19` 测试 ELF。只比较静态数据，未启动 CPU、CubeMX 或任何设备。自动启动测试只生成临时 ELF 和 MAP，无 BIN、HEX 或下发包。两个 ELF 的哈希须与前文实际运行时相同。
+
+`tests/firmware/h723_image.py` 解析每个非空分配节、每条 PT_LOAD、启动符号、向量、构造表和 GNU MAP。链接器标明的 512 KiB Flash 上界为 `0x08080000`，右边界不含在内。`.data` 在 Flash 的装载地址和 DTCM 的运行地址分别记账。NOLOAD 节与栈只占运行空间。核对实际拷贝、清零起点和终点，允许清零区覆盖 `.data` 与 `.bss` 之间已确认的对齐缝隙。链接器的 `._user_heap_stack` 是空间预留。取对齐后的 `_end` 加 512 B 得到堆末端，按实际 MSP 和保留长度求出栈底，二者之差为表内余量。自动启动 ELF 无堆，单设 `.stack`。
+
+| 同一配置的 RX0、RX2 | 每镜像分配节 | Flash 首地址至末端跨度 B | 清零起点到 BSS 起点 B | 堆前对齐 B | DTCM 余量 B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CubeMX HAL | 9 | 16,748 | 0 | 4 | 129,096 |
+| CubeMX HAL 加 OSPI | 9 | 19,384 | 0 | 4 | 128,896 |
+| HAL 命令 | 14 | 23,032 | 12 | 0 | 11,936 |
+| HAL RAM 自检 | 14 | 35,060 | 4 | 0 | 11,424 |
+| 自动启动测试 | 12 | 42,620 | 0 | 0 | 11,256 |
+
+前两行是生成器原工程，各留 1 KiB 栈，尚未分配本地池。后三行各留 16 KiB 栈、96 KiB DTCM 池、256 KiB AXI 池、45,056 B 有效位图及 SRAM2 的 2,048 B 接收和 64 B 发送区。AXI 和 SRAM2 的尾部分别余 20,480 和 14,272 B。这些为链接预算，不反映运行时最坏栈深或授权上线条件。
+
+#### 稀疏 HEX 和连续 BIN
+
+两份 HAL RAM 自检的向量表结束于 `0x080002cc`，代码因 8 B 对齐从 `0x080002d0` 开始。BIN 和对应 PT_LOAD 在中间的四个地址填零，HEX 未列这四个地址。两者在全部 35,056 个有效节字节上一致，若缺省字节保持 `0xff`，在 35,060 B 范围内复算的 SHA-256 与 BIN 不同。报告在 `exports.sparse_addresses`、`bin_sha256`、`if_missing_stayed_ff_sha256` 分别记录地址和两种口径的摘要。其余六份标准制品没有此类空洞。
+
+自动启动测试在向量表和代码间保留 308 B，测试返回哨兵另占 Flash 顶部 4 B，合计可用尾部 481,664 B。此测试仅对 ELF 作布局检查，不推定烧录器对未列地址的实际行为。
+
+已有 FW3 `rehearse` 只接纳锁定的原生工程。原生预检要求 HEX 映射与 ELF 非空装载字节一致，连续 BIN 的整段擦除扇区必须与 ELF 擦除扇区完全一致。保护判定覆盖整扇区，模拟写入和读回按完整 BIN 进行。已从 v3 同期的 native 原档核对命令和 RAM 自检，分别为 4,736 和 18,216 个连续字节，都只占第 0 扇区。没有把 HAL RAM 的四字节空洞当作原生项目授权或真实读回证据。
+
+#### 重建和反例
+
+```sh
+python3 -I -B -S tests/firmware/test_image_audit.py \
+  --st-root "$st" --suite "$suite" --output "$b/images"
+python3 -I -B -S tests/firmware/test_image_audit.py \
+  --st-root "$st" --suite "$suite" --verify "$b/images"
+```
+
+设定 `SIANT_FW_ST_ROOT` 和 `SIANT_H723_SUITE` 可运行 `firmware.image_audit`。复建只输出 `summary.json` 和 `evidence.json`。测试用已确认的 GNU Arm 10.3.1、GNU ld 2.38 和 Linux v3 文件，工具、链接布局或测试插入点变化须重新核对。保留原有的 `board_suite` 比对入口与报告，独立测试不改变装载、授权或模拟运行路径。
+
+本次 10 个镜像、116 个非空分配节通过。对字节副本注入 316 项错误，包含额外分配、重复符号、BSS 错位、重叠、异常 PT_LOAD 标志和空洞处理等，均得到预期诊断。另用两条自动启动路线各自完全相同的一组对象重链，先确认成功镜像逐字节一致，再分别在向量、代码、DTCM 池、DTCM 系统区、栈、AXI 和 SRAM2 区补足余量并额外加 1 B。14 次 GNU ld 失败均明确指示对应区超出 1 B。第二次在新临时目录重建，报告逐字节一致。

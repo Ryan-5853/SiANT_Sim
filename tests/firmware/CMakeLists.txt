@@ -99,6 +99,13 @@ if(SIANT_FW_TINY_TAPES)
 endif()
 set(SIANT_H723_SUITE "" CACHE PATH "Optional complete eight-project Linux HAL archive")
 set(SIANT_FW_UNICORN_WHEEL "" CACHE FILEPATH "Pinned Unicorn 2.1.4 CPython Linux x86-64 wheel")
+if(SIANT_FW_ST_ROOT AND SIANT_H723_SUITE)
+  add_test(NAME firmware.image_audit COMMAND "${Python3_EXECUTABLE}" -I -B -S
+           "${CMAKE_CURRENT_SOURCE_DIR}/test_image_audit.py"
+           --st-root "${SIANT_FW_ST_ROOT}" --suite "${SIANT_H723_SUITE}")
+  set_tests_properties(firmware.image_audit PROPERTIES LABELS "firmware;offline;fw-build;fw-st;fw-cubemx;fw-memory"
+                       TIMEOUT 420 RUN_SERIAL TRUE ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
+endif()
 if(SIANT_FW_UNICORN_WHEEL)
   set(siant_route_extras "")
   set(siant_route_labels "firmware;offline;fw-build;fw-boot;fw-uart")
