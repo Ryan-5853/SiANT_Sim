@@ -4,6 +4,12 @@ set(compute_drivers --driver "$<TARGET_FILE:siant-compute-test>")
 set(simulator "${CMAKE_BINARY_DIR}/bin/siant-sim")
 set(suite "${CMAKE_CURRENT_SOURCE_DIR}")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME integration.offline_review_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_offline_review.py")
+    set_tests_properties(integration.offline_review_guards PROPERTIES LABELS "integration;offline" TIMEOUT 30)
+endif()
+
 add_test(NAME integration.lab
     COMMAND "${Python3_EXECUTABLE}" -B "${suite}/check_lab.py" "${simulator}")
 set_tests_properties(integration.lab PROPERTIES LABELS "p1;integration" TIMEOUT 90)
@@ -429,6 +435,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     --models "${SIANT_MODEL_DIR}" --timing "${SIANT_STREAM_TIMING_DIR}"
                     --probe "$<TARGET_FILE:siant-attention-probe>")
             set_tests_properties(integration.quant_attention PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 300)
+        endif()
+        add_test(NAME integration.quant_attention_all_guards
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_quantized_attention_all.py")
+        set_tests_properties(integration.quant_attention_all_guards PROPERTIES LABELS "p5;integration;offline" TIMEOUT 60)
+        if(SIANT_MODEL_DIR AND SIANT_STREAM_TIMING_DIR)
+            add_test(NAME integration.quant_attention_all
+                COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_quantized_attention_all.py"
+                    --models "${SIANT_MODEL_DIR}" --timing "${SIANT_STREAM_TIMING_DIR}"
+                    --probe "$<TARGET_FILE:siant-attention-all-probe>")
+            set_tests_properties(integration.quant_attention_all PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 1200)
         endif()
     endif()
 endif()
