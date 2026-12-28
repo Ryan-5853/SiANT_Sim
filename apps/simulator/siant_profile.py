@@ -297,6 +297,12 @@ def trace_writer(repetition, count, emit):
     return interval
 
 
+def clip_service(event, limit):
+    """Retain the reservation end separately from observed service time."""
+    if event["type"] in STARTS and event["end_ns"] > limit:
+        event.update(scheduled_end_ns=event["end_ns"], end_ns=limit, incomplete=True)
+
+
 def summarize(result, events, plan, repetition, trace):
     # The C++ queue's step number preserves same-time order across batches.
     events.sort(key=lambda e: e["step"])
@@ -344,10 +350,7 @@ def summarize(result, events, plan, repetition, trace):
         if kind == "host_dispatch_ready":
             queued[event["batch"]] = (node, event["ready_ns"])
         if kind in STARTS:
-            if event["end_ns"] > elapsed:
-                event["scheduled_end_ns"] = event["end_ns"]
-                event["end_ns"] = elapsed
-                event["incomplete"] = True
+            clip_service(event, elapsed)
             begin, end = event["start_ns"], event["end_ns"]
             delay = begin - event["ready_ns"]
             if resource == "host_dispatch":

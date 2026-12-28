@@ -101,6 +101,7 @@ def unpack(run):
     startup = run.pop("startup")
     if startup is not None:
         batches.append(startup)
+        events.extend(run.pop("startup_events"))
     for step in run.pop("segments"):
         run["failed_batch"] = step.pop("failed_batch")
         position = step["position"]

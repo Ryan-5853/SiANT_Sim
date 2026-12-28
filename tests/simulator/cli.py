@@ -131,6 +131,9 @@ class Cli(unittest.TestCase):
         self.assertIsNone(timeout["response_hex"])
         self.assertIsNone(timeout["output_hex"])
         self.assertEqual(failed_events[-1]["type"], "timeout")
+        first, _ = failed_events
+        self.assertTrue(first["incomplete"])
+        self.assertEqual((first["end_ns"], first["scheduled_end_ns"]), (1, 173334))
         invalid = (
             ("mode", "Full"), ("seed", True), ("seed", -1), ("timeout_ns", 0),
             ("trace", 1), ("max_retries", 0.0), ("schema_version", 0.1),

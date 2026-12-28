@@ -173,7 +173,11 @@ class Gemv(unittest.TestCase):
             self.hw[section][key] = value
             self.assertIn(key, self.execute(2)["error"])
             self.hw[section][key] = original
-        out, _, _ = self.execute(3, max_retries=0, timeout_ns=500000)
+        out, events, _ = self.execute(3, max_retries=0, timeout_ns=500000)
+        partial, = [e for e in events if e.get("incomplete")]
+        self.assertEqual((partial["type"], partial["batch"], partial["end_ns"],
+                          partial["scheduled_end_ns"]), ("response_start", 3, 506593, 678209))
+        self.assertTrue(all(e["end_ns"] <= out["sim_time_ns"] for e in events))
         self.assertEqual(out["status"], "TIMEOUT")
         self.assertEqual(len(out["batches"]), 3)
         self.assertEqual(out["ddr_write_bytes"], 0)

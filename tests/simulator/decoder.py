@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from resource_checks import resource_checks
+from resource_checks import probe_checks, resource_checks
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 CONFIGS = Path(sys.argv.pop(1)).resolve()
@@ -157,7 +157,23 @@ class Decoder(unittest.TestCase):
         self.hw["command"]["max_records"] = 7
         self.assertIn("max_records", self.invoke(2, schedule="paired")["error"])
 
+    def handshake(self):
+        options = dict(prompt_ids=[504], forced_ids=[], max_new_tokens=0, mode="timing",
+                       ledger="digest", trace=True, max_retries=0)
+        for cutoff in (1, 173334, 173400, 173434, 200000, 400000):
+            control = cutoff == 400000
+            original = self.hw["control"]["setup_ns"]
+            if control:
+                self.hw["control"]["setup_ns"] = 450000
+            failed = self.invoke(3, timeout_ns=cutoff, **options)
+            self.hw["control"]["setup_ns"] = original
+            probe_checks(self, self.folder, failed, cutoff, control)
+            self.assertEqual(failed["submitted_batches"], 1)
+            self.assertEqual((failed["batch_count"], failed["batches_bytes"]), (0, 0))
+            self.assertEqual(read(self.folder / "validation.json")["steps"], [])
+
     def assets(self):
+        self.handshake()
         self.ex.update(prompt_ids=[504], forced_ids=[], max_new_tokens=1)
         self.assertIn("precision", self.invoke(2, precision="w4a8")["error"])
         available = self.hw["ddr"]["capacity_bytes"]

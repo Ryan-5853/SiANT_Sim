@@ -259,8 +259,14 @@ int run_llama(const Hardware& hw, Policy policy, bool numeric, Model model, Opti
         offset += static_cast<Size>(step.program.batches.size());
     }, image);
     std::cout << (stream ? "{\"startup\":" : "],\"startup\":");
-    if (result.startup.failed) write_batch(*result.startup.failed, 0, 0);
-    else std::cout << "null";
+    if (result.startup.failed) {
+        // Retain only the failed handshake. Its clock starts at zero and
+        // has no workload batch, token position or committed KV range.
+        write_batch(*result.startup.failed, 0, 0);
+        std::cout << ",\"startup_events\":[";
+        write_events(*result.startup.failed, 0, 0, hw);
+        std::cout << ']';
+    } else std::cout << "null";
     std::cout << ",\"stage\":\"" << result.startup.stage << "\",\"status\":\""
               << name(result.status) << "\",\"stop_reason\":\"" << result.stop_reason
               << "\",\"sim_time_ns\":" << result.elapsed << ",\"wall_time_ns\":" << result.wall_ns

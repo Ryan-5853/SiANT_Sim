@@ -13,7 +13,7 @@ from contextlib import ExitStack
 
 from siant_image import load_manifest
 from siant_language import compact, describe_access, host_events, norm_traffic
-from siant_profile import (OPS, STARTS, SHARED, PRIMARY, PENDING, account, intersection,
+from siant_profile import (OPS, STARTS, SHARED, PRIMARY, PENDING, account, clip_service, intersection,
                            metrics as resource_totals, ratio, service, throughput, trace_writer)
 
 FRAME_COUNTS = ("request_bytes", "response_bytes", "request_frames", "response_frames",
@@ -83,6 +83,14 @@ class Trace:
         self.files = [stack.enter_context(tempfile.TemporaryFile(
             mode="w+t", encoding="utf-8", dir=self.folder)) for _ in range(nodes)]
 
+    def service_interval(self, event, node):
+        resource = event["resource"]
+        if event["start_ns"] > event["ready_ns"]:
+            event["reason"] = resource + "_busy"
+        lane = 0 if resource in SHARED else node + 1
+        self.interval(lane, resource, event.get("op", event["type"]), event["start_ns"],
+                      event["end_ns"], event, "service")
+
     def batch(self, row, limit):
         for event in row.pop("events"):
             node = row["node"]
@@ -94,14 +102,8 @@ class Trace:
                 event["op"] = {(33, 1): "GEMV.F32", (43, 2): "DEQUANTIZE.I8"}.get(
                     (rec["op"], rec["fmt"]), OPS[rec["op"]])
             if event["type"] in STARTS:
-                if event["end_ns"] > limit:
-                    event.update(scheduled_end_ns=event["end_ns"], end_ns=limit, incomplete=True)
-                resource = event["resource"]
-                if event["start_ns"] > event["ready_ns"]:
-                    event["reason"] = resource + "_busy"
-                lane = 0 if resource in SHARED else node + 1
-                self.interval(lane, resource, event.get("op", event["type"]), event["start_ns"],
-                              event["end_ns"], event, "service")
+                clip_service(event, limit)
+                self.service_interval(event, node)
             elif event["type"] == "wait_end":
                 event["reason"] = "waiting_for_dma"
             self.files[node].write(f"{event['step']} {event['batch']} " + encode(event) + "\n")
@@ -172,6 +174,38 @@ class Metrics:
         for key in FRAME_COUNTS:
             self.count[tag + key] += tx[key]
         return n
+
+    def startup(self, tx, events):
+        # The first failed probe or RESET ends the run. No previous
+        # handshakes enter its observation interval or its workload ledger.
+        node = self.frame(tx)
+        parts = []
+        if not events:
+            raise RuntimeError("missing failed handshake events")
+        for event in events:
+            if self.trace:
+                event.update(node=node["node"], repetition=self.trace.repetition)
+            if event["type"] in STARTS:
+                clip_service(event, tx["end_ns"])
+                lane = event["resource"]
+                ready, begin, end = (event[k] for k in ("ready_ns", "start_ns", "end_ns"))
+                service(parts, lane, ready, begin, end)
+                if lane == "control":
+                    self.count["control_busy_ns"] += end - begin
+                    self.count["control_wait_ns"] += begin - ready
+                elif lane in ("uart_tx", "uart_rx"):
+                    node["uart_busy_ns"] += end - begin
+                elif lane == "cpu":
+                    node["cpu_busy_ns"] += end - begin
+                else:
+                    raise RuntimeError(f"unexpected handshake service {lane}")
+                if self.trace:
+                    self.trace.service_interval(event, node["node"])
+            if self.trace:
+                self.trace.raw.write(encode(event) + "\n")
+        node["primary_ns"]["idle"] += tx["start_ns"]
+        account(parts, tx["start_ns"], tx["end_ns"], node["primary_ns"], PENDING)
+        self.accounted[node["node"]] = tx["end_ns"]
 
     def release(self, window, end, event):
         start, node = self.live.pop(window)
@@ -467,12 +501,7 @@ def consume(stream, folder, manifest, header, repetition, trace, save):
     run.update(batches_file=ledger.file, **ledger.metadata())
     if run["startup"] is not None:
         startup = run["startup"]
-        node = metrics.frame(startup)
-        # Startup has only a frame record. Attribute the observed wire
-        # interval, without inferring a CPU or DMA service inside it.
-        node["primary_ns"]["idle"] += startup["start_ns"]
-        node["primary_ns"]["frame_serial"] += startup["end_ns"] - startup["start_ns"]
-        metrics.accounted[node["node"]] = startup["end_ns"]
+        metrics.startup(startup, run.pop("startup_events"))
         run.update(failed_index=startup["failed_index"], detail=startup["detail"])
     metrics.finish(run, model)
     if repetition == 1:

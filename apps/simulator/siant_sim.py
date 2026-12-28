@@ -418,6 +418,10 @@ def execute(args):
             result.update({"id": ex["id"], "mode": ex["mode"], "repetition": index})
             runs.append(result)
             if ex["trace"]:
+                if result_code and ex["workload"] in ("fill32", "gemv-2x3"):
+                    from siant_profile import clip_service
+                    for event in events:
+                        clip_service(event, result["sim_time_ns"])
                 with (directory / "events.jsonl").open("x" if index == 1 else "a",
                                                        encoding="utf-8") as trace:
                     for event in events:

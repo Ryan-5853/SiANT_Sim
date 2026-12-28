@@ -1204,3 +1204,27 @@ python3 -B tests/simulator/ack_samples.py --input "$d/sample.json" --check "$d/r
 示例与报告均只写新文件。两端点的线间隙同为 100 µs，发布同为 60 µs。端点 0 暴露的本地处理为 60 µs，后续主控派发 40 µs。端点 1 的 60 µs 本地处理全与其他前驱、端口或反压重合，另有 10 µs 主控排队、20 µs 派发和 10 µs 可发空闲。排队的 10 µs 恰好由端点 0 服务覆盖，同时仍有反压，只计一次。
 
 合成输入 3,236 B，SHA-256 为 `c3dc90ecef0e8f64d0e90d3382e61e481ca1a5b4a223c82e8e6b240017b3b69f`。报告 4,225 B，SHA-256 为 `8c8db4f6c098529375b16fc636679240fc7ed4d5f1a2919bd06e13bcdf2eb8e2`。普通及 `-O` 模式各通过 11 项测试，含 250 条短时间线逐纳秒复算、10 次预热后 100 次合成过渡、DWT 回绕与相位、16 条指令、重复反压、零间隙、部分证据、共享服务冲突、报文与文件篡改。未执行新的模型长测。
+
+## 启动失败轨迹和截止时刻
+
+修正前，Tiny 和外部 decoder 的探测超时只导出批次摘要，丢失实际已经开始的 CPU 与命令口服务。P1、P2 则把仍在进行的服务写到未来的预定终点。修正后，P1 至 P5 都只计到停止时刻。原始 `events.jsonl` 的服务开始记录保留 `scheduled_end_ns` 与 `incomplete=true`，`end_ns` 为观察到的终点。Chrome 只给正时长的区间，同刻刚获得服务的零时长事件保留在原始日志。CPU 预定周期与帧长保留原值，只有确实执行完的指令才记入 `instructions`。`response_hex` 只在验收完成后可用。
+
+探测或 RESET 失败只归档失败的那一笔，从本笔起点算，不把前面成功的握手混入工作负荷。批号与序号均为 0，没有模型位置、KV 或逻辑批次提交。若外部 decoder 的 `submitted_batches` 为 1 而 `batch_count` 为 0，前者是实际已开始的握手，后者是模型计划批数。成功运行仍排除所有握手。以下为无重试的合成探测，不是实板计时。
+
+|截止 ns|正在进行的服务|CPU 已用 ns|UART 已用 ns|控制口已用 ns|请求、应答、已完成指令|
+|---:|---|---:|---:|---:|---|
+|1|请求发出中|0|1|0|1、0、0|
+|173334|刚开始 REPORT 派发|0|173334|0|1、0、0|
+|173400|REPORT 派发中|66|173334|0|1、0、0|
+|173434|刚开始发送应答|100|173334|0|1、1、1|
+|200000|应答未到齐|100|199900|0|1、1、1|
+|400000|仅本例将 `control.setup_ns` 改到 450000，Fabric 的首个请求发出中|0|0|400000|1、0、0|
+
+Linux GCC 11.4 Release 定向复核 7 项 CTest，另以正式 W8A8 映像只跑启动失败，未执行任何模型位置。P1、P2 和 Tiny Dense 单位置 `prompt_ids=[2]`、无强制前缀与采样的三种模式共 9 套成功输出，去掉 `wall_time_ns` 后与修正前一致，虚拟耗时依次为 346830、1140673、48947243 ns。复核命令在已建好的 Release 目录对应源码根执行。
+
+```sh
+b=build/release
+ctest --test-dir "$b" --output-on-failure -R '^(p1\.(fill|replay)|p2\.gemv|p3\.interruption|p4\.language_(zero|invalid)|p5\.decoder_config)$'
+python3 -B tests/simulator/decoder.py "$b/bin/siant-sim" configs/experiments \
+    out/models/93efa2f097d5 Decoder.handshake
+```

@@ -1,4 +1,5 @@
 """Independent invariants for overlapping work and mutually exclusive node time."""
+import json
 import random
 import sys
 
@@ -44,6 +45,46 @@ def interval_cases(t, bindir):
     account([(3, 6, 3), (6, 8, 4), (8, 22, 6), (25, 28, 3)], 0, 30, counts)
     t.assertEqual((counts["frame_serial"], counts["ddr_contention"],
                    counts["window_not_ready"], counts["idle"]), (6, 2, 14, 8))
+
+
+def probe_checks(t, folder, run, cutoff, control=False):
+    """52 bytes at 3 Mbaud each way, 52 cycles at 520 MHz; no retries."""
+    t.assertEqual((run["stage"], run["status"], run["past"], run["positions"]),
+                  ("probe", "TIMEOUT", 0, []))
+    t.assertEqual(run["sim_time_ns"], cutoff)
+    t.assertFalse(run["numeric_checked"])
+    t.assertEqual(run["host_dispatches"], 0)
+    t.assertEqual(run["ddr_busy_ns"], 0)
+    t.assertEqual(run["dma_busy_ns"], 0)
+    tx = run["startup"] if "startup" in run else run["batches"][0]
+    t.assertEqual((tx["batch"], tx["epoch"], tx["seq"]), (0, 0, 0))
+    t.assertIsNone(tx["response_hex"])
+    cpu = 0 if control else max(0, min(100, cutoff-173334))
+    reply = int(not control and cutoff >= 173434)
+    t.assertEqual((run["cpu_busy_ns"], run["nodes"][0]["uart_busy_ns"], run["control_busy_ns"]),
+                  (cpu, 0 if control else cutoff-cpu, cutoff if control else 0))
+    t.assertEqual((run["request_bytes"], run["response_bytes"], run["instructions"]),
+                  (52, 52*reply, reply))
+    t.assertEqual(run["nodes"][0]["primary_ns"]["frame_serial"], cutoff-cpu)
+    for node in run["nodes"][1:]:
+        t.assertEqual(node["primary_ns"]["idle"], cutoff)
+    raw = [json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines()]
+    t.assertEqual((raw[-1]["type"], raw[-1]["time_ns"]), ("timeout", cutoff))
+    t.assertTrue(all(e["batch"] == e["epoch"] == e["seq"] == 0 and e["end_ns"] <= cutoff
+                     and e["endpoint"] == (128 if control else 0) for e in raw))
+    expected = [("control", 0, 450520)] if control else [
+        ("uart_tx", 0, 173334), ("cpu", 173334, 173434), ("uart_rx", 173434, 346768)]
+    expected = [(name, start, end) for name, start, end in expected if start <= cutoff]
+    starts = [e for e in raw if e["type"].endswith("_start")]
+    t.assertEqual([(e["resource"], e["start_ns"], e.get("scheduled_end_ns", e["end_ns"]))
+                   for e in starts], expected)
+    t.assertEqual([bool(e.get("incomplete")) for e in starts], [False]*(len(expected)-1)+[True])
+    chrome = json.loads((folder / "trace.json").read_text())["traceEvents"]
+    spans = [e["args"] for e in chrome if e["ph"] == "X"]
+    t.assertEqual([(s["resource"], s["start_ns"], s["end_ns"]) for s in spans],
+                  [(name, start, min(end, cutoff)) for name, start, end in expected if start < cutoff])
+    t.assertEqual(bool(spans[-1].get("incomplete")), expected[-1][1] < cutoff)
+    t.assertTrue(all(s["batch"] == 0 and "position" not in s for s in spans))
 
 
 def resource_checks(t, run, model):
