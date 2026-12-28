@@ -72,11 +72,18 @@ export function session(root, tag, opts = {}) {
   const context = { ...id, ...noAccess, image_sha256: hash(id.precision), runtime_sha256: digest,
     reference_compared: false, startup: false, restores: 0, sampling: 'host_greedy_cluster_ddr_f32le' };
   const header = hal ? { ...noAccess, firmware: 'test_only', uart_rx_stream: id.rx, startup: false,
-    node_id_source: 'test_wrap', elf_sha256: digest, hal19: { acceptance_sha256: digest } } :
+    node_id_source: 'test_wrap', elf_sha256: digest, hal19: { acceptance_sha256: digest, peer_sha256: digest } } :
     { ...noAccess, firmware: 'host_c', peer_sha256: digest };
-  const origin = { header, runtime_sha256: digest, planner_sha256: hash(id.schedule),
+  const origin = { header, runtime_sha256: digest, planner_sha256: digest,
     config: { ...id, positions: 512, interval: 16, past: 0, profile,
       image_sha256: context.image_sha256, sha256: kv(0) } };
+  // Model the runtime digests without staging or reading any binaries.
+  const signed = (value, fields) => hash(JSON.stringify(value, fields.sort(), 2) + '\n');
+  origin.runtime_files = { 'fixtures/config.json': signed(origin.config, [...Object.keys(origin.config),
+    'keys.bin', 'values.bin']), 'fixtures/keys.bin': kv(0)['keys.bin'], 'fixtures/values.bin': kv(0)['values.bin'],
+    'fixtures/weights.bin': context.image_sha256, 'fixtures/peer.so': digest, 'fixtures/siant-fw-steady-plan': digest,
+    ...(hal ? { 'fixtures/port.elf': digest } : {}) };
+  context.runtime_sha256 = origin.runtime_sha256 = signed(origin.runtime_files, Object.keys(origin.runtime_files));
   const origin_sha256 = save(join(path, 'origin.json'), origin);
   const lines = [], steps = [], snapshots = [];
   const input_ids = rows => rows.map(s => s.input_id);
@@ -114,7 +121,8 @@ export function session(root, tag, opts = {}) {
   writeFileSync(log + '.begin', utc(Date.now()-3000));
   if (close) {
     report_sha256 = save(join(path,'report.json'), { ...context, ...common,
-      schema: 'siant-fw-steady-v1', header, steps, input_ids: input_ids(steps), generated_ids: generated_ids(steps) });
+      schema: 'siant-fw-steady-v1', header, runtime_files: origin.runtime_files,
+      steps, input_ids: input_ids(steps), generated_ids: generated_ids(steps) });
     lines.push(JSON.stringify({ positions: 512, session_complete: true,
       checkpoints_sha256: common.checkpoints_sha256 }, null, 2), '\tCommand being timed: never-export-this',
       '\tExit status: 0');

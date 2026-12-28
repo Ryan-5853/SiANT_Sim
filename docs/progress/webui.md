@@ -33,6 +33,29 @@ SIANT_WEBUI_HOST_SESSION="$STEADY_RUNTIME" node --test --test-concurrency=1 test
 - 512 步、32 段和日志结束标记尚需整程 `report.json` 与所有分段绑定、`.end` 及 `.exit` 正常退出才表示完整关闭。核对记录单独读取根目录的 `<tag>-complete.json` 或 M7 已落盘区间内最新的 `<tag>-<步数>.json`。M7 还要求对应 C 整程、位置日志、快照与 C 核对报告的来源和索引一致。只呈现记录涵盖的步数，缺失或冲突时撤下相应结论。动态目录未登记外部信任摘要，未复读二进制，不能替代正式归档的独立数值核验。时钟只描述文件时效，无硬件连接、时序测量、实板验收或部署资格。
 - 无环境变量的测试仅在临时目录构造合成数据，覆盖部分行、过期、元数据缺失、计数冲突、跨路混用、摘要失配、异常退出、断线重放、键盘操作、窄屏与停服。可选真实日志测试要求上述六路 C 已关闭且具备独立核对、`steady4x` 已有完整位置，`steady8x` 可选。Chromium 证据保存在 `tests/webui/test-results/steady-host-{1440,390,c,rx0}.png`，RX0 有记录时才截图。
 
+### 八路已关闭会话的轻量归档
+
+在 Linux 上用 Node.js 22.15+ 单独导出。原始根指向有 `SOURCE`、`SOURCE.sha256`、`BIN.sha256`、`cases/`、`logs/` 和八份 `<tag>-complete.json` 的 `steady-runtime`。输出的父目录须存在，输出目录须在原始根之外且尚未创建。脚本只读固定名称的来源文件，不连接设备，也不调用运行日志中的命令。
+
+```sh
+archive_parent=$(mktemp -d)
+bundle="$archive_parent/host"
+node apps/manager/host-archive.mjs export "$STEADY_RUNTIME" "$bundle"
+node apps/manager/host-archive.mjs verify "$bundle" "$STEADY_RUNTIME"
+node apps/manager/host-archive.mjs verify "$bundle"
+node apps/manager/server.mjs --port 8787 --host-session "$bundle"
+```
+
+导出和校验均复用 `SteadyHost` 的读取与审阅逻辑。八条会话须各有 512 步、32 份快照、508 个选词、完整结束事件、前后有序的 UTC 记录和零退出码。缺少关闭报告、仍在写入、只有分段审阅或 M7 与指定配对 C 不一致均拒绝导出。另复算每个运行文件清单及配置摘要，关联规划器、权重、初始 KV、C 动态库或 HAL ELF 的登记摘要。八份审阅须使用同一 Full 索引。相同精度下两种 C 调度逐步核对数值与选词，批次数按各自记录验证。
+
+- 每路保留 `origin.json`、32 份分段 `report.json`、整程 `report.json`、完整审阅、`.begin`、`.end`、`.exit` 和 `.log`，共 312 个文件。日志只保留已验证的 JSON 事件，去掉含机器路径的 GNU time 尾部。其余文件按原字节保留。输出目录另有 `manifest.json`，记录相对路径、大小、SHA-256、会话身份、开始与结束时间、审阅关系、原日志摘要和来源清单摘要。归档不含权重、原始回读、KV、MMIO 状态、可执行文件、命令脚本或源工程，不能用作计算恢复点。
+- `export` 会自动重读新目录并对照原件。`verify` 只给归档目录时检查固定文件集合、内部摘要与语义，拒绝多余文件、链接、损坏和矛盾记录。加原始根时再对照来源清单与全部原件，包括已去掉的日志尾。成功时打印 JSON 的 `manifest_sha256` 和 `compared_to_original`。发布时在可信渠道单独登记前者，接收端应比较该摘要。归档内部一致性无法证明来源可信或防止整套资料被一起替换。打开管理台前应先校验归档，动态浏览本身不会校验外部登记值。
+- 这里没有重新读取二进制或执行数值计算。每路 75,300,864 个 binary32 值的核对结论来自配套审阅。没有测量真实硬件或授予任何部署权限。
+
+`node --test --test-concurrency=1 tests/webui/host-archive.test.mjs` 在临时目录生成合成八路夹具，覆盖离开原始目录后的读取、只改原日志尾、元数据与快照损坏、缺件、配对与索引不符、额外状态、路径和覆盖拒绝。
+
+2026-12-28 在 Linux 的独立副本中固定单核、低优先级复测。`webui.offline` 首次在 180 秒达到原有时限，当时 200 项通过。只把临时构建目录生成的该项 CTest 时限放宽至 420 秒后，245 项通过，0 失败、0 跳过，用时 296.53 秒。仓库时限未改。最后把缺少关闭标记和已有输出目录的拒绝检查提前，再带 `SIANT_WEBUI_HOST_SESSION` 运行 `host-archive.test.mjs` 与 `steady-host.test.mjs`，含 Chromium 和真实日志共 12 项通过，0 失败、0 跳过。真实六条 C 和 W4A8 RX2 完整关闭，W8A8 RX0 仍在生成，实档导出按预期拒绝，未创建输出。八路完整导出与原件比对在本轮只用合成数据验证。
+
 ## UI1 · 四板五节点
 
 - 集群 LAB-01 全部为合成观测。B01 有两个槽位，另三板各一颗。按整板和节点合并选中集合，基于稳定目标 ID 去重。支持搜索、状态筛选、版本差异、单颗详情、按需刷新和原始字段查询。MCU 03 仅保留历史 REPORT，串口用途未知，禁止自动探测。MCU 04 显示模拟故障。温度、缺失的运行版本如实留空。

@@ -33,13 +33,17 @@ class Source {
   cache = new Map();
   checked = new Map();
 
-  read(dir, name, key, max, parse = asJson) {
+  read(dir, name, relative, max, parse = asJson, variant = '') {
+    const key = relative + variant;
     const before = stamp(dir, name, max);
     const cached = this.cache.get(key);
     if (cached?.id === before.id) return cached;
     const bytes = before.empty ? Buffer.alloc(0) : readBytes(dir, name, max);
     check(stamp(dir, name, max).id === before.id, 'changed while reading');
     const next = { ...before, hash: sha(bytes), data: parse(bytes) };
+    // Offline export keeps the exact bytes checked on this one poll.
+    // The live manager retains only parsed records, never raw logs.
+    this.capture?.set(relative, { ...next, bytes });
     this.cache.set(key, next);
     return next;
   }
@@ -56,7 +60,7 @@ function initial(tag) {
 function readSession(source, logs, dir, row, clock, previous) {
   const { tag } = row;
   const readLog = (suffix, size, parse, variant = '') =>
-    source.read(logs, tag + suffix, tag + suffix + variant, size, parse);
+    source.read(logs, tag + suffix, 'logs/' + tag + suffix, size, parse, variant);
   if (hasEntry(logs, tag + '.exit')) row.exit_code = readLog('.exit', 16, exitCode).data;
   if (hasEntry(logs, tag + '.end')) row.ended_ms = readLog('.end', 40, timestamp).data;
   if (row.exit_code !== null && row.exit_code !== 0) row.closure = 'aborted';
@@ -68,7 +72,7 @@ function readSession(source, logs, dir, row, clock, previous) {
   const now = clock();
   check(row.began_ms <= now && (row.ended_ms === null ||
     (row.ended_ms >= row.began_ms && row.ended_ms <= now)), 'time');
-  const origin = source.read(dir, 'origin.json', tag + '/origin', 32*1024);
+  const origin = source.read(dir, 'origin.json', 'cases/' + tag + '/origin.json', 32*1024);
   checkOrigin(tag, origin.data);
   row.origin_sha256 = origin.hash;
   row.image_sha256 = origin.data.config.image_sha256;
@@ -89,7 +93,7 @@ function readSession(source, logs, dir, row, clock, previous) {
   for (const marker of log.snapshots) {
     const name = folder(marker.positions);
     const part = hasEntry(dir, name) && inChild(dir, name, d => hasEntry(d, 'report.json') &&
-      source.read(d, 'report.json', tag + '/' + name, 64*1024));
+      source.read(d, 'report.json', 'cases/' + tag + '/' + name + '/report.json', 64*1024));
     if (!part) {
       row.snapshot = row.state = 'missing';
       return;
@@ -111,7 +115,7 @@ function readSession(source, logs, dir, row, clock, previous) {
   else if (row.exit_code !== null) {
     row.closure = 'invalid';
     check(!log.partial && log.done && row.ended_ms !== null && (log.exit === null || log.exit === 0), 'terminal');
-    report = source.read(dir, 'report.json', tag + '/closed', 512*1024);
+    report = source.read(dir, 'report.json', 'cases/' + tag + '/report.json', 512*1024);
     if (!reuse || old.report !== report) checkFinal(state, origin.data, report.data);
     closureHash = row.report_sha256 = report.hash;
     row.closure = row.state = 'closed';
@@ -158,7 +162,8 @@ function attachReview(root, source, row, run, peer) {
 export class SteadyHost {
   #source = new Source();
 
-  constructor(path, cluster) {
+  constructor(path, cluster, capture) {
+    this.#source.capture = capture;
     this.path = path;
     this.cluster = cluster;
     // An expressly configured root must exist and be local. Disappearance
