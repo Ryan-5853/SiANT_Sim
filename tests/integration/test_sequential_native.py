@@ -1,7 +1,9 @@
 """Small standalone tests for the offline D5 sequential archive checks."""
+from argparse import ArgumentParser
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import subprocess
 import sys
 import unittest
 
@@ -97,5 +99,25 @@ class Evidence(unittest.TestCase):
                 check.load(path, check.sha256(path.read_bytes()).hexdigest())
 
 
+def replay():
+    parser = ArgumentParser(description="Reproduce the failed F32 comparisons from BF16 weights",
+                            allow_abbrev=False)
+    for name in ("source", "runs"):
+        parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--sha256", required=True)
+    options = parser.parse_args(sys.argv[2:])
+    worker = Path(__file__).resolve().with_name("sequential_native.py")
+    with TemporaryDirectory(prefix="native-steps-") as stage:
+        report = Path(stage)/"replay.json"
+        subprocess.run([sys.executable, "-IB", worker, "--runs", options.runs, "--source", options.source,
+                        "--output", report], check=True)
+        data = check.load(report, options.sha256)
+        check.verify(data)
+        print("sequential archive reproduced, numeric_valid =", data["numeric_valid"])
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["--replay"]:
+        replay()
+    else:
+        unittest.main()

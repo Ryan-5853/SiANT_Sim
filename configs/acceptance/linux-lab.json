@@ -16,6 +16,7 @@
     "FW_UNICORN_WHEEL": "out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
     "H723_SUITE": "out/st/h723ze-suite-v3",
     "HAL_BOARDS_DIR": "out/st/h723ze-suite-v3/boards",
+    "IRQ19_DIR": "runs/d9c5146",
     "LINK_TRACE_DIR": "runs/cbfad8a",
     "MODEL_DIR": "out/models/93efa2f097d5",
     "NATIVE_MODEL_SOURCE": "out/models/sources/smollm2-135m-93efa2f097d5",
@@ -38,8 +39,10 @@
     "REFERENCE_PYTHON": "build/model-venv/bin/python",
     "ROW_FIT_DIR": "out/models/smollm2-w4-row-v1",
     "SENSITIVITY_DIR": "runs/0fbcf98",
+    "SEQUENTIAL_REPORT": "runs/d5-sequential-512/sequential.json",
     "SERVICE_DIR": "runs/48654fb",
-    "STREAM_TIMING_DIR": "runs/f5277be/timing"
+    "STREAM_TIMING_DIR": "runs/f5277be/timing",
+    "WAVE_DIR": "runs/ba4c83e"
   },
   "web": {
     "ALIGNMENT": "out/st/h723ze-suite-v3/commands",

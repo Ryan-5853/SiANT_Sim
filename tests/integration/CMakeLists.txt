@@ -288,6 +288,27 @@ set(SIANT_ORDERED_DIR "" CACHE PATH "Optional intervention studies of F32 arithm
 set(SIANT_NATIVE_ORACLE_PYTHON "" CACHE FILEPATH "Optional CPU-only Transformers 4.52.4 environment")
 set(SIANT_DOUBLE_REPORT "" CACHE FILEPATH "Optional double-precision controls for the native F32 path")
 set(SIANT_NATIVE_MODEL_SOURCE "" CACHE PATH "Local, locked SmolLM2 BF16 source")
+add_test(NAME integration.sequential_guards
+    COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_sequential_native.py")
+set_tests_properties(integration.sequential_guards PROPERTIES LABELS "p5;integration;offline" TIMEOUT 30)
+set(SIANT_SEQUENTIAL_REPORT "" CACHE FILEPATH "Optional native sequential and teacher-forced comparison")
+if(SIANT_SEQUENTIAL_REPORT)
+    # Reproducing these failures does not grant numeric approval.
+    set(sequential_sha "3eadc8d5a80125450fe7b7085412517f45c01ae9c7b715924c34118a27dbc5d8")
+    add_test(NAME integration.sequential_archive
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_sequential_native.py"
+            --check "${SIANT_SEQUENTIAL_REPORT}" --sha256 "${sequential_sha}")
+    set_tests_properties(integration.sequential_archive PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 90)
+    if(SIANT_NATIVE_ORACLE_PYTHON AND SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_RUNS)
+        add_test(NAME integration.sequential_replay
+            COMMAND "${SIANT_NATIVE_ORACLE_PYTHON}" -IB "${suite}/test_sequential_native.py" --replay
+                --source "${SIANT_NATIVE_MODEL_SOURCE}" --runs "${SIANT_FEEDBACK_RUNS}"
+                --sha256 "${sequential_sha}")
+        set_tests_properties(integration.sequential_replay PROPERTIES LABELS "p5;integration;model-assets"
+            ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;HF_HUB_OFFLINE=1;TRANSFORMERS_OFFLINE=1"
+            TIMEOUT 1800 RUN_SERIAL TRUE)
+    endif()
+endif()
 if(SIANT_NATIVE_ORACLE_PYTHON AND SIANT_NATIVE_MODEL_SOURCE AND SIANT_FEEDBACK_RUNS AND SIANT_CONTEXT_GREEDY_DIR)
     # Passing these checks reproduces the historical deviations. It does
     # not make the native Transformers tolerance check pass.
@@ -357,6 +378,20 @@ if(SIANT_FEEDBACK_RUNS)
             --suite "${SIANT_H723_SUITE}" --expect "${hal_archive}/routes.json" --negative-checks)
     set_tests_properties(integration.feedback_routes_archive PROPERTIES
         LABELS "p7;integration;fw-replay;model-assets" TIMEOUT 120)
+endif()
+set(SIANT_IRQ19_DIR "" CACHE PATH "Optional H723 offline IRQ evidence bundle")
+if(SIANT_IRQ19_DIR)
+    if(NOT SIANT_TEST_FIRMWARE OR NOT SIANT_FW_BUILD_TESTS OR NOT SIANT_H723_SUITE
+       OR NOT SIANT_FW_ST_ROOT OR NOT SIANT_FW_UNICORN_WHEEL OR NOT SIANT_FW_QEMU_ROOT)
+        message(FATAL_ERROR "IRQ replay needs the full offline H723, QEMU and Unicorn lab")
+    endif()
+    add_test(NAME integration.irq19
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/replay_irq19.py"
+            --bundle "${SIANT_IRQ19_DIR}" --sha256 "e0285d1adb351ca08e53981386872dc039c8a16ddac6cb01c5c2e0aafb31086c"
+            --st-root "${SIANT_FW_ST_ROOT}" --suite "${SIANT_H723_SUITE}"
+            --wheel "${SIANT_FW_UNICORN_WHEEL}" --qemu-root "${SIANT_FW_QEMU_ROOT}")
+    set_tests_properties(integration.irq19 PROPERTIES
+        LABELS "p7;fw-boot;integration;fw-replay" TIMEOUT 720 RUN_SERIAL TRUE)
 endif()
 if(SIANT_TEST_FIRMWARE AND SIANT_FW_BUILD_TESTS AND SIANT_H723_SUITE)
     if(NOT SIANT_FW_ST_ROOT OR NOT SIANT_FW_UNICORN_WHEEL)
@@ -486,6 +521,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME integration.norm_guards
         COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_norm_host.py" -v)
     set_tests_properties(integration.norm_guards PROPERTIES LABELS "p6;p7;fw-replay;integration" TIMEOUT 30)
+    add_test(NAME integration.wave_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_wave_bundle.py")
+    set_tests_properties(integration.wave_guards PROPERTIES LABELS "p6;p7;fw-replay;integration" TIMEOUT 30)
+    set(SIANT_WAVE_DIR "" CACHE PATH "Optional dual-rate paired overlap archive")
+    if(SIANT_WAVE_DIR)
+        if(NOT SIANT_FEEDBACK_RUNS)
+            message(FATAL_ERROR "SIANT_WAVE_DIR requires SIANT_FEEDBACK_RUNS")
+        endif()
+        set(wave_args --runs "${SIANT_FEEDBACK_RUNS}" --bundle "${SIANT_WAVE_DIR}"
+            --sha256 "cf9e00e630e608daa90beeed181d2bd03673c4d4d640722a6f0e09f317e03e4a")
+        add_test(NAME integration.wave_archive
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_wave_bundle.py" ${wave_args} --negative)
+        set_tests_properties(integration.wave_archive PROPERTIES
+            LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 240)
+        if(SIANT_MODEL_DIR AND TARGET siant-wave-check AND TARGET siant-wave-feedback
+           AND TARGET siant-packed-check AND TARGET siant-norm-check AND TARGET siant-fw-replay)
+            add_test(NAME integration.wave_replay
+                COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_wave_bundle.py" ${wave_args}
+                    --build "${CMAKE_BINARY_DIR}" --models "${SIANT_MODEL_DIR}")
+            set_tests_properties(integration.wave_replay PROPERTIES
+                LABELS "p6;p7;fw-replay;model-assets;integration" TIMEOUT 1800 RUN_SERIAL TRUE)
+        endif()
+    endif()
     set(SIANT_NORM_DIR "" CACHE PATH "Optional W8A8 residual reuse archive")
     if(SIANT_NORM_DIR)
         if(NOT SIANT_FEEDBACK_RUNS OR NOT SIANT_MODEL_DIR)
