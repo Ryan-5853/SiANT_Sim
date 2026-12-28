@@ -9,7 +9,12 @@ import tempfile
 import unittest
 
 PROBE = Path(sys.argv.pop(1)).resolve()
+LEGACY = None
+if sys.argv[1:2] == ["--compare-legacy"]:
+    LEGACY = Path(sys.argv[2]).resolve()
+    del sys.argv[1:3]
 IDS = list(range(16))
+ANCHORS = [1, 3, 4, 15]
 
 
 def lines(ids):
@@ -48,7 +53,16 @@ class Attention(unittest.TestCase):
                                       cwd=self.folder, timeout=30)
         self.assertEqual(raw.count(b"\n"), 1)
         self.assertEqual(list(self.folder.iterdir()), [])
-        return json.loads(raw)
+        report = json.loads(raw)
+        if LEGACY and ids == IDS:
+            # Force the all-position projection through the original wire
+            # representation, including field order, casing and final LF.
+            old = subprocess.check_output([LEGACY, model, precision, "-"], input=lines(ids),
+                                          cwd=self.folder, timeout=30)
+            selected = [report["selections"][i] for i in ANCHORS]
+            projected = dict(report, schema="siant-attention-probe-1", selections=selected)
+            self.assertEqual(json.dumps(projected, separators=(",", ":")).encode() + b"\n", old)
+        return report
 
     def check_block(self, block, position, b, query, keys, values, heads):
         first = 4 * b
@@ -88,7 +102,8 @@ class Attention(unittest.TestCase):
                     report = self.probe(model, precision)
                     rows, selections = report.pop("rows"), report.pop("selections")
                     self.assertEqual(report, dict(
-                        schema="siant-attention-probe-1", scope="embedding-through-layer0-heads",
+                        schema="siant-attention-all-probe-1" if LEGACY else "siant-attention-probe-1",
+                        scope="embedding-through-layer0-heads",
                         model_id=model, precision=precision, nodes=4, schedule="paired",
                         norm_policy="stream", layer=0, positions=16, input_ids=IDS, kv_block=4,
                         query_heads=4, kv_heads=2, dim=8, batches=1808, att_steps=160, att_ends=64))
@@ -106,7 +121,11 @@ class Attention(unittest.TestCase):
                                          row["k_rope_f32le"])
                         keys.append(vector(row["k_rope_f32le"], 16))
                         values.append(vector(row["v_f32le"], 16))
-                    self.assertEqual([s["position"] for s in selections], [1, 3, 4, 15])
+                    expected = list(range(16)) if LEGACY else ANCHORS
+                    self.assertEqual([s["position"] for s in selections], expected)
+                    if LEGACY:
+                        self.assertEqual(sum(len(s["blocks"]) for s in selections) * 4, report["att_steps"])
+                        self.assertEqual(len(selections) * 4, report["att_ends"])
                     for selection in selections:
                         pos = selection["position"]
                         query = vector(selection["q_rope_f32le"], 32)
@@ -124,7 +143,8 @@ class Attention(unittest.TestCase):
             a = self.probe("tiny-dense", precision)
             b = self.probe("tiny-dense", precision, other)
             self.assertEqual(a["rows"][:5], b["rows"][:5])
-            self.assertEqual(a["selections"][:3], b["selections"][:3])
+            prefix = 5 if LEGACY else 3
+            self.assertEqual(a["selections"][:prefix], b["selections"][:prefix])
             self.assertNotEqual(a["rows"][5], b["rows"][5])
             self.assertEqual(a["rows"][6:], b["rows"][6:])
             x, y = a["selections"][-1], b["selections"][-1]
@@ -132,6 +152,30 @@ class Attention(unittest.TestCase):
             self.assertEqual(x["blocks"][0], y["blocks"][0])
             self.assertNotEqual(x["blocks"][1], y["blocks"][1])
             self.assertNotEqual(x["heads_f32le"], y["heads_f32le"])
+            if LEGACY:
+                self.check_block_edges(a, precision)
+
+    def check_block_edges(self, original, precision):
+        # Change one token on each side of all three block boundaries.
+        # Layer zero has no previous contextual layer: later raw Q/K/V
+        # stay fixed, even though later attention sees the changed prefix.
+        for pos in (0, 3, 4, 7, 8, 11, 12, 15):
+            with self.subTest(position=pos, precision=precision):
+                ids = IDS.copy()
+                ids[pos] = 63
+                changed = self.probe("tiny-dense", precision, ids)
+                self.assertEqual(original["rows"][:pos], changed["rows"][:pos])
+                self.assertNotEqual(original["rows"][pos], changed["rows"][pos])
+                self.assertEqual(original["rows"][pos+1:], changed["rows"][pos+1:])
+                self.assertEqual(original["selections"][:pos], changed["selections"][:pos])
+                for i in range(pos + 1, len(ids)):
+                    a, b = original["selections"][i], changed["selections"][i]
+                    self.assertEqual(a["q_f32le"], b["q_f32le"])
+                    self.assertEqual(a["q_rope_f32le"], b["q_rope_f32le"])
+                    self.assertEqual(a["blocks"][:pos//4], b["blocks"][:pos//4])
+                    self.assertNotEqual(a["blocks"][pos//4], b["blocks"][pos//4])
+                self.assertNotEqual(original["selections"][-1]["heads_f32le"],
+                                    changed["selections"][-1]["heads_f32le"])
 
     def test_bad_input(self):
         valid = lines(IDS)

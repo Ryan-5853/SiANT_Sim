@@ -7,6 +7,14 @@
 #include <cmath>
 #include <sstream>
 
+// This switch changes only the output selection and its advertised name.
+// Both test targets run the same requests and inspect every attention state.
+#ifdef SIANT_ALL_ATTENTION_POSITIONS
+#define SIANT_ATTENTION_NAME "siant-attention-all-probe"
+#else
+#define SIANT_ATTENTION_NAME "siant-attention-probe"
+#endif
+
 namespace {
 using namespace siant;
 using namespace siant::llama;
@@ -175,9 +183,13 @@ public:
         }
         rows << "\",\"v_f32le\":\"" << hex(values)
              << "\",\"rope_table_f32le\":\"" << hex(rope()) << "\"}";
+#ifdef SIANT_ALL_ATTENTION_POSITIONS
+        if (position) selections << ',';
+#else
         if (position != 1 && position != block - 1 && position != block &&
             position + 1 != model.capacity) return;
         if (position != 1) selections << ',';
+#endif
         selections << "{\"position\":" << position << ",\"q_f32le\":\"" << hex(tensor("q"))
                    << "\",\"q_rope_f32le\":\"" << hex(tensor("q_rope"))
                    << "\",\"heads_f32le\":\"" << hex(outputs) << "\",\"blocks\":[";
@@ -269,7 +281,7 @@ void run(const Layout& layout, const Hardware& hw, const std::filesystem::path& 
         batches += count;
     }
 
-    std::cout << "{\"schema\":\"siant-attention-probe-1\",\"scope\":\"embedding-through-layer0-heads\""
+    std::cout << "{\"schema\":\"" SIANT_ATTENTION_NAME "-1\",\"scope\":\"embedding-through-layer0-heads\""
               << ",\"model_id\":\"" << model.id << "\",\"precision\":\"" << name(model.precision)
               << "\",\"nodes\":" << layout.options.nodes << ",\"schedule\":\"" << name(layout.options.strategy)
               << "\",\"norm_policy\":\"" << name(layout.options.norms)
@@ -284,7 +296,7 @@ void run(const Layout& layout, const Hardware& hw, const std::filesystem::path& 
 
 int main(int argc, char** argv) {
     try {
-        check(argc == 4, "usage: siant-attention-probe MODEL PRECISION IMAGE");
+        check(argc == 4, "usage: " SIANT_ATTENTION_NAME " MODEL PRECISION IMAGE");
         const auto precision = option(argv[2], {Precision::w8a8, Precision::w4a8});
         const auto model = std::string_view(argv[1]) == "smollm2" ? smollm2(precision)
                                                                   : tiny(argv[1], precision);

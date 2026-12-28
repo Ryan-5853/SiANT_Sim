@@ -1362,6 +1362,36 @@ done
 | W8A8 | 2,775,635 | `9941f389d1d3f2d1a5770666012792b3a860b60a6424629fecfb0724dcaccd3c` |
 | W4A8 | 2,775,676 | `4f743de3e3b75020871a7c81a946aebaf22a9bdbe5922ab2c800bfc42b471edf` |
 
+### 第 0 层的全部 512 个查询位置
+
+`siant-attention-all-probe` 将同一个测试源文件编译为第二个独立目标。编译开关只改变输出名称和观测位置的筛选，未改变原生计划、原语、状态读取、参数和词元输入。它使用 `siant-attention-all-probe-1`，按位置 0 到 511 输出完整的 `selections`。输入仍取自上述按精度冻结的真实轨迹。计算范围仍止于第 0 层头输出，不能据此判断第 0 层输出投影、后续层、完整生成、固件或实板表现。
+
+每个精度执行 74,496 个工作批。位置 p 从第 0 块起按时间顺序覆盖第 0 到第 p 行，最后一块长度为 `1 + p % 128`，第 0 块独占 FIRST。全程有 1,280 个查询块，9 个查询头各自保留 66 个 F32 的状态，合计 11,520 份 ATT_STEP 结果。每个位置有 9 份各 64 个 F32 的 ATT_END 结果，合计 4,608 份。逐块核对首行、长度、头到 KV 组和 MCU 的映射、批号及批内记录号，并核对末状态归一化后输出的全部原始字节。
+
+| 精度 | 整份 JSON 含 LF，字节数 | 标准输出 SHA-256 |
+|---|---:|---|
+| W8A8 | 16,909,919 | `8943acfd9caef4b8fc323c2426569512095feefd43a1e2878cbdffe14d2c0aa7` |
+| W4A8 | 16,909,960 | `259b0207297da312d571bfe2ac98ea9071120f2d460c33eaa1418efa80a5217c` |
+
+将 `states_f32le` 按位置、块、查询头顺序解码串联。将 `heads_f32le` 按位置、查询头顺序解码串联。两类摘要分别只覆盖对应的小端原始字节。
+
+| 精度 | ATT_STEP SHA-256 | ATT_END SHA-256 |
+|---|---|---|
+| W8A8 | `a89973295ea5863e30a9e807c86132ed297fc5257870bb096e90efcebbc98e59` | `adb97ec3762ac5f6b9368048698fab980b2fd4e418fbd7fc1acba7a7a6351f6f` |
+| W4A8 | `276050d258e2d6425141eecc7b72cdab4152c7646f53def799407ea0699de021` | `8ef956012716c15dacca31d5709fc4107e16af119145f67402c7496ea2073e6a` |
+
+从完整输出中仅保留位置 1、127、128、511，换回原 schema 后按原字段顺序紧凑序列化并加 LF，两个 SHA-256 分别与上节四点版本一致。Linux GCC 11.4 Release 下重建的原 `siant-attention-probe` 与 `e1db935` 的 ELF 逐字节相同，SHA-256 为 `bb11d67ff6aa6e9d9db5b28f9cccdbc243db216521a84e3d2d8f657539a83a31`。全输出仅通过管道进入内存。
+
+两种精度的 Tiny Dense 与 Tiny Zero 都按所有 16 个位置核对直接 Softmax、旋转结果和每块状态。Tiny Dense 另在位置 0、3、4、7、8、11、12、15 分别替换单个词元。该位置之前的所有已完成查询和缓存值保持不变。后续查询的 Q、K、V 在第 0 层也不变，但同一历史中含该词元的块状态应变化。首块到变更块之前的状态不受影响。以上对照只适用于第 0 层。
+
+Linux Release 与 Debug 加 ASan、UBSan 两套构建中，以下两项 CTest 均通过 2/2。沿用上节的 CMake 配置与映像校核命令，将实际执行的程序名改为 `siant-attention-all-probe` 即可复算两份完整输出的 SHA-256。小测试不需要模型文件。
+
+```bash
+b=build/attention-check
+cmake --build "$b" --target siant-attention-all-probe --parallel 1
+ctest --test-dir "$b" --no-tests=error --output-on-failure -R '^p5\.attention(_all)?_probe$'
+```
+
 ## P7 标定报告的跨版本装配
 
 原 `fit.py` 对 `configs/calibration/synthetic.json` 生成 9 组共 74 个观测的报告，其中 27 个为留出样本。Python 3.12.13 和 3.13.12 的浮点 `sum` 使 `data`、`op-45-1` 两组留出 MAPE 比 Python 3.10.12 高一个 binary64 末位，因而不能跨版本装配已有证据。拟合系数和逐样本残差没有变化。

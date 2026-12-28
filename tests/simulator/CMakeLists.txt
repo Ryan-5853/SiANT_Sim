@@ -457,11 +457,20 @@ add_test(NAME p5.quant_probe
 set_tests_properties(p5.quant_probe PROPERTIES LABELS "p5;replay" TIMEOUT 90)
 
 add_executable(siant-attention-probe attention_probe.cpp)
-target_link_libraries(siant-attention-probe PRIVATE siant_core)
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(siant-attention-probe PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
-endif()
+add_executable(siant-attention-all-probe attention_probe.cpp)
+target_compile_definitions(siant-attention-all-probe PRIVATE SIANT_ALL_ATTENTION_POSITIONS)
+add_dependencies(siant-attention-all-probe siant-attention-probe)
+foreach(target IN ITEMS siant-attention-probe siant-attention-all-probe)
+    target_link_libraries(${target} PRIVATE siant_core)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+    endif()
+endforeach()
 add_test(NAME p5.attention_probe
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/attention_probe.py"
             "$<TARGET_FILE:siant-attention-probe>")
 set_tests_properties(p5.attention_probe PROPERTIES LABELS "p5;offline" TIMEOUT 90)
+add_test(NAME p5.attention_all_probe
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/attention_probe.py"
+            "$<TARGET_FILE:siant-attention-all-probe>" --compare-legacy "$<TARGET_FILE:siant-attention-probe>")
+set_tests_properties(p5.attention_all_probe PROPERTIES LABELS "p5;offline" TIMEOUT 90)
