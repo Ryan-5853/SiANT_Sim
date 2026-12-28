@@ -484,3 +484,7 @@ add_test(NAME p5.layer0_probe
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/layer0_probe.py"
             "$<TARGET_FILE:siant-layer0-probe>")
 set_tests_properties(p5.layer0_probe PROPERTIES LABELS "p5;offline" TIMEOUT 90)
+
+add_test(NAME p5.kv_cross
+    COMMAND "${Python3_EXECUTABLE}" -IBS "${CMAKE_CURRENT_SOURCE_DIR}/test_kv_cross.py")
+set_tests_properties(p5.kv_cross PROPERTIES LABELS "p5;offline" TIMEOUT 30)
