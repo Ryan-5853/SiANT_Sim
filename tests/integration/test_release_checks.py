@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"tools/review"))
 import release_checks as rc
+import release_evidence as ev
 
 
 class Release(unittest.TestCase):
@@ -122,6 +123,85 @@ class Release(unittest.TestCase):
         (self.dir/"build.log").write_text("edited")
         with self.assertRaises(ValueError):
             check()
+
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.a, self.b = self.root/"origin", self.root/"result"
+        self.a.mkdir()
+
+    def test_board_and_host_inventory(self):
+        board = ev.board_pins()
+        self.assertEqual(len(board), 6)
+        self.assertEqual(len(ev.host_names()), 312)
+        for tag in [*ev.SESSIONS, *ev.HOSTS]:
+            self.assertIn(tag+"-complete.json", ev.host_names())
+            self.assertIn(f"cases/{tag}/through-511/report.json", ev.host_names())
+            self.assertNotIn(f"cases/{tag}/through-512/report.json", ev.host_names())
+        for name in board:
+            self.assertIn(Path(name).suffix, (".ioc", ".json"))
+
+    def test_shared_file(self):
+        (self.a/"item").write_bytes(b"data")
+        pins = {"item": rc.digest(self.a/"item")}
+        ev.copy_pinned(self.a, self.b, pins)
+        ev.copy_pinned(self.a, self.b, pins)
+        self.assertEqual(ev.exact(self.b, pins), {"files": 1, "bytes": 4})
+        with self.assertRaises(ValueError):
+            ev.add(pins, "item", "0"*64)
+        with self.assertRaises(ValueError):
+            ev.copy_pinned(self.a, self.b, {"../origin/item": pins["item"]})
+        (self.b/"item").write_bytes(b"lost")
+        with self.assertRaises(ValueError):
+            ev.copy_pinned(self.a, self.b, pins)
+        self.assertEqual((self.b/"item").read_bytes(), b"lost")
+        (self.a/"item").write_bytes(b"lost")
+        with self.assertRaises(ValueError):
+            ev.copy_pinned(self.a, self.b, pins)
+        (self.b/"extra").write_bytes(b"other")
+        with self.assertRaises(ValueError):
+            ev.exact(self.b, {"item": rc.digest(self.a/"item")})
+
+    def test_generation_scope(self):
+        values = dict(schema="siant-generation-evidence-v1", hardware_verified=False, timed=False,
+                      deployable=False, raw_checkpoints_included=False, raw_kv_included=False,
+                      review_sha256="3"*64, wire_sha256="4"*64, files={"cases/part/report.json": "5"*64})
+        file = self.a/"index.json"
+        def lookup(**changes):
+            file.write_text(json.dumps({**values, **changes}))
+            return ev.generation_files(self.a, rc.digest(file))
+        self.assertEqual(set(lookup()), {"index.json", "review.json", "wire.json", "cases/part/report.json"})
+        for update in ({"schema": "old"}, {"timed": 0}, {"deployable": True},
+                       {"raw_kv_included": True}, {"review_sha256": "0"*63},
+                       {"files": {"sessions/../../report.json": "0"*64}},
+                       {"files": {"sessions/hidden.csv": "2"*64}}):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                lookup(**update)
+        with self.assertRaises(ValueError):
+            ev.generation_files(self.a, "1"*64)
+
+    def test_final_only(self):
+        (self.a/"review.json").write_text(json.dumps(dict(revision="1"*40, preview=True)))
+        with self.assertRaisesRegex(ValueError, "unreleased review"):
+            ev.validate_review(self.a, "1"*40, "2"*64)
+        with self.assertRaisesRegex(ValueError, "unreleased review"):
+            ev.validate_review(self.a, "3"*40, "2"*64)
+
+    def test_unfinished_host(self):
+        doc = dict(schema="siant-host-archive-v1", simulated=True, hardware_verified=False,
+                   timed=False, deployable=False, files={}, sessions={})
+        file = self.a/"manifest.json"
+        file.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            ev.host_files(self.a, rc.digest(file))
+        doc["hardware_verified"] = True
+        file.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, "scope"):
+            ev.host_files(self.a, rc.digest(file))
 
 
 if __name__ == "__main__":
