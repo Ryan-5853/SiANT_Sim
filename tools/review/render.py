@@ -846,12 +846,67 @@ def all_queries(full, original, ids):
     return [[r["batches"], r["att_steps"], r["sha256"]] for r in records]
 
 
+LAYER0 = "ee82cb5b151b4fa39bc3eb6a282674f844743a02a4ef17c131d9348bebdf5cf4"
+LAYER_WIDTHS = {name: (1536 if name in {"gate", "up", "silu", "product"} else 576)
+                for name in ("embedding", "heads", "o", "h", "post_norm", "gate", "up", "silu", "product", "down", "x")}
+
+
+def validate_layer_edge(vectors, key):
+    values = {k: score(vectors[k][key]) for k in LAYER_WIDTHS}
+    for out, value in [("h", values["embedding"]+values["o"]),
+                       ("product", values["silu"]*values["up"]), ("x", values["h"]+values["down"])]:
+        require(struct.pack("<f", value).hex() == vectors[out][key], f"layer-0 {out} {key}")
+    return values
+
+
+def layer_diagnostics(report, attention, down, ids):
+    keys = ("precision", "weights_sha256", "manifest_sha256", "trajectory_sha256",
+            "input_ids_sha256", "probe_stdin_sha256")
+    require(all(report[k] == attention[k] for k in keys), "layer-0 trajectory")
+    require(report["batches"] == sum(304+9*(i//128) for i in range(512)) and
+            report["checked_binary32"] == sum(LAYER_WIDTHS.values())*512 and
+            set(report["tensors_sha256"]) == LAYER_WIDTHS.keys() and
+            all(re.fullmatch(r"[0-9a-f]{64}", v) for v in report["tensors_sha256"].values()), "layer-0 counts")
+    expected_heads = {q["position"]: q["sha256"]["heads"] for q in attention["fp64_samples"]}
+    positions = (0, 1, 127, 128, 255, 256, 383, 384, 511)
+    samples = []
+    for p, sample in zip(positions, report["samples"], strict=True):
+        extra = 9*(p//128)
+        require((sample["position"], sample["input_id"], sample["silu_batch"], sample["batches"]) ==
+                (p, ids[p], 249+extra, 304+extra), "layer-0 coordinates")
+        vectors, checks = sample["vectors"], sample["reference_only_integer_checks"]
+        require(set(vectors) == LAYER_WIDTHS.keys() and set(checks) == {"o", "up", "gate", "down"},
+                "layer-0 samples")
+        if p in expected_heads:
+            require(vectors["heads"]["sha256"] == expected_heads[p], "head outputs")
+        if p == 0:
+            ref = checks["down"]
+            require(ref["scale_f32le"] == down["activation_scale_f32le"] and
+                    (ref["first_dot"], ref["last_dot"]) == (down["first_dot"], down["last_dot"]) and
+                    ref["codes_sha256"] == down["sha256"]["activation_i8"] and
+                    ref["dots_sha256"] == down["sha256"]["dot_i32le"] and
+                    vectors["down"]["sha256"] == down["sha256"]["output_f32le"], "initial Down")
+        start = validate_layer_edge(vectors, "first_f32le")
+        end = validate_layer_edge(vectors, "last_f32le")
+        values = {k: [start[k], end[k], vectors[k]["sha256"]] for k in LAYER_WIDTHS}
+        samples.append(dict(p=p, vectors=values))
+    require(report["scalar_integer_dots"] == len(samples)*(2*576+2*1536), "integer checks")
+    return dict(batches=report["batches"], checked=report["checked_binary32"], samples=samples,
+                dots=report["scalar_integer_dots"], tensors=report["tensors_sha256"])
+
+
 def kernel_records(runs, cases):
     attention = read(runs/"5fcc95c/quantized-attention.json", ATTENTION)
     full = read(runs/"d6e585a/quantized-attention-all.json", ALL_ATTENTION)
     require(full["schema"] == "siant-quantized-attention-all-1" and full["ordered_bitwise_equal"] is True
             and all(full[k] == attention[k] for k in ("model_id", "revision", "positions", "kv_block",
                     "query_heads", "kv_heads", "dim", "plans_sha256", "norm_policy", "scope")), "full probe")
+    layer = read(runs/"f4098b6/quantized-layer0.json", LAYER0)
+    require(layer["schema"] == "siant-quantized-layer0-1" and layer["ordered_bitwise_equal"] is True
+            and layer["scope"] == "embedding-through-layer0-residual" and layer["widths"] == LAYER_WIDTHS
+            and layer["measured_hardware"] is False and
+            all(full[k] == layer[k] for k in ("layer", "nodes", "schedule", "model_id", "revision", "positions",
+                "kv_block", "plans_sha256", "norm_policy")), "layer-0 source")
     projection = read(runs/"a7d608e/quantized-projections.json", PROJECTION)
     require(attention["schema"] == "siant-quantized-attention-1" and attention["ordered_bitwise_equal"]
             and attention["positions"] == 512 and attention["kv_block"] == 128 and
@@ -861,7 +916,8 @@ def kernel_records(runs, cases):
         require(data["layer"] == 0 and data["schedule"] == "paired" and data["nodes"] == 4
                 and data["measured_hardware"] is False, "layer-0 scope")
     items = []
-    for fmt, a, b, c in zip(("w8a8", "w4a8"), attention["cases"], projection["cases"], full["cases"], strict=True):
+    for fmt, a, b, c, tail in zip(("w8a8", "w4a8"), attention["cases"], projection["cases"],
+                                  full["cases"], layer["cases"], strict=True):
         key = "canonical-" + fmt
         host = cases[key, "paired"]
         ids = host["input_ids"]
@@ -895,10 +951,12 @@ def kernel_records(runs, cases):
                                 last=proj["last_dot"], samples=proj["sample_rows"], codes=proj["sampled_codes"]))
         items.append(dict(key=key, checked=c["checked_binary32"], states=c["checked_states"],
                           queries=all_queries(c, a, ids), aggregate=c["positions_sha256"],
+                          layer=layer_diagnostics(tail, c, b["projections"][1], ids),
                           heads=c["checked_heads"], steps=a["att_steps"], batches=a["batches"],
                           samples=a["selections"], weights=a["weights_sha256"], trajectory=a["trajectory_sha256"],
                           targets=targets, replayed=b["replayed_batches"]))
-    return dict(cases=items, attention=ATTENTION, projection=PROJECTION, full=ALL_ATTENTION)
+    return dict(cases=items, attention=ATTENTION, projection=PROJECTION, full=ALL_ATTENTION,
+                layer=LAYER0, widths=LAYER_WIDTHS)
 
 
 def digest_records(runs, cases):

@@ -106,6 +106,21 @@ class Sources(unittest.TestCase):
         self.assertEqual((folder/"index.json").read_bytes(), raw)
 
 
+    def test_layer_edges(self):
+        def channels(data):
+            import struct
+            return {key: {"first_f32le": struct.pack("<f", data.get(key, 0.)).hex()}
+                    for key in render.LAYER_WIDTHS}
+        inputs = dict(embedding=1., o=2., h=3., silu=-2., up=4., product=-8., down=-5., x=-2.)
+        self.assertEqual(render.validate_layer_edge(channels(inputs), "first_f32le")["x"], -2.)
+        for field in ["x", "product", "h", "o", "embedding", "down", "up", "silu"]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                render.validate_layer_edge(channels({**inputs, field: 0.}), "first_f32le")
+        with self.assertRaises(ValueError):
+            render.validate_layer_edge(channels({"x": -0.}), "first_f32le")
+        with self.assertRaises(ValueError):
+            render.validate_layer_edge(channels({"heads": float("inf")}), "first_f32le")
+
     def test_all_queries(self):
         ids = list(range(512))
         old = dict(precision="w4a8", weights_sha256="w", manifest_sha256="m", trajectory_sha256="t",

@@ -886,7 +886,7 @@ function selectGap(i){
 }
 function kernelsPage(){
  const k=D.kernels;
- $('kernels').innerHTML=`${intro('06　/　基础量化 · 第 0 层','注意力怎样跨过分块边界',
+ $('kernels').innerHTML=`${intro('06　/　基础量化 · 第 0 层','从注意力分块到残差写回',
    '用归档中的输入词元，从空缓存重算第一层注意力。每个查询头只能读到当前位置。切换位置 127 与 128，查看同一组头如何接着处理新增的键。')}
  <div class="card">
   <div class="section-title"><h2>可见范围和分块</h2>
@@ -909,16 +909,43 @@ function kernelsPage(){
    <p class="sub">第一行沿用已旋转的查询和键，第二行直接按相对角计算。这两个差值只用于诊断，<a href="#native">原生 F32 的超差</a>仍单独计数。</p>
   </article>
  </div>
+ <article class="card" id="residualCard">
+  <h2>从注意力头到下一层输入</h2>
+  <p>每个位置都核对 11 个向量。这里保留九个位置的首末分量，可对照残差相加和门控相乘。位置沿用上方选择。</p>
+  <div class="jump"><span class="label">查看分量</span>${k.cases[0].layer.samples.map(s=>`<button data-query="${s.p}" data-residual="${s.p}">${s.p}</button>`).join('')}</div>
+  <div id="layerRange" aria-live="polite"></div>
+  <div id="layerTable"></div>
+  <div id="layerProof"></div>
+  <p class="sub">完整层实验重复执行了注意力部分，两组核对数有重叠。九处整数点积在独立参考端额外复算。</p>
+ </article>
  <article class="card"><h2>位置 0 的投影抽查</h2>
   <p>第一个输入词元 ID 为 504。Q 和 Down 投影逐行检查整数点积与尺度，直接解包的权重码只覆盖指定样本行。</p>
   <div id="projectionRows"></div>
   <div id="kernelProof"></div>
  </article>
- <p class="notice">这个实验使用固定输入，检查范围止于第 0 层对应的算子。它没有运行整套模型的选词流程。<a href="#decoder">查看四节点输出</a></p>`;
+ <p class="notice">这个实验使用固定输入，从词嵌入算到第 1 层入口，未执行后续层和选词。<a href="#decoder">查看四节点输出</a></p>`;
  move("kernels",pos.kernels);
+}
+function showResidual(item,p){
+ const layer=item.layer, sample=layer.samples.find(v=>v.p===p);
+ const batches=304+9*Math.floor(p/128);
+ const names=[['embedding','词嵌入'],['heads','注意力头拼接'],['o','输出投影'],['h','注意力残差'],['post_norm','残差归一化'],
+              ['gate','门控投影'],['up','上投影'],['silu','SiLU'],['product','逐项相乘'],['down','下投影'],['x','第 1 层输入']];
+ const readable=x=>Object.is(x,-0)?'−0':x.toPrecision(6);
+ $('layerRange').innerHTML=`<p class="kvnote">位置 <b>${p}</b> 执行 ${batches} 批，第 ${batches-55} 批包含 SiLU。全程 <b>${fmt(layer.batches)}</b> 批，${fmt(layer.checked)} 项逐位一致。</p>`;
+ $('layerTable').innerHTML=sample?table('位置 '+p+' 的 11 个向量',['向量','宽度','第一项','末项'],
+    names.map(([key,name])=>tr([name,fmt(D.kernels.widths[key]),readable(sample.vectors[key][0]),readable(sample.vectors[key][1])],key==='h'||key==='x'))):
+    '<p class="notice">此位置已核对，未保留单独分量。可选择以上九个位置查看样本。</p>';
+ const proofArea=$('layerProof'), opened=!!proofArea.querySelector('details[open]');
+ proofArea.innerHTML=proof('查看第 0 层核对来源',
+   `<p class="hint">九个位置合计 ${fmt(layer.dots)} 次整数点积复算。每个全程摘要均按词元顺序拼接该向量的原始小端字节。</p>`+
+    digest('完整层报告',D.kernels.layer)+names.map(([k,name])=>digest(name+' · 512 个位置',layer.tensors[k])+
+       (sample?digest(name+' · 位置 '+p,sample.vectors[k][2]):'')).join(''));
+ if(opened)proofArea.querySelector('details').open=true;
 }
 function showKernel(p){
  const item=D.kernels.cases.find(r=>r.key===$('kernelModel').value);
+ showResidual(item,p);
  const anchor=item.samples.find(v=>v.position===p), n=p+1;
  const [batches,steps,pin]=item.queries[p], count=steps/9;
  const s=anchor||{blocks:Array.from({length:count},(_,i)=>({

@@ -73,7 +73,7 @@ try {
       await choose('kernelModel',c.key);
       for(const s of c.samples){
         const p=s.position;
-        await page.locator('button[data-query="'+p+'"]').click();
+        await page.locator('#kernels .grid2 button[data-query="'+p+'"]').click();
         assert.equal(await page.locator('#attentionRange').getAttribute('data-position'),String(p));
         assert.equal(await page.locator('#attentionBlocks tbody tr').count(),s.blocks.length);
         const coverage=await page.locator('#attentionRange .kvcell strong').allTextContents();
@@ -83,6 +83,20 @@ try {
         assert.ok((await contentOf('#attentionError')).includes(s.relative_angle_fp64.max_abs.toExponential(4)));
         await layout('kernels');
       }
+      for (const sample of c.layer.samples) {
+        const p=sample.p;
+        await page.locator('#residualCard [data-residual="'+p+'"]').click();
+        assert.equal(await page.inputValue('#kernelsNum'),String(p));
+        assert.equal(await page.locator('#layerTable tbody tr').count(),11);
+        assert.ok((await contentOf('#layerRange')).includes('5,210,112'));
+        assert.ok((await contentOf('#layerRange')).includes((304+9*Math.floor(p/128))+' 批'));
+        assert.ok((await page.locator('#layerProof').textContent()).includes(sample.vectors.x[2]));
+        assert.equal(await page.locator('#attentionError table').count(),[1,127,128,511].includes(p)?1:0);
+      }
+      await go('kernels',257);
+      assert.equal(await page.locator('#layerTable table').count(),0);
+      assert.ok((await contentOf('#layerTable')).includes('未保留单独分量'));
+      await layout('kernels');
       assert.equal(c.queries.length,512);
       for(const p of [0,3,126,129,255,256,383,384,510]){
         await go('kernels',p);
@@ -105,9 +119,11 @@ try {
       assert.equal(await page.inputValue('#kernelsNum'),'0');
       assert.ok(await page.locator('#kernels [data-step="-1"]').isDisabled());
     }
+    await page.locator('#layerProof summary').click();
     await page.locator('#kernelProof summary').click();
     await go('kernels',1);
     assert.equal(await page.locator('#kernelProof details[open]').count(),1);
+    assert.equal(await page.locator('#layerProof details[open]').count(),1);
     await layout('kernels');
     await nav('ledger');
     for (const key of data.keys){
