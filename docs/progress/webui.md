@@ -880,7 +880,13 @@ node --test --test-concurrency=1 \
 
 为 MCU 00 生成预检，在结果返回前按 Esc 关闭面板，改选 MCU 01 再打开。旧应答不能覆盖 MCU 01 的选择或激活确认按钮。提交已被服务受理后即使关窗，也可从任务记录找到它。迟到的回执不会把新面板切回原任务或重试。模拟目标、场景、原任务、功能集和制品须与当前预检一致。服务断开或更换时撤下预检和确认，重连后只保留选择并重读板型，不自动提交。
 
-在 Linux 上运行 `node --test --test-concurrency=1 tests/webui/preview-race.test.mjs`。Chromium 只延迟回环管理服务的应答，使用内存任务库并停用自动执行。把同一测试文件放入 `4a00d5b` 的独立源码副本，四项分别在旧目标预检、重试回执、重启后旧确认、错误预检响应处失败。修正后 4/4 通过。另用 `--test-name-pattern='^job selection|^desktop previews|^mobile shows UID|^Host admission|^three independent clients|^process death after'` 运行 `tests/webui/{browser,lifecycle,multi-client}.test.mjs`，6/6 通过。未调整用例时限，未访问真实设备。
+在 Linux 上运行 `node --test --test-concurrency=1 --test-name-pattern='^(Escape |a )' tests/webui/preview-race.test.mjs`。Chromium 只延迟回环管理服务的应答，使用内存任务库并停用自动执行。把同一测试文件放入 `4a00d5b` 的独立源码副本，四项分别在旧目标预检、重试回执、重启后旧确认、错误预检响应处失败。修正后 4/4 通过。另用 `--test-name-pattern='^job selection|^desktop previews|^mobile shows UID|^Host admission|^three independent clients|^process death after'` 运行 `tests/webui/{browser,lifecycle,multi-client}.test.mjs`，6/6 通过。未调整用例时限，未访问真实设备。
+
+### 刷新回执与当前节点
+
+2026-12-28 用 Chromium 在回环服务延迟 MCU 02 的 REPORT 应答，再切到 MCU 03。旧版会在“数据过期”和“未声明安全探测能力”旁显示“已收到模拟 REPORT”。底层 MCU 03 的状态和时间未变。现在提示注明发起节点，切换时撤下刷新提示。切回同一目标仍须等原请求结束，旧提示不会重新出现。其他目标可独立请求刷新。断开连接后撤销本页等待状态，旧回执不能解锁新请求。服务端选路、同目标轮询合并和组内互斥均未改变。
+
+在 Linux 运行 `node --test --test-concurrency=1 --test-name-pattern='^refresh ' tests/webui/preview-race.test.mjs`。测试使用内存任务库、1440 和 390 像素视口。用相同测试脚本替换 `cf0d444` 的隔离源码副本中的测试文件，四项分别在跨节点成功提示、切回后的迟到错误、同服务重连及更换服务后的旧请求占用处失败。修正后 4/4 通过，也核对了应答目标不符、Host 刷新和实际轮询次数。执行 `node --test --test-concurrency=1 tests/webui/{preview-race,router,report-polls}.test.mjs` 共 29/29 通过，另以 `--test-name-pattern='^three observing pages'` 运行 `tests/webui/browser.test.mjs` 通过 1 项。未接实板或串口。
 
 ### 选路异常与故障时身份
 

@@ -24,7 +24,8 @@ const now = () => serverAt + performance.now() - localAt;
 const unreachable = t => t.fields.communication?.value === 'offline' && fresh(t.fields.communication, now());
 const probeErrors = { NO_RESPONSE: '未应答', INVALID_REPORT: '应答校验失败' };
 let snapshot, socket, retry, serverAt, localAt, watchdog, generation = 0;
-let focus, online = false, requestInFlight = false;
+let focus, online = false;
+const refreshes = new Map();
 const terminal = new Terminal({ api, sendSubscription: data => socket.send(JSON.stringify(data)) });
 const jobs = new Jobs(api, () => selection().length ? selection() : [focus]);
 const configuration = new Configuration(api);
@@ -41,12 +42,21 @@ function age(field) {
   return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒前`;
 }
 
-let hide;
-function notice(message) {
+let hide, refreshNotice = false;
+function notice(message, refresh = false) {
+  refreshNotice = refresh;
   clearTimeout(hide);
   text($('#notice'), message);
   $('#notice').hidden = false;
   hide = setTimeout(() => { $('#notice').hidden = true; }, 3500);
+}
+
+// A return to the same target still shares its pending refresh. Only the
+// original visit may show its receipt, and only on the same connection.
+function retireRefresh() {
+  const pending = refreshes.get(focus);
+  if (pending) pending.retired = true;
+  if (refreshNotice) $('#notice').hidden = true;
 }
 
 async function api(path, data, method = 'POST', token) {
@@ -67,6 +77,10 @@ async function api(path, data, method = 'POST', token) {
 
 function setConnection(connected, message = '') {
   online = connected;
+  if (!online) {
+    retireRefresh();
+    refreshes.clear();
+  }
   $('#connection').classList.toggle('connected', online);
   text($('#connection'), online ? '服务已连接' : '正在重连');
   $('#warning').hidden = !message;
@@ -174,6 +188,7 @@ function clearFilters() {
 }
 
 function choose(id, reveal) {
+  if (focus !== id) retireRefresh();
   focus = id;
   if (reveal) clearFilters();
   else draw();
@@ -375,7 +390,7 @@ function drawDetails() {
   activity.update(snapshot, online);
   $('#open-terminal').disabled = !online;
   const blocked = t.refresh === 'report' ? uartBlock(t) : null;
-  $('#refresh').disabled = !online || !t.refresh || t.maintenance || !!blocked || requestInFlight;
+  $('#refresh').disabled = !online || !t.refresh || t.maintenance || !!blocked || refreshes.has(focus);
   text($('#reason'), t.refresh_reason ?? blocked ?? '');
 }
 
@@ -487,15 +502,27 @@ $('#raw').onclick = () => {
   $('#data-dialog').showModal();
 };
 $('#refresh').onclick = async () => {
-  requestInFlight = true;
+  const { target_id: id, name } = target();
+  if (!online || refreshes.has(id)) return;
+  retireRefresh();
+  const pending = { retired: false };
+  refreshes.set(id, pending);
   drawDetails();
+  const report = message => {
+    if (!pending.retired && refreshes.get(id) === pending) notice(name + ' · ' + message, true);
+  };
   try {
-    const result = await api(`/targets/${focus}/refresh`, {
+    const result = await api(`/targets/${id}/refresh`, {
       mode: 'mock', inventory_revision: snapshot.inventory_revision,
     });
-    notice(result.reason);
-  } catch (error) { notice(error.message); }
-  finally { requestInFlight = false; drawDetails(); }
+    report(result.target_id !== undefined && result.target_id !== id ? '刷新应答目标不符，请重试' : result.reason);
+  } catch (error) { report(error.message); }
+  finally {
+    if (refreshes.get(id) === pending) {
+      refreshes.delete(id);
+      if (focus === id) drawDetails();
+    }
+  }
 };
 
 let redraw;
