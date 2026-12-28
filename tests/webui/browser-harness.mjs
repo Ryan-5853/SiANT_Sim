@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { after } from 'node:test';
 import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -8,19 +9,32 @@ const { chromium } = createRequire(new URL('../../apps/manager/package.json', im
 const evidence = fileURLToPath(new URL('./test-results/', import.meta.url));
 await mkdir(evidence, { recursive: true });
 
+// Node runs each test file in a separate worker. Reuse only its Chromium
+// process. Cookies, storage, offline mode and open pages belong to a fresh
+// context per client. Closing it also closes any tabs created by the test.
+let launched;
+after(async () => {
+  if (launched) await (await launched).close();
+}, { timeout: 8000 });
+
 export async function open(t, width = 1440, height = 960, simulation, route = '', options = {}) {
   const settings = { tickMs: 500, stageMs: 180, simulation, ...options };
   let service = createManager(settings);
   const base = await service.start(0);
-  let browser;
+  const clients = [];
   t.after(async () => {
-    try { await browser?.close(); }
+    try { await Promise.all(clients.map(context => context.close())); }
     finally { await service.stop(); }
   }, { timeout: 8000 });
-  browser = await chromium.launch({ timeout: 12000 });
-  const context = await browser.newContext({ viewport: { width, height }, locale: 'zh-CN' });
-  const page = await context.newPage();
-  page.setDefaultTimeout(5000);
+  const browser = await (launched ??= chromium.launch({ timeout: 12000 }));
+  async function newClient(width, height) {
+    const context = await browser.newContext({ viewport: { width, height }, locale: 'zh-CN' });
+    clients.push(context);
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    return page;
+  }
+  const page = await newClient(width, height);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', msg => {
@@ -35,7 +49,7 @@ export async function open(t, width = 1440, height = 960, simulation, route = ''
     service = createManager({ ...settings, ...overrides });
     return service.start(Number(new URL(base).port));
   }
-  return { get service() { return service; }, base, browser, page, restart };
+  return { get service() { return service; }, base, browser, page, newClient, restart };
 }
 
 export async function capture(page, name) {

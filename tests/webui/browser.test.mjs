@@ -1035,7 +1035,7 @@ test('rejoining the same terminal recovers RX and never resubmits a TX', async t
 test('offline terminal clears live route claims and cannot resume under a different owner or a replaced MCU', async t => {
   let now = Date.now();
   const cluster = new Cluster({ clock: () => now });
-  const { page, base, browser, service } = await open(t, 1440, 960, undefined, '', { tickMs: 0, cluster });
+  const { page, base, newClient, service } = await open(t, 1440, 960, undefined, '', { tickMs: 0, cluster });
   const first = Promise.withResolvers();
   service.server.once('upgrade', (_, socket) => first.resolve(socket));
   await page.locator('#snapshot').click();
@@ -1043,8 +1043,7 @@ test('offline terminal clears live route claims and cannot resume under a differ
   await page.locator('#connection.connected').waitFor();
   const messages = [];
   service.server.on('request', req => { if (req.url.endsWith('/messages')) messages.push(req.url); });
-  const other = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
-  other.setDefaultTimeout(5000);
+  const other = await newClient(390, 844);
   await other.goto(base);
   await other.locator('#connection.connected').waitFor();
   await page.locator('#open-terminal').click();

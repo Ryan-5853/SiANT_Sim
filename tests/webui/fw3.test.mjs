@@ -18,11 +18,14 @@ async function service(t, path) {
   }
   t.after(close);
   async function request(route, data, status = 200) {
+    // advance() runs the FW3 CLI synchronously on the HTTP server's event
+    // loop. Don't reuse a socket whose idle deadline can elapse mid-batch.
+    const headers = { Connection: 'close' };
     const response = await fetch(url + '/api/v1' + route, data ? {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: url },
+      headers: { ...headers, 'Content-Type': 'application/json', Origin: url },
       body: JSON.stringify({ mode: 'mock', inventory_revision: manager.cluster.revision, ...data }),
-    } : {});
+    } : { headers });
     const result = await response.json();
     assert.equal(response.status, status, JSON.stringify(result));
     return result;
