@@ -1499,6 +1499,45 @@ ctest --test-dir "$BUILD" --output-on-failure -R '^p7\.(calibration|link_trace)$
 
 原标准 74 条合成观测单独复验。Python 3.10、3.12、3.13 从空目录重建，拟合和装配各三份文件均与 `runs/9d2cb89/{calibration,scenario}` 逐字节一致，`calibration.json` 保持前述 SHA-256。独立复算 47 条训练、27 条留出的预测与分组误差，Tiny 的虚拟时长保持 271,881,685 ns。38 个既有合成轨迹场景的 `audit.json` 保持 `cf5343a161e774a02fcfa8ecb046e5ac5c0708fded61d71d3fcd1349634629a6`，数据和 DDR 的读写服务训练与留出最大误差均为 0 ns。这些轨迹仅用于离线核对，不能证明实板性能。若其他历史观测触发了本次修复，旧证据仍由原版本复核，修订版须从原始观测在新目录重新拟合与装配。
 
+### P7 训练整数解和留出预测边界
+
+`tools/calibration/link_ambiguity.py` 只读原始观测和用同一份观测经当前 `fit.py` 生成的 `calibration.json`。先按字节重算报告，拒绝来源不一致或改动过的报告。验证对象限于这两个输入，`attach.py` 仍负责整套装配证据。诊断从标准输出返回 `siant-link-ambiguity-v1` JSON，不写入拟合目录，也不参与模型选择。Python 入口是 `diagnose(observations: bytes, report: bytes)`，将 `tools/calibration` 加入搜索路径后可直接导入。
+
+```bash
+python3 -B tools/calibration/link_ambiguity.py --observations configs/calibration/synthetic.json \
+    --report runs/9d2cb89/calibration/calibration.json
+python3 -B tests/simulator/test_link_ambiguity.py
+```
+
+按实际参与拟合的链路分别处理，未提供链路组时输出空 `links`。服务时长只用整数字节、每秒字节数和整数纳秒。数据口与 DDR 按读写方向变化计换向，Host 与 Fabric 控制口按完整请求与应答帧方向变化计换向。训练、留出都沿用观测中的 `change`，同一链路首笔没有换向费用。带宽取 1 到 2³²−1 B/s，启动、换向费用各取 0 到 2³²−1 ns，遵从标定器约束。
+
+- `exact` 表示能枚举所有精确解且至少有一个。对上节两组训练区间求交并检查截距差。给定带宽后两组截距唯一，所以 `ranges` 互不重叠。每段的 `min_Bps`、`max_Bps` 都可取，附带同段的 `setup_ns`、`turnaround_ns`，`count` 汇总段内所有整数速率。
+- `no_exact` 表示穷尽训练约束后没有完全匹配的模型，`count=0`。带噪观测仍可正常拟合。
+- `incomplete` 表示至少一组训练长度的最长值不足最短值的两倍，`count=null`。后两种情况均输出空 `ranges`，预测边界和最坏误差为 `null`，保留原拟合的预测。两组均须满足原拟合器的尺寸和斜率约束。
+
+先确定所有训练解，再按样本 ID 展示 `holdout`。固定截距时，传输时长随带宽增加而不增。对每段两个端点按原公式取整后求全局最小、最大预测，`min_ns` 与 `max_ns` 均可达，二者之间可能有缺口。每条的 `worst_abs_error_ns` 取观测到两个端点的最远距离，组内同名字段取所有留出样本的最大值。`predicted_ns` 始终是原拟合选点的预测。计算量与样本数成正比，无须逐一枚举数十万种速率。
+
+原 74 条合成样本的 control、data、ddr 分别有 39,063、9,766、244,140 组精确参数。各条 80 B、256 B 留出预测上下界重合，最坏绝对误差均为 6 ns。Python 3.10、3.12、3.13 的诊断输出 SHA-256 均为 `dc3e0e6a113a74485c9f2fd890fba79a734a3d1808b45ea5d1b0cd0a4da155e7`。
+
+上节 64 MB/s 反例的两段可行带宽为 63,998,375 至 63,999,374 B/s 和 64,000,000 至 64,000,375 B/s，启动分别为 1,999 和 2,000 ns，换向均为 500 ns。65,536 B 同向留出预测的两端为 1,025,995 和 1,026,026 ns，区间内 1,026,005 ns 不可达。原选点预测 1,026,010 ns，观测 1,026,000 ns，最坏绝对误差 26 ns。换向时各预测和观测均增加 500 ns。下面的合成复现不依赖归档，临时文件自动清理。
+
+```bash
+python3 -B - <<'PY'
+from pathlib import Path
+import sys, tempfile, subprocess,json
+sys.path.insert(0, "tests/simulator")
+from test_link_ambiguity import rows, observations
+with tempfile.TemporaryDirectory() as tmp:
+    raw, out = Path(tmp)/"input.json", Path(tmp)/"fit"
+    raw.write_bytes(observations(rows((32,64,2048,4095))+rows((65536,), split="holdout")))
+    cli = [sys.executable, "-B"]
+    subprocess.run(cli+["tools/calibration/fit.py", "--observations", raw, "--output", out], check=True)
+    output = subprocess.check_output(cli+["tools/calibration/link_ambiguity.py", "--observations",
+                                         raw, "--report", out/"calibration.json"])
+    print(json.loads(output)["links"]["data"])
+PY
+```
+
 ## D5 从词元嵌入到第 0 层末残差
 
 `siant-layer0-probe` 是独立测试程序。它使用与全位置注意力核对相同的两套基础映像和各自的固定 512 词元输入。每个位置调用原 `plan_step`，保留从嵌入到第 0 层最后一次残差 FLUSH 的前缀。检查该 FLUSH 和未执行的第 1 层第一个 PREFETCH 指向同一段 `model.layers.0.x`。只推进已执行批次的端点序号、窗口代次和 KV，检查第 0 层历史已完整提交，第 1 层对应位置尚不可读。
