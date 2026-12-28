@@ -227,6 +227,7 @@ def execute(args, output, work, ui):
                     "integration.quality_restore_guards", "integration.quality_restore",
                     "integration.sampling_guards", "integration.sampling_history", "integration.sampling_runs",
                     "integration.quality_guards", "integration.quality_archive", "integration.quality_replay",
+                    "p5.attention_probe", "integration.quant_attention_guards", "integration.quant_attention",
                     "p5.quant_probe", "integration.quant_projection_guards", "integration.quant_projection",
                     "integration.qwen_staging", "integration.decoder_compact_guards",
                     "integration.decoder_history_guards", "integration.decoder_digest_archive",

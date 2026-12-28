@@ -420,6 +420,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     --models "${SIANT_MODEL_DIR}" --probe "$<TARGET_FILE:siant-quant-probe>")
             set_tests_properties(integration.quant_projection PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 180)
         endif()
+        add_test(NAME integration.quant_attention_guards
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_quantized_attention.py")
+        set_tests_properties(integration.quant_attention_guards PROPERTIES LABELS "p5;integration;offline" TIMEOUT 60)
+        if(SIANT_MODEL_DIR AND SIANT_STREAM_TIMING_DIR)
+            add_test(NAME integration.quant_attention
+                COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_quantized_attention.py"
+                    --models "${SIANT_MODEL_DIR}" --timing "${SIANT_STREAM_TIMING_DIR}"
+                    --probe "$<TARGET_FILE:siant-attention-probe>")
+            set_tests_properties(integration.quant_attention PROPERTIES LABELS "p5;integration;model-assets" TIMEOUT 300)
+        endif()
     endif()
 endif()
 
