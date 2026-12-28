@@ -411,3 +411,15 @@ target_link_libraries(siant-wave-run PRIVATE siant-wave-session siant-wave-plan)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(siant-wave-run PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
 endif()
+
+add_executable(siant-wave-check wave_check.cpp)
+target_link_libraries(siant-wave-check PRIVATE siant-wave-session siant-wave-plan)
+add_dependencies(siant-wave-check siant-wave-feedback siant-wave-run)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant-wave-check PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+endif()
+add_test(NAME p6.wave_overlap
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/wave_check.py"
+            --check "$<TARGET_FILE:siant-wave-check>" --engine "$<TARGET_FILE:siant-wave-run>"
+            --feedback "$<TARGET_FILE:siant-wave-feedback>")
+set_tests_properties(p6.wave_overlap PROPERTIES LABELS "p6;offline" TIMEOUT 240)
