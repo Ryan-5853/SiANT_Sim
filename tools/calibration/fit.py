@@ -193,6 +193,47 @@ def operation(rows, profile):
     return dict(scale_ppm=a, extra_cycles=extra)
 
 
+def link_intervals(group, maximum):
+    """Return exact rate intervals for three candidate integer intercepts.
+
+    At a true solution y = a + x*slope + e with 0 <= e < 1. The intercept
+    through the two extreme lengths differs from a by (1+r)*e0 - r*e1,
+    r = x0/(x1-x0). If x1 >= 2*x0, its floor is at most one away from a.
+    On narrower spans this bounded search need not find every solution.
+    """
+    x0, y0 = min(group)
+    x1, y1 = max(group)
+    offset = (x1*y0 - x0*y1)//(x1-x0)
+    for a in range(max(0, offset-1), min(maximum, offset+1)+1):
+        lo, hi = 1, U32
+        for x, y in group:
+            ticks = y-a
+            if ticks < 1:
+                break
+            # ceil(z/rate) == ticks iff (ticks-1)*rate < z <= ticks*rate.
+            z = x*NS
+            lo = max(lo, ceildiv(z, ticks))
+            if ticks > 1:
+                hi = min(hi, (z-1)//(ticks-1))
+            if lo > hi:
+                break
+        else:
+            yield a, lo, hi
+
+
+def exact_link_candidates(groups, center):
+    same = list(link_intervals(groups[0], U32))
+    changed = list(link_intervals(groups[1], 2*U32))
+    for a, low, high in same:
+        for b, start, stop in changed:
+            lo, hi = max(low, start), min(high, stop)
+            if lo <= hi and 0 <= b-a <= U32:
+                # With equal residuals the closest rate wins. Check both
+                # neighbors for half-integer ties under the original score.
+                for rate in (math.floor(center), math.ceil(center)):
+                    yield max(lo, min(hi, rate))
+
+
 def link(rows):
     # Fit one bytes slope plus two direction intercepts (same and changed).
     groups = [[(r["bytes"], r["observed"]) for r in rows if r["change"] == c] for c in range(2)]
@@ -215,7 +256,15 @@ def link(rows):
         turn = max(0, round(b)-setup)
         cost = sum((v-setup-c*turn)**2 for c, d in enumerate(diffs) for v in d)
         return cost, abs(rate-center), setup, turn, rate
-    _, _, setup, turn, rate = min(map(score, nearest(center, 1, U32, 4)))
+    best = min(map(score, nearest(center, 1, U32, 4)))
+    if best[0] or max(best[2:4]) > U32:
+        # Keep the original noisy fit unless the training data admit an
+        # exact legal model. The nearest zero-error intercept can exceed
+        # U32 even when a slightly different rate gives a valid one.
+        exact = min(map(score, exact_link_candidates(groups, center)), default=None)
+        if exact is not None and exact[0] == 0:
+            best = exact
+    _, _, setup, turn, rate = best
     return dict(bandwidth_Bps=rate, setup_ns=integer(setup, 0), turnaround_ns=integer(turn, 0))
 
 

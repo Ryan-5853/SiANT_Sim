@@ -17,6 +17,107 @@ def event(batch, name):
     return next(e for e in batch["events"] if e[1] == name)
 
 
+class RoundedLinks(unittest.TestCase):
+    @staticmethod
+    def rows(sizes, rate, fixed=2000, turn=500, split="train"):
+        return [dict(id=f"rounded-{split}-{c}-{n}", group="data", split=split, unit="ns",
+                     bytes=n, change=c, observed=fixed+c*turn-(-n*10**9//rate))
+                for c in (0, 1) for n in sizes]
+
+    def test_independent_integer_sweep(self):
+        for sizes, rate, count, chosen, setup in (
+                ((32, 64, 2048, 4095), 64000000, 1376, 63999374, 1999),
+                ((32, 64, 4095, 8192), 52000000, 153, 52000000, 2000),
+                ((32, 64, 4095, 4097), 16250000, 5, 16250004, 2000),
+                ((1, 65536, 1 << 28), 320000000, 1, 320000000, 2000),
+                ((1, 4096), 1, 1, 1, 2000)):
+            with self.subTest(rate=rate):
+                rows = self.rows(sizes, rate)
+                swept = trace.compatible_rates(rows)  # enumerates rates, not intercepts
+                self.assertEqual(swept["count"], count)
+                groups = [[(r["bytes"], r["observed"]) for r in rows if r["change"] == c]
+                          for c in (0, 1)]
+                combined = [dict(min_Bps=max(lo, low), max_Bps=min(hi, high),
+                                 setup_ns=a, turnaround_ns=b-a)
+                            for a, lo, hi in fit.link_intervals(groups[0], fit.U32)
+                            for b, low, high in fit.link_intervals(groups[1], 2*fit.U32)
+                            if max(lo, low) <= min(hi, high) and 0 <= b-a <= fit.U32]
+                self.assertCountEqual(combined, swept["ranges"])
+                model = fit.link(rows)
+                self.assertEqual(model, dict(bandwidth_Bps=chosen, setup_ns=setup, turnaround_ns=500))
+                self.assertEqual(fit.link(rows[::-1]), model)
+                for r in rows:
+                    self.assertEqual(fit.predict(r, {}, {"data": model}), r["observed"])
+
+    def test_directions_and_bounds(self):
+        for rate, sizes, offset, chosen in ((16250000, (32, 64, 4095, 4097), 0, 16250004),
+                                             (52000000, (32, 64, 4095, 8192), fit.U32, 52000000)):
+            rows = self.rows(sizes, rate, offset, offset)
+            self.assertEqual(fit.link(rows), dict(bandwidth_Bps=chosen, setup_ns=offset, turnaround_ns=offset))
+        # The legacy neighborhood admits zero residual only with setup
+        # U32 + 1. A different rate fits exactly within the parameter bounds.
+        upper = self.rows((4, 5, 8), 64000000, fixed=fit.U32)
+        self.assertEqual(fit.link(upper), dict(bandwidth_Bps=64102564, setup_ns=fit.U32, turnaround_ns=500))
+        for fixed, turn in ((fit.U32+1, 0), (0, fit.U32+1)):
+            with self.assertRaisesRegex(ValueError, "expected integer"):
+                fit.link(self.rows((1, 4096), 1, fixed, turn))
+        with self.assertRaisesRegex(ValueError, "outside runtime bounds"):
+            fit.link(self.rows((1, 2, 3, 4, 5, 6), 4000000000))
+        rows = self.rows((32, 64, 2048, 4095), 52000000)[:4]
+        with self.assertRaisesRegex(ValueError, "both directions"):
+            fit.link(rows)
+        changed = self.rows((96, 2048, 4096, 8192), 52000000)[4:]
+        with self.assertRaisesRegex(ValueError, "both directions"):
+            fit.link(rows + changed[:1])
+        self.assertEqual(fit.link(rows + changed),
+                         dict(bandwidth_Bps=52000104, setup_ns=2000, turnaround_ns=500))
+        # Short transfers may take exactly one tick, with no finite upper
+        # rate constraint other than U32. Check both ends by direct division.
+        rows = self.rows((1, 4, 5, 1 << 28), fit.U32, 0, 0)[:4]
+        points = [(r["bytes"], r["observed"]) for r in rows]
+        valid = [v for v in range(fit.U32-100, fit.U32+1)
+                 if all((n*10**9+v-1)//v == t for n, t in points)]
+        self.assertEqual(list(fit.link_intervals(points, fit.U32)), [(0, valid[0], valid[-1])])
+
+    def test_infeasible_and_narrow(self):
+        sizes = (32, 64, 4095, 8192)
+        noisy = self.rows(sizes, 52000000)
+        noisy.append(dict(noisy[-1], id="other", observed=noisy[-1]["observed"]+5))
+        negative_turn = self.rows(sizes, 52000000, turn=-1)
+        for rows, rate, fixed, turn in ((noisy, 51999481, 1999, 501),
+                                        (negative_turn, 51999991, 1999, 0)):
+            with self.assertRaisesRegex(ValueError, "no exact"):
+                trace.compatible_rates(rows)
+            self.assertEqual(fit.link(rows), dict(bandwidth_Bps=rate, setup_ns=fixed, turnaround_ns=turn))
+        # On a narrow span the true intercept can be outside the three
+        # candidates. Retain the original estimate and expose its residuals.
+        narrow = self.rows((128, 129, 136, 137), 320000000)
+        model = fit.link(narrow)
+        self.assertEqual(model, dict(bandwidth_Bps=318627451, setup_ns=1998, turnaround_ns=500))
+        self.assertTrue(any(fit.predict(r, {}, {"data": model}) != r["observed"] for r in narrow))
+
+    def test_holdout_cannot_choose_an_exact_rate(self):
+        doc = json.loads(trace.EXAMPLE.read_bytes())
+        base = [r for r in doc["samples"] if r["group"] != "data"]
+        train = self.rows((32, 64, 2048, 4095), 64000000)
+        # Two models agree on every training sample and disagree on 64 KiB.
+        # A blind fit must choose the same rate regardless of which held out
+        # prediction would win.
+        for rate, fixed, bias in ((64000000, 2000, 10), (63999374, 1999, 0)):
+            self.assertEqual(train, self.rows((32, 64, 2048, 4095), rate, fixed))
+            held = self.rows((65536,), rate, fixed, split="holdout")
+            doc["samples"] = base + train + held
+            report = json.loads(fit.fit(fit.encoded(doc))["calibration.json"])
+            data = next(r for r in report["groups"] if r["key"] == "data")
+            self.assertEqual(report["links"]["data"],
+                             dict(bandwidth_Bps=63999374, setup_ns=1999, turnaround_ns=500))
+            self.assertEqual(data["train"]["max_abs"], 0)
+            self.assertEqual(data["holdout"]["bias"], bias)
+        doc["samples"].append(dict(train[0], id="overlap", split="holdout"))
+        with self.assertRaisesRegex(ValueError, "holdout overlap"):
+            fit.fit(fit.encoded(doc))
+
+
 class Exercise(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
