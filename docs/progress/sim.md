@@ -882,3 +882,81 @@ ctest --test-dir "$build" -R '^p3\.arbitration(_grid)?$' --output-on-failure
 ### 静态链接与旧证据
 
 `21229d2` 保留原入口。GCC 11.4 Release 前后比较仅核心静态库的 `cluster.cpp.o` 变化。保持同一组调用方目标文件，仅换库重新链接，`siant-endpoint-test` 和 `siant-compute-test` 未变。`siant-sim-engine`、`siant-feedback-engine`、`siant-export-replay-engine`、`siant-stream-timing`、`siant-link-trace`、`siant-tests`、`siant-arbitration-grid-test`、`siant-paired-path` 和 `siant-packed-{feedback,check,path,run}` 共 12 个 ELF 包含 `run_cluster` 并改变摘要。`links.txt` 记录该对照，SHA-256 为 `69df6c433d402ea530093d01090d8a7cc712cdfe76e35e73925d957c994d2616`。既有实验仍按各自冻结源码与指纹复现，不替换旧档案。此次只修正模拟器的计划检查，未更改链路协议、端点执行或板级参数。
+
+## W8A8 成对调度的归一化输入复用
+
+仅 `BUILD_TESTING` 下的独立目标使用 `a5cc167` 的 [规划器](../../tests/simulator/norm_plan.cpp)。`siant-sim`、固件和已有 W4 实验均未启用此变换。条件固定为 SmolLM2-135M canonical W8A8、`paired`、`stream`、四节点各两扇 64 KiB 窗、128 行与 128 位置分块。除 52 和 64 MB/s 两档外保持 lab-4 原有合成参数。结果用于软件方案对照，首板实测仍需独立标定。
+
+W8A8 的满块为 113×576 = 65,088 B，或 42×1,536 = 64,512 B。再加一整行就超过 64 KiB 单窗容量。此前 W4 的双微块方案无法直接复用，但每个位置存在 61 次可精确定位的本地输入复用。
+
+- 节点 0 的词元嵌入先反量化到 X。后续 60 次残差 ADD 的结果在 Y。每次保留完整 STORE 和 FLUSH，应答成功后才发起增益预取。中间没有能够覆盖 X 或 Y 的本地写入。写回后的 DDR 残差仍然保留至后续残差相加。
+- 原本的两次 PREFETCH、一次双 LOAD 批、一次 RESERVE、一次 RMSNORM 与 STORE 批、一次 FLUSH，共 6 个批次。现在按顺序发起增益 PREFETCH（窗口 4）、输出 RESERVE（窗口 0）、单个 `LOAD G, RMSNORM, STORE Y` 批和 FLUSH。首个归一化读 X，后续均完整原地读写 Y 的前 576 个 F32，符合 `docs/OPERATORS.md` §4.2。增益 G 与输出独立，每步仍读 61×2,304 B 增益，不在位置间缓存。
+- [核对器](../../tests/simulator/norm_check.cpp)覆盖首尾、128 位置边界、错误归属、过时代次、非法配置、部分重叠和错误增益、回复丢失、失败会话隔离与重新装载。合并后的单个 MCU 帧最长 8 条记录，不新增事件槽。节点 0 每位置减少 61 批，Fabric128 同样减少 61 批，窗口 0 少经历 61 次分配。其他节点、窗口代次、计算和已提交的输出保持不变。
+- [独立逆变换](../../tests/simulator/norm_reuse.py)在逐帧核对 CRC、序号和完整成功应答后，从上一次 FLUSH 取得原始 DDR 读地址，补回重复的 PREFETCH 及 LOAD，拆开指令，恢复窗口代次、端点序号及 CRC。逐步比对旧版 Timing 的原始请求和应答摘要。另用刻意篡改操作数后重算 CRC 的 12 个负例检验该流程。
+
+### 两档 Full 与原有 Timing
+
+原档案为 `runs/f5277be/timing`。位置 0–4 的提示 ID 固定为 `[504,3575,282,4649,314]`。此后 [Full 工作进程](../../tests/simulator/norm_run.cpp)只根据刚读回的 logits 贪心选词，最后一次预测不回填。每个速率均为 512 个位置、508 个生成 ID，未给工作进程提供后续 token 或参考结果。TTFT 截止位置 4 的 Host 读取完成，稳态统计后续 507 个间隔。模型已载入，建链、分词和验证读回不计入时延。
+
+| 数据口假设 | 原 TTFT (s) | 复用 TTFT (s) | 原稳态 (token/s) | 复用稳态 (token/s) | 平均间隔降幅 | 各位置节省 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 52 MB/s | 8.173281335 | 8.050209260 | 0.555710 | 0.563417 | 1.36785% | 24.614415 |
+| 64 MB/s | 7.529910390 | 7.409372255 | 0.603629 | 0.612543 | 1.45521% | 24.107627 |
+
+每个位置都复核了差额。归一化阶段只有节点 0 活跃，少 61 次 MCU 停等、61 次共享控制请求及 61 次激活加载。每次少 104 B 双向 UART，分帧向上取整后少 346,667 ns。共享控制少 3,040 ns，DDR 服务少 7,400 ns，LOAD 派发少 100 ns。数据 DMA 少 46,308 ns 或 38,000 ns。剩余的增益读取仍有换向费用，算术、异步重叠、WAIT 和 Host 读取均不变。每位置计时差恰为这些差额之和乘 61。零基位置 128、256、384 相对前一位置增加的时间仍分别为每次 24.028650 ms（52 档）及 23.973210 ms（64 档）。
+
+每档工作批 5,115,392 → 5,052,928，DMA 提交 2,895,360 → 2,864,128，载入 76,665,227,264 → 76,593,268,736 B。写回 751,828,992 B，增益读取 71,958,528 B，乘加 73,392,390,144，节点 AXI / DTCM 分配峰值 222,080 / 2,368 B 均不变。每档的 75,300,864 个 binary32 与冻结 C 记录逐位置同位。每步另核对 180 行当前 KV，最后再读完整 KV 逐位置核对以排除后续改写。这些实验不改变原生框架的精度判定。
+
+### Linux 复现
+
+以下命令使用 GCC 11.4、CMake 3.22、Ninja 和 Python 3.10+，需本地已有已锁定的 W8A8 模型与原 Timing 档案。`p6.norm_reuse` 自身只需标准库和稀疏长度占位文件，不依赖真权重。故障注入使用 Timing，不据此作数值声明。`siant-norm-feedback smollm2 w8a8 paired stream /绝对路径/weights.bin` 沿用普通反馈进程的协议，在全新空目录运行，调用方先验证映像。
+
+```sh
+build=build/norm-w8-new
+out=runs/norm-w8-new
+base=/home/ryan/SiANT_Sim
+cmake -G Ninja -S . -B "$build" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build "$build" --target siant-norm-check --parallel 1
+ctest --test-dir "$build" -R '^p6\.norm_reuse$' --output-on-failure
+taskset -c 9 nice -n 14 python3 -B tests/simulator/norm_reuse.py \
+    --engine "$build/bin/siant-norm-run" --positions 512 --output "$out" \
+    --manifest "$base/out/models/93efa2f097d5/w8a8/manifest.json" \
+    --baseline "$base/runs/f5277be/timing"
+```
+
+仿真工作树的 `runs/norm-w8-5916dcd-01` 保存约 1.3 MiB 摘要。原执行程序、脚本副本、输入摘要及日志在 `build/norm-w8-5916dcd-01`。两档累计 1,108.94 用户态 CPU 秒，墙钟 18 分 34.06 秒，最大常驻内存 216,520 KiB。原工作进程 SHA-256 为 `9f726df3a0983ae5d9197cbe28815aaf0e9a124b8188e3eecfc43788309c4062`。下面从受信索引检查存档，并从代码重建全部工作帧、复核两次转换和时序差额，不重复执行数值计算。`--engine` 指向生成档案的原 ELF，`--check` 可用新编译的检查器。
+
+```sh
+taskset -c 9 nice -n 14 python3 -B tests/simulator/norm_check.py \
+    --archive runs/norm-w8-5916dcd-01 \
+    --trust 933480c590280ca634bb9e29bc9aa2d3f373cf80aebd180e0a23e475581043f3 \
+    --baseline "$base/runs/f5277be/timing" \
+    --engine build/norm-w8-5916dcd-01/frozen/siant-norm-run \
+    --check "$build/bin/siant-norm-check"
+```
+
+[复核程序](../../tests/simulator/norm_check.py)已分别重建两档各 5,052,928 对工作帧。两档请求 SHA-256 均为 `8537185b8f881602aa3fd9b6e3eab9b1fc2b389d8e30be34dcd2efce13e714dd`，应答均为 `291165c89cf3bf4ba7c66666ad8ce95e5fdbc965b19b229b54ddaf15d8396e9b`。均按逻辑批次顺序拼接含 CRC 的原始帧，不含建链。两档检查点 SHA-256 均为 `c1d1f3f6656ac8244c8df784362a8fde19a7f14a2aa53ed9ab7dafe938a34f09`。
+
+### 补充诊断的边界
+
+- **仅前 16 个位置的首块同步。** 仿真工作树 `build/norm-w8-5916dcd-01/sync` 的 `shift.cpp` 单独把首个 W 与 QUANTIZE 同批的 `LOAD_ASYNC` 改为同步 `LOAD`，移除该次 WAIT，其他批次不变。固定原始或本地复用两个起点，52 / 64 MB/s 各执行 16 位置 Full。四组都能逐位置补回 WAIT 与异步载入并恢复起点的双向帧摘要，读回与同一有序 C 记录同位。两种速率下，相对各自起点每个短程位置再省 11.000430 ms。每节点少 121 条各 32 B 的指令，每条少 106,667 ns 串行服务。原重叠的 91 次长度 576 的量化与 30 次长度 1,536 的量化分别增加 11,177 ns 和 29,639 ns。由此得到 91×(106,667−11,177) + 30×(106,667−29,639) ns，和轨迹相符。该诊断没有新增正式模式，也未覆盖 512 位置。
+- **W4 V2 与新版 DDR 校验器。** 仿真工作树 `build/norm-w8-5916dcd-01/ordered-v2` 的 `check.py` 直接包含 `5916dcd` 的 `src/runtime/cluster.cpp`，逐位置调用实际的 `DependencyGraph::validate`。另核对 V2 权重片段的生存期、独立可达性与原 W4 两档逐位置帧摘要。每档 4,500,992 批，15,301,120 对重叠读写，未出现无序对，全部请求及预期成功应答摘要与原始 Full 一致。`report.json` 的 SHA-256 为 `a3d807aa279826c902b65db5e14aa188058df2e4f3007059598c8d13d2658e6b`。此项为计划和协议复核，未执行新的 W4 推理。
+
+### 追加可重复入口
+
+以下可选目标只编译研究用进程。它们既不修改常规 `Session`，也不覆盖上述归档。输入目录需保留当时的原始索引和摘要。旧档案与其 ELF 仍按原提交复验。
+
+```sh
+cmake --build "$build" --target siant-replay-studies --parallel 1
+taskset -c 9 nice -n 14 python3 -B tests/simulator/replay_studies.py \
+    --bin "$build/bin" --baseline "$base/runs/f5277be/timing" \
+    --manifest "$base/out/models/93efa2f097d5/w8a8/manifest.json" \
+    --norm-full runs/norm-w8-5916dcd-01 --packed-full runs/packed-w4-3560cf7-01 \
+    --output runs/replay-studies-new
+```
+
+[重建脚本](../../tests/simulator/replay_studies.py)先核验原始索引、逐位置记录、C 参考和 W8 映像。两档各运行三个独立 16 位置 Full 进程。A 是归一化输入复用，B 是[首块同步](../../tests/simulator/sync_probe.cpp)，AB 在 A 上叠加 B。A 与冻结的 512 位置前缀逐字段匹配。B 和 AB 的每帧检查、读回及资源计数另绑定初版四组原始短测的规范化 JSON 行摘要。AB 先恢复 A，再逆变换回普通成对计划。`intervals_vs_original` 的基准始终为原始成对调度，B 与 AB 的逐位置 `saved_ns` 则分别相对原始和 A。
+
+W4 使用[独立预检器](../../tests/simulator/packed_preflight.cpp)，在 `--wire` 路径先给出一个跨 Fabric 无序且仅重叠 1 B 的反例，要求报 `unordered_ddr_access`。合法计划经真实 `run_cluster` 通过图校验，在首个派发回调抛出哨兵，确认端点序号、事件与窗口均未改变。随后复用 V2 的权重生存期检查、请求与预期成功应答编码，逐帧和逐位置复核原档案与 `binding.json`。每档 512 个计划，4,500,992 批。这里既不执行工作帧，也不重新测算 W4 时间或重复统计独立可达对。
+
+本次独立重建目录为仿真工作树 `build/studies-a5cc167-01/proof_v1/result`，索引 SHA-256 为 `c1c7af8b9dc669fea2cc165cc02d36e77570257a892a36670ad98b2be8acec12`。Ninja 重建 A 的 ELF 摘要仍为 `9f726df3…09c4062`，四个 B 与 AB 结果与原始短测逐行摘要完全一致。单核墙钟 104.98 秒，峰值常驻 212,300 KiB。硬件验证状态仍为 false。

@@ -359,3 +359,31 @@ add_test(NAME p6.norm_reuse
             --check "$<TARGET_FILE:siant-norm-check>" --engine "$<TARGET_FILE:siant-norm-run>"
             --feedback "$<TARGET_FILE:siant-norm-feedback>")
 set_tests_properties(p6.norm_reuse PROPERTIES LABELS "p6;offline" TIMEOUT 240)
+
+# Optional archival reproduction. Each callable planner has a separate symbol.
+# No extra transforms are linked into the original Full or feedback workers.
+add_library(siant-sync-session OBJECT EXCLUDE_FROM_ALL ../../src/runtime/session.cpp)
+target_compile_definitions(siant-sync-session
+    PUBLIC Session=SyncSession infer=sync_infer greedy=sync_greedy
+    PRIVATE plan_step=sync_plan_step)
+target_link_libraries(siant-sync-session PUBLIC siant_core)
+foreach(target IN ITEMS siant-sync-probe siant-norm-sync-probe)
+    add_executable(${target} EXCLUDE_FROM_ALL norm_run.cpp sync_probe.cpp)
+    target_link_libraries(${target} PRIVATE siant-sync-session siant-norm-plan)
+endforeach()
+target_compile_definitions(siant-norm-sync-probe PRIVATE LOCAL_NORM)
+
+add_library(siant-packed-gated-wire OBJECT EXCLUDE_FROM_ALL packed_check.cpp)
+target_compile_definitions(siant-packed-gated-wire PRIVATE packed_plan_step=checked_packed_plan_step)
+target_link_libraries(siant-packed-gated-wire PRIVATE siant-packed-session)
+add_executable(siant-packed-preflight EXCLUDE_FROM_ALL packed_preflight.cpp)
+target_link_libraries(siant-packed-preflight PRIVATE
+    siant-packed-gated-wire siant-packed-session siant-packed-plan)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    foreach(target IN ITEMS siant-sync-session siant-sync-probe siant-norm-sync-probe
+                            siant-packed-gated-wire siant-packed-preflight)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+    endforeach()
+endif()
+add_custom_target(siant-replay-studies DEPENDS siant-norm-run siant-sync-probe
+                  siant-norm-sync-probe siant-packed-preflight)
