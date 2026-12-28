@@ -54,6 +54,7 @@
     "CUBE": "out/st/commands/hal-command-rx0",
     "CUBES": "out/st/commands",
     "CUBE_IOC": "out/st/commands/hal-command-rx0/SiANT_H723ZE/SiANT_H723ZE.ioc",
+    "CUBE_RESOURCES": "runs/4db7cc9",
     "DECODER": "runs/89faa13/web-fixtures/p5-a15-smoke1-w8a8-smoke-full-4",
     "DESIGN": "runs/122044e/extended",
     "FEEDBACK": "runs",

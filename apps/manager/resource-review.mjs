@@ -3,7 +3,7 @@ import { check, nonnegative, object, readJSON, inChild, inDirectory } from './re
 import { reviewMemory } from './resource-memory.mjs';
 
 // Supplied by release review. No HTTP/CLI trust overrides.
-const resourceReviewSha256 = null;
+const resourceReviewSha256 = '543a9ee07f5a8fd6bccd73173cfdfc9a3559ed2af5396fe51baa3399980cb083';
 const files = {
   routes: { 'summary.json': 4096, 'snapshots.json': 384*1024, 'exact.json': 64*1024 },
   memory: { 'summary.json': 16*1024, 'evidence.json': 128*1024 },
