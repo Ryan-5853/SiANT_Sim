@@ -1018,6 +1018,91 @@ def digest_records(runs, cases):
     return dict(index=COMPACT, cases=rows, receipt=receipt, size=size)
 
 
+GREEDY = {
+    "w8a8": "077b7e0e183feffed30b5337be6b69073a1e6f7a81e439fef22611b7e6371c68",
+    "w4a8": "6652365642302c74fef9af8a1daebae91fd3697fe95163f6fd1d5572965e753b",
+}
+ORACLE_INPUTS = "d69fb4efeb0f0d172e2d93c1406542bb2d47644dee6905aab62a47904f3d2d69"
+CACHE_RECORD = "9fb092e/kv-through-255.json"
+CACHE_PIN = "71c953c4fcbb89d225c13a3c956e0125581ae2d2c93c97dbc3cb2e06808eda15"
+
+
+def greedy_inputs(key):
+    return {"Full": "dc076eb/long/full512.json",
+            "Host": "dc076eb/long/summary.json",
+            "attention": "3c78dcc/attention/summary.json",
+            "metadata": f"3c78dcc/attention/vectors/canonical-{key}/metadata.json",
+            "paired": f"dc076eb/long/canonical-{key}-paired.json",
+            "pipeline": f"dc076eb/long/canonical-{key}-pipeline.json",
+            "wave": f"ba4c83e/{key}/52000000.json"}
+
+
+def greedy_cases(runs, cases, kernels, preview):
+    data = file_bytes(runs/"b049142/inputs.sha256")
+    require(sha(data) == ORACLE_INPUTS, "greedy inputs")
+    pins = {line[66:]: line[:64] for line in data.decode("ascii").splitlines()}
+    require(len(pins) == 11 and set(pins) == {f for k in GREEDY for f in greedy_inputs(k).values()},
+            "greedy evidence list")
+    kv = read(runs/CACHE_RECORD, CACHE_PIN)
+    end = kv["w8_rx0_through"]
+    require(kv["schema"] == "siant-layer-kv-512-2" and kv["hardware_verified"] is False
+            and kv["simulated_timing"] is False and end in (255, 511)
+            and (preview or end == 511), "unverified cache coverage")
+    steps = 5*512+end+1
+    totals = kv["totals"]
+    require(totals["route_positions"] == steps == totals["pages"]*16 and totals["routes"] == 6
+            and totals["compared_kv_bytes"] == steps*46080 and totals["checkpoint_bytes"] == steps*4*N,
+            "cache byte totals")
+    source = {item["key"]: item["layer"]["tensors"] for item in kernels["cases"]}
+    results = {}
+    for precision, pin in GREEDY.items():
+        key = "canonical-"+precision
+        report = read(runs/f"b049142/ordered-greedy-512-{precision}.json", pin)
+        cache = kv["cases"][key]
+        require(report["archives_sha256"] == {k: pins[p] for k, p in greedy_inputs(precision).items()},
+                "greedy source")
+        require(report["schema"] == "siant-ordered-greedy-512-1" and report["precision"] == precision and
+                report["hardware_verified"] is False and report["native_comparison"] is False, "CPU scope")
+        require(report["positions"] == 512 and report["selections"] == 508 and
+                report["fed_back_tokens"] == 507 and report["last_selection_fed_back"] is False and
+                report["elements"] == 512*N and report["checkpoint_bytes"] == 512*4*N and
+                report["logits_bytes"] == 512*4*49152 and report["kv_bytes"] == 512*46080, "CPU coverage")
+        require(all(report[k] == cache[k] for k in ("positions", "image_sha256", "checkpoints_sha256",
+                    "logits_sha256", "kv_bytes", "keys_sha256", "values_sha256", "kv_sha256", "kv_steps_sha256")),
+                "CPU and cache")
+        layers = report["residual_sha256"]
+        require(len(layers) == 30 and [dict(layer=i, **row) for i, row in enumerate(layers)] == cache["residual_sha256"]
+                and layers[0] == {k: source[key][k] for k in ("h", "x")}, "all-layer residuals")
+        m7 = "steady4x" if precision == "w4a8" else "steady8x"
+        for name, s in cache["sessions"].items():
+            count = end+1 if name == "steady8x" else 512
+            require(s["positions"] == count == 16*s["pages"], "page count")
+            if count == 512:
+                require(all(s[k] == report[k] for k in ("checkpoints_sha256", "logits_sha256", "kv_sha256")),
+                        "full KV and residuals")
+        for sched in SCHEDULES:
+            host = cases[key, sched]
+            for k in ("input_ids", "generated_ids"):
+                require(report[k+"_sha256"] == sha(json.dumps(host[k], separators=(",", ":")).encode()),
+                        "ordered greedy IDs")
+            require(host["image_sha256"] == report["image_sha256"] and
+                    host["checkpoints_sha256"] == report["checkpoints_sha256"] and
+                    report["prompt_ids"] == host["input_ids"][:5] and
+                    report["last_generated_id"] == host["generated_ids"][-1], "ordered feedback")
+            anchors = {a["position"]: a["kv_sha256"] for a in cache["anchors"]}
+            for sample in report["samples"]:
+                pos = sample["position"]
+                step = host["steps"][pos]
+                require(all(step[k] == sample[k] for k in ("input_id", "bytes", "logits_sha256", "sha256", "top1",
+                        "top1_f32le", "top2", "top2_f32le")), "ordered position")
+                if pos in anchors:
+                    require(anchors[pos] == sample["kv_sha256"], "ordered KV step")
+        results[key] = dict(layers=layers, digest=pin, zeros=report["negative_zero_locations"],
+                            checked=report["elements"], kv=report["kv_sha256"], logits=report["logits_sha256"],
+                            arm=cache["sessions"][m7]["positions"], last=report["last_generated_id"])
+    return dict(cases=results, inputs=ORACLE_INPUTS, cache=CACHE_PIN, totals=totals)
+
+
 def collect(evidence, info):
     runs = evidence / "runs"
     sources = Sources(runs, info)
@@ -1033,12 +1118,15 @@ def collect(evidence, info):
 def collect_sources(runs, info):
     cases, host = host_sources(runs)
     cold = cold_records(runs)
+    kernels = kernel_records(runs, cases)
+    runtime = runtime_records(runs, cases, info["hal"], info["wire"], info["preview"])
     return dict(info=info, keys=KEYS, host=host,
-                kernels=kernel_records(runs, cases), ledger=digest_records(runs, cases),
+                kernels=kernels, ledger=digest_records(runs, cases),
+                ordered=greedy_cases(runs, cases, kernels, info["preview"]),
                 quality=quality_records(runs, cases), sequential=sequential_records(runs, cases),
                 sampling=sampling_records(runs), first=first_error(runs),
                 fault=fault_records(runs), gaps=gap_records(runs, cases),
-                runtime=runtime_records(runs, cases, info["hal"], info["wire"], info["preview"]),
+                runtime=runtime,
                 timing=timing_records(runs, cases, info["timing"]),
                 native=native_records(runs, cases), cold=cold, fit=fit_records(runs,cold,"d40dd2a"),
                 sensitivity=sensitivity_records(runs,cases), double=double_records(runs,cases),

@@ -483,10 +483,52 @@ function decoder(){
   <div id="otherModes"></div>
   <p class="hint">每份映像从第 5 个位置起独立回送选词。输入历史可能已经分开，不能用本表推断相同输入下的量化误差。位置从 0 起。</p>
   <div id="decoderProof"></div>
+ </article>
+ <article class="card" id="orderedCase" hidden>
+  <div class="section-title"><h2>从五个提示词元重新生成</h2>
+   <div class="ctl">${select('orderedLayer','查看残差',Array.from({length:30},(_,i)=>[i,'第 '+i+' 层']),0)}</div>
+  </div>
+  <p id="orderedNote"></p>
+  <div id="orderedAudit" class="grid2"></div>
+  <div id="orderedLayers" aria-live="polite"></div>
+  <p class="sub">上方两条摘要分别覆盖选中层 512 步的注意力残差和前馈残差。每步都将原始小端浮点字节按顺序追加。更换层号可以查看各层记录。</p>
+  <div id="orderedSources"></div>
  </article>`;
  updateDecoder();
 }
+function showOrderedLayer(){
+ const c=D.ordered.cases[modelKey];
+ if(!c)return;
+ const n=+$('orderedLayer').value;
+ $('orderedLayers').innerHTML=digest('第 '+n+' 层 · 注意力残差 h',c.layers[n].h)+
+    digest('第 '+n+' 层 · 前馈残差 x',c.layers[n].x);
+}
+function showOrdered(){
+ const c=D.ordered.cases[modelKey];
+ $('orderedCase').hidden=!c;
+ if(!c){
+  $('orderedNote').textContent='';
+  for(const id of ['orderedAudit','orderedLayers','orderedSources'])$(id).replaceChildren();
+  return;
+ }
+ const t=D.ordered.totals;
+ $('orderedNote').textContent=`独立 CPU 从空缓存开始，按规定次序计算全部 30 层，每步自己选词。检查点和输出分数的摘要与两种调度的宿主 C 记录相同。这里核对的是基础 ${model(modelKey)}。`;
+ $('orderedAudit').innerHTML=list([['CPU 复算','512 个位置'],['检查点数值',fmt(c.checked)+' 个'],
+    ['选词和回送','508 次选词，507 次回送'],['末次选词 ID',String(c.last)]])+
+    list([['当前映像的两路宿主 C','各 512 个位置'],['连续 M7 已核缓存',c.arm+' / 512 个位置'],
+      ['全部六条路径的缓存页',fmt(t.pages)+' 页'],['缓存逐字节比较',fmt(t.compared_kv_bytes)+' B']]);
+ const tip=c.zeros.length?`共 ${c.zeros.length} 个负零，位置和分量下标为 ${c.zeros.map(([p,i])=>p+' / '+fmt(i)).join('、')}。`:'未发现负零。';
+ const panel=$('orderedSources'),opened=!!panel.querySelector('details[open]');
+ panel.innerHTML=proof('核对输出分数、缓存与原档',
+     `<p class="hint">${tip} 逐步比较保留了负零与正零的区别。这项复算不改变原生 Transformers 的 F32 容差结果。</p>`+
+     digest('全部输出分数',c.logits)+digest('按位置排列的键值缓存',c.kv)+
+     digest('独立 CPU 摘要',c.digest)+digest('复算所需的 11 个文件清单',D.ordered.inputs)+
+     digest('六条路径的缓存页复核',D.ordered.cache));
+ if(opened)panel.querySelector('details').open=true;
+ showOrderedLayer();
+}
 function updateDecoder(){
+ showOrdered();
  const p=pos.decoder,h=D.host[modelKey],step=h.steps[p];
  const [id,top,runner,score1,score2,hash]=step;
  const rows=[[0,'continuous'],[2,'continuous'],[0,'segment'],[2,'segment']];
@@ -1188,6 +1230,7 @@ document.addEventListener('change',e=>{
  if(['gapFmt','gapRate','gapSize'].includes(id))updateGaps();
  if(['variantSelect','splitSelect'].includes(id))updateQuality();
  if(id==='modelKey'){modelKey=v; updateDecoder()}
+ if(id==='orderedLayer')showOrderedLayer();
  if(id==='schedule'){sched=v; updateDecoder()}
  if(id==='timingKey'){timingKey=v; updateTiming()}
  if(id==='windowId')updateService();

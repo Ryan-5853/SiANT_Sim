@@ -185,6 +185,23 @@ try {
     await page.locator('#decoder h1').waitFor({state:'visible'});
     for (const key of data.keys) {
       await choose('modelKey',key);
+      const cpu=data.ordered.cases[key];
+      assert.equal(await page.locator('#orderedCase').isVisible(),Boolean(cpu));
+      if(cpu){
+        assert.ok((await contentOf('#orderedAudit')).includes('75,300,864'));
+        assert.ok((await contentOf('#orderedAudit')).includes(cpu.arm+' / 512'));
+        for(const n of [29,0,12]){
+          await choose('orderedLayer',String(n));
+          const panel=await contentOf('#orderedLayers');
+          for(const name of ['h','x'])assert.ok(panel.includes(cpu.layers[n][name]));
+        }
+        await page.locator('#orderedSources summary').click();
+        assert.ok((await contentOf('#orderedSources')).includes(cpu.kv));
+        await layout('decoder');
+        await page.locator('#orderedSources summary').click();
+      }else{
+        assert.equal(await page.locator('#orderedLayers').textContent(),'');
+      }
       for (const schedule of ['paired','pipeline']) {
         await choose('schedule',schedule);
         for (const p of [0,128,511]) await go('decoder',p);
