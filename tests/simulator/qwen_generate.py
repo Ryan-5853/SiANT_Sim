@@ -111,7 +111,38 @@ class Generation(unittest.TestCase):
                             ("response_bytes", 260)):
             self.assertEqual(original["device"][key] - group["device"][key], factor * saved, key)
 
+    def cancellation(self):
+        if sys.platform != "linux":
+            return
+        import signal
+        helper = Path(__file__).resolve().with_name("qwen_cancel.py")
+        for mode in ("before", "spawn", "waiting", "after", "published", "conflict"):
+            with self.subTest(signal_at=mode):
+                cwd = self.temp / mode
+                cwd.mkdir()
+                result = subprocess.run([sys.executable, "-B", helper, CLI, mode],
+                                        cwd=cwd, capture_output=True, timeout=15)
+                expected = -signal.SIGINT if mode == "waiting" else -signal.SIGTERM
+                self.assertEqual(result.returncode, 5 if mode == "conflict" else expected, result.stderr)
+                status = cwd / "reaped"
+                if mode == "before":
+                    self.assertFalse(status.exists())
+                else:
+                    code = -signal.SIGTERM if mode in ("spawn", "waiting") else 0
+                    self.assertEqual(int(status.read_text()), code)
+                out = cwd / "report"
+                self.assertEqual((out / "unrelated").read_bytes(), b"keep")
+                kept = {"unrelated"}
+                if mode == "published":
+                    kept.update(("manifest.json", "layout.json", "operations.jsonl", "logits.bin", "result.json"))
+                    self.assertEqual((out / "logits.bin").read_bytes(), b"one row")
+                if mode == "conflict":
+                    kept.add("logits.bin")
+                    self.assertEqual((out / "logits.bin").read_bytes(), b"other")
+                self.assertEqual({p.name for p in out.iterdir()}, kept)
+
     def synthetic(self):
+        self.cancellation()
         self.root = self.temp / "synthetic weights"
         synthetic_weights(self.root)
         for value in ("", ",0", "1,", "0,,1", "01", "0 1", "0, 1", "True", "1e2", "3.0",

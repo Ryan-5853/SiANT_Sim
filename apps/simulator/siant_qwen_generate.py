@@ -3,9 +3,15 @@
 No tokenizer, automatic BOS, oracle comparison, timing model or board access.
 """
 import argparse
+from contextlib import contextmanager
+import os
 from pathlib import Path
 import re
+import signal
+import subprocess
 import sys
+import tempfile
+import threading
 
 from siant_image import checked_open, require
 from siant_qwen import BUILD, save
@@ -53,7 +59,7 @@ def parse():
     return parser.parse_args()
 
 
-def generate(args, out):
+def generate(args, out, run):
     require(re.fullmatch(r"(?:0|[1-9][0-9]{0,5})(?:,(?:0|[1-9][0-9]{0,5}))*", args.prompt_ids),
             "invalid comma-separated prompt token IDs")
     prompt = list(map(int, args.prompt_ids.split(",")))
@@ -75,7 +81,7 @@ def generate(args, out):
     argv = [ENGINE.with_name("siant-qwen-prefix-engine"), args.prompt_ids, str(tile),
             *fault, precision]
     option = (args.max_new_tokens, VOCAB if eos is None else eos, int(args.save_logits))
-    result = run_prefix(out, manifest, layers, argv, generation=option)
+    result = run_prefix(out, manifest, layers, argv, generation=option, run=run)
     result.update(base, status="OK", logits_file=None, logits_sha256=None)
     bounded_evidence(out, result, args.wire_log)
     size = result["positions"] * VOCAB * 4
@@ -87,9 +93,74 @@ def generate(args, out):
             result.update(logits_file="logits.bin", logits_sha256=digest(raw))
         pending.rename(out / "logits.bin")
     save(out / "result.json", result)
-    print(f"{precision}, {result['positions']} positions, {result['stop_reason']}, "
-          f"generated IDs {result['generated_ids']}")
-    return 0
+    return result
+
+
+@contextmanager
+def cancellable_engine():
+    """Defer ordinary termination through child acquisition and publication."""
+    pending = None
+
+    def cancel(signum, _frame):
+        nonlocal pending
+        if pending is None:
+            pending = signum
+
+    def check():
+        if pending is not None:
+            raise SystemExit(128+pending)
+
+    def run(argv, **options):
+        check()
+        # Do not start a new process group. A supervising compact_session
+        # can still cancel the whole experiment. Here we own one direct child.
+        with subprocess.Popen(argv, **options) as child:
+            try:
+                while True:
+                    check()
+                    try:
+                        stdout, stderr = child.communicate(timeout=0.2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            except BaseException:
+                if child.poll() is None:
+                    child.terminate()
+                raise  # Popen.__exit__ waits before the private directory is removed.
+        check()
+        return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+
+    original = {}
+    try:
+        if os.name == "posix" and threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                previous = signal.getsignal(sig)
+                if previous in (signal.SIG_DFL, signal.default_int_handler):
+                    original[sig] = signal.signal(sig, cancel)
+        yield run, check
+    finally:
+        for sig, previous in original.items():
+            signal.signal(sig, previous)
+        if pending is not None:
+            # Preserve the actual terminating signal for the caller.
+            signal.signal(pending, signal.SIG_DFL)
+            signal.raise_signal(pending)
+
+
+def publish(stage, out, args):
+    # All files have closed, including the log and the optional logits.
+    # Never replace a destination that appeared since the empty-dir check.
+    names = ["manifest.json", "layout.json"]
+    if args.wire_log:
+        names.append("operations.jsonl")
+    if args.save_logits:
+        names.append("logits.bin")
+    names.append("result.json")
+    for name in names:
+        if os.path.lexists(out/name):
+            raise FileExistsError(out/name)
+    for name in names:
+        (out/name).hardlink_to(stage/name)
 
 
 def main():
@@ -99,14 +170,23 @@ def main():
         print("expected a new or empty output directory", file=sys.stderr)
         return 2
     out.mkdir(parents=True, exist_ok=True)
-    try:
-        return generate(args, out)
-    except (Failure, ValueError, RecursionError, OSError) as error:
-        code = error.code if isinstance(error, Failure) else 2
-        status = {2: "CONFIG", 3: "NUMERIC", 5: "INTERNAL"}[code]
-        save(out / "result.json", dict(status=status, numeric_checked=False, error=str(error)))
-        print(error, file=sys.stderr)
-        return code
+    with cancellable_engine() as (run, check):
+        with tempfile.TemporaryDirectory(dir=out, prefix=".qwen-") as work:
+            stage = Path(work)
+            try:
+                result = generate(args, stage, run)
+            except (Failure, ValueError, RecursionError, OSError) as error:
+                check()
+                code = error.code if isinstance(error, Failure) else 2
+                status = {2: "CONFIG", 3: "NUMERIC", 5: "INTERNAL"}[code]
+                save(out / "result.json", dict(status=status, numeric_checked=False, error=str(error)))
+                print(error, file=sys.stderr)
+                return code
+            check()
+            publish(stage, out, args)
+    print(f"{result['precision']}, {result['positions']} positions, {result['stop_reason']}, "
+          f"generated IDs {result['generated_ids']}")
+    return 0
 
 
 if __name__ == "__main__":

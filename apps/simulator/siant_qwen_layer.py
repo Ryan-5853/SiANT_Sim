@@ -200,7 +200,7 @@ def resources(manifest, args, tile, positions):
                     measured_hardware=False, node_count=1, window_count=2)
 
 
-def run_prefix(out, manifest, layers, argv, generation=()):
+def run_prefix(out, manifest, layers, argv, generation=(), *, run=subprocess.run):
     save(out / "manifest.json", manifest)
     with ExitStack() as stack:
         descriptors = []
@@ -221,7 +221,7 @@ def run_prefix(out, manifest, layers, argv, generation=()):
         argv.extend(map(str, generation))
         if manifest.get("projection") == "group":
             argv.append("group")
-        proc = subprocess.run(argv, cwd=out, capture_output=True, pass_fds=descriptors)
+        proc = run(argv, cwd=out, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=descriptors)
     if proc.returncode and (generation or proc.returncode != 4):
         message = proc.stderr.decode(errors="replace").strip() or "prefix engine failed"
         raise Failure(proc.returncode, message)
