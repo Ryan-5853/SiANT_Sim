@@ -163,6 +163,14 @@ def check_git(root, revision, archive_sha):
         return compare_source(root/"source", tar)
 
 
+def test_output(cases, key):
+    name = "integration."+key
+    match = [item for item in cases if item.get("name") == name]
+    require(len(match) == 1 and match[0].get("status") == "run" and
+            all(match[0].find(k) is None for k in ("error", "skipped", "failure")), f"test result {name}")
+    return match[0].findtext("system-out", "")
+
+
 def receipt(folder, profile, revision, archive_sha, lab_profile_sha):
     """Reconcile inventory, tests, Node counters and exact logs for one configuration."""
     data = read(folder/"acceptance.json")

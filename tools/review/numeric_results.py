@@ -23,10 +23,7 @@ STATS = ("past", "input_ids", "generated_ids", "stop_reason", "sim_time_ns",
 
 def report(cases, key):
     name = "integration."+key
-    match = [item for item in cases if item.get("name") == name]
-    require(len(match) == 1 and match[0].get("status") == "run" and
-            all(match[0].find(k) is None for k in ("error", "skipped", "failure")), f"test result {name}")
-    lines = match[0].findtext("system-out", "").splitlines()
+    lines = qa.test_output(cases, key).splitlines()
     # The simulator and the driver share the JUnit log. Only the driver emits
     # a report with the replay schema. CTest can interleave stderr with stdout.
     candidates = []

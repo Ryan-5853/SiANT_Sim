@@ -14,18 +14,13 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import collect
+from delivery_results import EXPECTED, VIEWS
 import release
 import release_evidence as ev
 import release_checks as qa
 from release_checks import identical, require
 
 MANAGER = ev.SOURCE/"apps/manager"
-VIEWS = (1440, 390, 320, 768)
-EXPECTED = dict(engine="chromium", widths=[1440, 320], sessions=8, round_trips=2,
-                models=6, records=218, routes=24, full_segment_routes=3,
-                unique_segment_positions=1725, overlap_positions=27)
-
-
 def node(tool, *argv, timeout=180):
     env = dict(os.environ)
     env.pop("SIANT_REVIEW_MANAGER", None)
@@ -49,6 +44,9 @@ def reconcile(host, standalone, inputs, original, compact, proof):
 def screens(lines):
     matches = [line for line in lines.splitlines() if "HAL sessions and segments" in line]
     require(matches == [f"{w} OK 218 HAL sessions and segments" for w in VIEWS], "offline browser coverage")
+    pins = [line for line in lines.splitlines() if "pin geometry" in line]
+    require(pins == [f"{w} LQFP144 pin geometry, selectors and digests OK" for w in VIEWS],
+            "pin diagram coverage")
     return list(VIEWS)
 
 
