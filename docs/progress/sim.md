@@ -856,3 +856,29 @@ python3 -B tools/calibration/trace_audit.py --check "$out" \
 ```
 
 仿真工作树保留 `runs/link-audit-a1a7329-01`。原始 `trace.jsonl` 为 724,043 B，SHA-256 为 `ad689a76d6fe7ed9857ae8dce9b079d73274dcaa639783831c05b723681630f4`。`audit.json` 为 41,291 B，摘要见复核命令。GCC 11.4 的 Release 和 Debug 加 ASan、UBSan 输出相同轨迹。Release 的 `p7.cpu_cost`、`p7.cost_cli`、`p3.arbitration_grid`、`p7.link_trace` 和 `p7.calibration` 均通过。
+
+## 跨 Fabric 队列的 DDR 读写顺序
+
+依据 `docs/ISA.md` §3.3，`run_cluster` 在发出第一帧前校验同一计划内的 `PREFETCH` 与 `FLUSH`。原入口可以让队列 1 先读出 4 B 的 `21 21 21 21`，队列 0 随后提交 `a5 a5 a5 a5`，对缺少依赖的计划仍报成功。只等待 MCU 的 `STORE` 也无法保证写入 DDR 的应答已经返回。窗口复用、相同代次或一次恰好排在写入后的 DDR 仲裁都不能替代前驱。
+
+校验采用 64 位半开区间。端点 FIFO 与显式前驱共同形成有向图。对跨队列的重叠读写，允许读取依赖写入成功，也允许写入等待旧值快照读取成功。路径可以经过 MCU、跨越多条队列或指向编号较大的前驱。两端均不可达时，以读取批次报告 `PLAN / unordered_ddr_access`，同时保留写入批次、双方端点和读窗口代次。拒绝时虚拟时间为零，不分配序号、不触发事务。零长度与地址加长度溢出的读取报 `input_range`。既有 `output_range`、跨队列 `output_overlap`、循环依赖、独立读及相邻区间规则保留。
+
+对写区间按起点排序，以终点的前缀最大值定位候选，避免同队列重复写入的短片段掩盖较早的长片段。按有效拓扑顺序为需要比较的 Fabric 队列分别传播可达的最新批号。每条队列内的批号严格递增，因此可判定直接和传递依赖。每个实际参与此检查的队列最多新增一列 32 位批号。静态校验不计入模拟时钟。不同 `run_cluster` 调用之间仍由调用方等待前一计划成功、排空，并按模型要求复位或保留状态。
+
+### 验证与范围
+
+- `p3.arbitration` 增加端点 0/31、窗口复用和过时代次、已初始化和空 DDR、嵌套写入、单字节重叠、非法端点及无效图等对照。丢一次应答后共发送两帧请求，仅提交一次 4 B，读者等收到成功应答后才启动。两次均丢失时读者未发帧。
+- Linux 工作树的 `build/ddr-read-audit-21229d2-01` 保留旧探针，`build/ddr-order-21229d2-new01` 保留修复后的核对结果。15 个案例中 7 个无序输入提前拒绝，其余 8 个结果与时序未变。原始链接审计的 `trace.jsonl` 摘要仍为 `ad689a76d6fe7ed9857ae8dce9b079d73274dcaa639783831c05b723681630f4`。
+- 独立按图重建并调用当前校验器，P3 的 7 个计划和 Tiny Dense 的 432 个位置全部通过。四节点 SmolLM2 canonical stream 三精度、pipeline/paired 各 512 个位置，先核对 52 与 64 MB/s 两档归档输入及每步双向帧 SHA-256 一致，再对每份唯一计划重新编码请求和成功应答。48,160,256 批共有 130,836,480 对重叠读写，其中 33,782,784 对同队，50,397,696 对跨队先写后读，46,656,000 对跨队先读后写。未出现无序对。`long.txt` 的 SHA-256 为 `8994b065790e58a01dedad051527b5e0e0184737a3bc5b0f8240a1621b139ece`。此处核对的是计划合法性和帧摘要，未重跑长程数值和端到端时延。
+- 仅在上述工作树构建目录运行的 `closure.cpp` 以 `0xdde21229` 为种子，生成 50,000 份小图，独立用全图传递闭包检查目标判定。16,656 份通过，33,344 份拒绝，零分歧。Release 相关回归 62/62，Debug 加 ASan、UBSan 的仲裁、时钟、窗口、重试、会话与链路回归 10/10。以下最小入口可复算新增断言和已有仲裁网格。
+
+```sh
+build=build/ddr-order-new
+cmake -G Ninja -S . -B "$build" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build "$build" --target siant-tests siant-arbitration-grid-test --parallel 1
+ctest --test-dir "$build" -R '^p3\.arbitration(_grid)?$' --output-on-failure
+```
+
+### 静态链接与旧证据
+
+`21229d2` 保留原入口。GCC 11.4 Release 前后比较仅核心静态库的 `cluster.cpp.o` 变化。保持同一组调用方目标文件，仅换库重新链接，`siant-endpoint-test` 和 `siant-compute-test` 未变。`siant-sim-engine`、`siant-feedback-engine`、`siant-export-replay-engine`、`siant-stream-timing`、`siant-link-trace`、`siant-tests`、`siant-arbitration-grid-test`、`siant-paired-path` 和 `siant-packed-{feedback,check,path,run}` 共 12 个 ELF 包含 `run_cluster` 并改变摘要。`links.txt` 记录该对照，SHA-256 为 `69df6c433d402ea530093d01090d8a7cc712cdfe76e35e73925d957c994d2616`。既有实验仍按各自冻结源码与指纹复现，不替换旧档案。此次只修正模拟器的计划检查，未更改链路协议、端点执行或板级参数。

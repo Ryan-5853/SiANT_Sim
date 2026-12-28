@@ -291,7 +291,160 @@ static void shared_retry() {
     }
 }
 
+// A valid old DDR word must not hide an unsequenced read of a producer's
+// result. Use sparse queue IDs and both directions of the dependency graph.
+static void ddr_order() {
+    using Plan = std::vector<LogicalBatch>;
+    constexpr std::uint32_t addr = 0x800;
+    const Plan base{
+        {128, {{Op::reserve, {0, 1, 4}}}, {}},
+        {0, {{Op::fill, {axi, 4, 0xa5}}, {Op::store, {axi, 0, 1, 4}}}, {1}},
+        {128, {{Op::flush, {0, 1, addr, 0, 4}}}, {2}},
+        {159, {{Op::prefetch, {1, 1, addr, 0, 4}}}, {}},
+        {31, {{Op::load, {axi + 32, 1, 1, 4}}}, {4}}
+    };
+    auto execute = [&](const Plan& plan, Status status, std::uint8_t expected = 0xa5,
+                       unsigned losses = 0, bool initialized = true) {
+        Fabric fabric;
+        Endpoint a(fabric.windows(), 0), b(fabric.windows(), 31), qa(fabric, 0), qb(fabric, 31);
+        std::array<Endpoint*, 4> devices{&b, &qa, &a, &qb};
+        for (auto* device : devices) EQ(Runtime(*device, {}, {}).reset(1).status, Status::ok);
+        CHECK(a.memory().allocate({axi, 64}, 32));
+        CHECK(b.memory().allocate({axi, 64}, 32));
+        CHECK(fabric.ddr().allocate({addr - 4, 12}, true, initialized ? Bytes(12, 0x21) : Bytes{}));
+        auto inject = [losses](std::uint32_t i, const LogicalBatch&) {
+            return [i, losses](std::uint64_t n, Bytes&) { return i != 3 || n > losses; };
+        };
+        auto run = run_cluster(devices, plan, {}, {1'000'000, 1}, nullptr, inject);
+        finish_cluster(run, devices, fabric.windows());
+        EQ(run.status, status);
+        auto bytes = fabric.ddr().observe({addr, 4});
+        if (status == Status::plan) {
+            CHECK(!run.issues.empty() && run.transactions.empty() && fabric.windows().idle());
+            EQ(run.elapsed, 0u);
+            for (auto* ep : devices) EQ(ep->next_seq(), 1u);
+            EQ(a.memory().valid_bytes() + b.memory().valid_bytes(), 0u);
+            EQ(hex(bytes), initialized ? "21212121" : "");
+        } else if (status == Status::opcode) {
+            EQ(run.failed_batch, 3u);
+            EQ(run.transactions[2].request_frames, 1u);
+            EQ(run.transactions[2].ddr_write_bytes, 0u);
+            EQ(hex(bytes), "21212121");
+        } else {
+            EQ(hex(bytes), "a5a5a5a5");
+            const auto& write = run.transactions.at(2);
+            const auto& read = run.transactions.at(3);
+            EQ(write.ddr_write_bytes, 4u);
+            EQ(write.request_frames, losses ? 2u : 1u);
+            if (status == Status::ok) {
+                auto& dst = plan[4].endpoint ? b : a;
+                EQ(hex(dst.memory().observe({axi + 32, 4})), hex(Bytes(4, expected)));
+                if (expected == 0xa5) CHECK(read.start_ns >= write.end_ns);
+            } else if (status == Status::timeout) {
+                EQ(run.failed_batch, 3u);
+                CHECK(read.request.empty() && run.transactions.at(4).request.empty());
+                EQ(b.memory().valid_bytes(), 0u);
+            }
+        }
+        return run;
+    };
+    auto unordered = [&](const Plan& p, std::uint32_t writer = 3) {
+        const auto run = execute(p, Status::plan);
+        EQ(run.failed_batch, 4u);
+        const auto& issue = run.issues.front();
+        EQ(issue.reason, "unordered_ddr_access");
+        EQ(issue.batch, 4u);
+        EQ(issue.endpoint.value(), 159u);
+        EQ(issue.waits_for, writer);
+        EQ(issue.waits_for_endpoint.value(), 128u);
+        EQ(issue.window.value(), p[3].records[0].a[0]);
+        EQ(issue.generation.value(), p[3].records[0].a[1]);
+        CHECK(!issue.holder);
+    };
+
+    unordered(base);
+    auto p = base;
+    p[3].predecessors = {2}; // STORE is complete, but FLUSH has no success reply yet.
+    unordered(p);
+    execute(p, Status::plan, 0, 1, false);
+    p[3].predecessors = {3};
+    execute(p, Status::ok);
+    execute(p, Status::ok, 0xa5, 1, false);
+    execute(p, Status::timeout, 0, 2, false);
+
+    // Read a snapshot of old data before overwrite (explicit reverse edge).
+    p = base;
+    p[2].predecessors.push_back(4);
+    auto old = execute(p, Status::ok, 0x21);
+    CHECK(old.transactions[3].end_ns <= old.transactions[2].start_ns);
+    p[3].predecessors = {3}; // The existing cycle diagnostics take precedence.
+    EQ(execute(p, Status::plan).issues.front().reason, "predecessor");
+
+    // A later-numbered MCU batch propagates the writer's completion.
+    p = base;
+    p.push_back({0, {{Op::nop}}, {3}});
+    p[3].predecessors = {6};
+    execute(p, Status::ok);
+    p = base;
+    p[3].endpoint = 128;
+    p[4].endpoint = 0;
+    execute(p, Status::ok); // FIFO alone suffices on a single queue.
+
+    // Reacquire the producer's released window for a different queue.
+    p = base;
+    p[3].records[0] = {Op::prefetch, {0, 2, addr, 0, 4}};
+    p[4].records[0] = {Op::load, {axi + 32, 0, 2, 4}};
+    unordered(p);
+    p[3].predecessors = {3};
+    execute(p, Status::ok);
+    p[3].records[0].a[1] = 1;
+    execute(p, Status::window);
+
+    p = base;
+    for (auto start : {addr - 4, addr + 4}) {
+        p[3].records[0].a[2] = start;
+        execute(p, Status::ok, 0x21);
+    }
+    for (auto start : {addr - 3, addr + 3}) {
+        p[3].records[0].a[2] = start;
+        unordered(p);
+    }
+    // A nested write ending before the read cannot hide the earlier writer.
+    p.push_back({128, {{Op::reserve, {0, 2, 1}}}, {}});
+    p.push_back({0, {{Op::store, {axi, 0, 2, 1}}}, {6}});
+    p.push_back({128, {{Op::flush, {0, 2, addr + 1, 0, 1}}}, {7}});
+    unordered(p);
+    p[3].records[0].a[2] = addr;
+    p[3].predecessors = {3};
+    unordered(p, 8); // The first writer is ordered, the second is not.
+    p[7].predecessors.push_back(4);
+    execute(p, Status::ok);
+
+    for (auto batch : {2u, 3u}) {
+        p = base;
+        auto& args = p[batch].records[0].a;
+        const auto range = batch == 2 ? "output_range" : "input_range";
+        args[4] = 0;
+        EQ(execute(p, Status::plan).issues.front().reason, range);
+        args[2] = UINT32_MAX - 2;
+        args[3] = UINT32_MAX;
+        args[4] = 4;
+        EQ(execute(p, Status::plan).issues.front().reason, range);
+    }
+    // An invalid FLUSH sent to the MCU is not a competing Fabric write.
+    p = base;
+    p[2].endpoint = 0;
+    execute(p, Status::opcode);
+    p = base;
+    p[3].endpoint = 129;
+    EQ(execute(p, Status::plan).issues.front().reason, "unknown_endpoint");
+    p = base;
+    p[3].predecessors = {6};
+    EQ(execute(p, Status::plan).issues.front().reason, "invalid_predecessor");
+}
+
 void arbitration() {
+    ddr_order();
     shared_retry();
     host_dispatch();
     blocked_plans();

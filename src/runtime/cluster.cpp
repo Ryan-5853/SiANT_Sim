@@ -38,10 +38,70 @@ struct DependencyGraph {
         }
     }
 
+    struct DdrAccess {
+        std::uint64_t start, end;
+        std::uint8_t owner;
+        std::uint32_t batch;
+    };
+
+    Check validate_reads(std::span<const LogicalBatch> plan, std::span<const std::uint32_t> order,
+                         std::span<const DdrAccess> reads, std::vector<DdrAccess>& writes,
+                         Schedule& result) const {
+        if (reads.empty() || writes.empty()) return {};
+
+        // FIFO edges totally order each queue. Reaching a batch from a
+        // given queue also orders all earlier batches on that queue.
+        // Allocate one column only when a cross-queue overlap needs it.
+        // Fabric IDs are 0x80 + MCU number (0..31).
+        constexpr std::uint8_t fabric_base = 0x80;
+        std::array<std::vector<std::uint32_t>, 32> latest;
+        auto before = [&](const DdrAccess& first, const DdrAccess& second) {
+            auto& column = latest.at(first.owner - fabric_base);
+            if (column.empty()) {
+                column.resize(plan.size());
+                for (auto i : order) {
+                    if (plan[i].endpoint == first.owner) column[i] = i + 1;
+                    for (auto next : successors[i])
+                        column[next] = std::max(column[next], column[i]);
+                }
+            }
+            return column[second.batch - 1] >= first.batch;
+        };
+
+        // Scratch regions may be rewritten by the same queue, including
+        // nested spans. Skip a prefix only if all its writes end by read.start.
+        std::sort(writes.begin(), writes.end(), [](const auto& a, const auto& b) {
+            return a.start != b.start ? a.start < b.start : a.batch < b.batch;
+        });
+        std::vector<std::uint64_t> ends;
+        ends.reserve(writes.size());
+        for (const auto& w : writes)
+            ends.push_back(ends.empty() ? w.end : std::max(ends.back(), w.end));
+        for (const auto& r : reads) {
+            auto first = std::upper_bound(ends.begin(), ends.end(), r.start);
+            for (auto it = writes.begin() + (first - ends.begin());
+                 it != writes.end() && it->start < r.end; ++it) {
+                const auto& w = *it;
+                // Keep existing output validation for malformed MCU FLUSH,
+                // but let the MCU reject the opcode, never infer a DDR edge.
+                if (w.owner < fabric_base || w.end <= r.start || w.owner == r.owner) continue;
+                // A consumer can depend on FLUSH success, or a writer can
+                // explicitly wait for a snapshot of the old contents.
+                if (before(w, r) || before(r, w)) continue;
+                PlanIssue issue{"unordered_ddr_access", r.batch, r.owner, w.batch, w.owner};
+                const auto& read = plan[r.batch - 1].records.front();
+                issue.window = read.a[0];
+                issue.generation = read.a[1];
+                result.issues.push_back(issue);
+                return {Status::plan, r.batch};
+            }
+        }
+        return {};
+    }
+
     Check validate(std::span<const LogicalBatch> plan, const std::array<Endpoint*, 256>& devices,
                    const Hardware& hardware, Schedule& result) {
-        struct Write { std::uint64_t start, end; std::uint8_t owner; std::uint32_t batch; };
-        std::vector<Write> outputs;
+        std::vector<DdrAccess> inputs, outputs;
         std::array<std::uint32_t, 256> previous{};
         for (std::uint32_t i = 0; i < plan.size(); ++i) {
             const auto& batch = plan[i];
@@ -65,10 +125,16 @@ struct DependencyGraph {
                 ++pending[i];
             }
             for (const auto& inst : batch.records) {
-                if (inst.op != Op::flush) continue;
+                const bool read = devices[id]->is_fabric() && inst.op == Op::prefetch;
+                if (!read && inst.op != Op::flush) continue;
                 const auto address = (std::uint64_t{inst.a[3]} << 32) | inst.a[2];
-                if (!inst.a[4] || address > UINT64_MAX - inst.a[4]) return reject("output_range");
+                if (!inst.a[4] || address > UINT64_MAX - inst.a[4])
+                    return reject(read ? "input_range" : "output_range");
                 const auto end = address + inst.a[4];
+                if (read) {
+                    inputs.push_back({address, end, id, i + 1});
+                    continue;
+                }
                 for (auto write : outputs)
                     if (write.owner != id && address < write.end && write.start < end)
                         return reject("output_overlap", write.batch);
@@ -88,7 +154,7 @@ struct DependencyGraph {
             describe_waits(plan, [&](auto j) { return degree[j] != 0; }, result);
             return {Status::plan, i + 1};
         }
-        return {};
+        return validate_reads(plan, queue, inputs, outputs, result);
     }
 };
 } // namespace
