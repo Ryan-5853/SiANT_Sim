@@ -300,6 +300,36 @@ details[open]>summary{margin-bottom:10px}
  .kvcell span{font-size:11px}
  .ledgerMeta{grid-template-columns:1fr}
 }
+
+.pin-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);align-items:center;gap:clamp(18px,4vw,60px)}
+.pin-map{width:100%;max-width:480px;margin:0 auto;align-self:start}
+.pin-map svg{width:100%;height:auto;display:block;touch-action:manipulation}
+.pin-map .edge{font-size:17px;font-weight:600;fill:var(--ink2)}
+.pin-map .inside{fill:white;font-weight:640;letter-spacing:.5px}
+.pin-map .dimlabel{fill:#b3cfe1;font-size:16px}
+.pin-map figcaption{color:var(--dim);font-size:14px;text-align:center}
+.pin-select{display:grid;gap:16px;min-width:0}
+.pin-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end}
+.pin-fields label{display:grid;font-size:14px;gap:5px;font-weight:600;min-width:0}
+.pin-fields input,.pin-fields select{width:100%;min-width:0;min-height:42px;border:1px solid #b8c8d5;border-radius:7px;padding:5px 9px;background:#fff;color:var(--ink);font-size:16px;font-weight:400}
+.pin-fields .wide{grid-column:1/-1}
+.pin-read{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:15px;display:grid;gap:8px;overflow-wrap:anywhere}
+.pin-read h3{font-size:21px;color:var(--deep);margin:0}
+.pin-read dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 16px;font-size:15px}
+.pin-read dt{color:var(--dim)}
+.pin-read dd{font-family:ui-monospace,Consolas,"Microsoft YaHei",monospace}
+.pin-read .tag{white-space:normal}
+.pin-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pin-controls button{font-size:14px;min-height:42px}
+.pin-total{margin-inline-end:auto;color:var(--dim);font-size:14px}
+.pin-pad{fill:var(--pad);stroke:transparent;stroke-width:2px;cursor:pointer}
+.pin-pad.off{fill:#dce5eb;cursor:default}
+.pin-pad:not(.off):hover,.pin-pad.selected{fill:#e9702c;stroke:#8e3215;stroke-width:1.4px}
+.pin-dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+.pin-key{display:flex;flex-wrap:wrap;gap:7px 16px;align-items:center;font-size:14px;color:var(--ink2)}
+@media(max-width:760px){.pin-grid{grid-template-columns:minmax(0,1fr);gap:16px}.pin-map{max-width:355px}.pin-fields{gap:8px}.pin-controls{gap:6px}.pin-select{gap:12px}}
+@media(max-width:510px){.pin-fields{grid-template-columns:minmax(0,1fr)}.pin-total{width:100%}.pin-read{padding:12px}.pin-controls button{flex:1;padding:5px 7px}.pin-read dl{gap:6px 9px;font-size:14px}}
+@media print{.pin-fields,.pin-controls,.pin-map figcaption{display:none}.pin-grid{grid-template-columns:1fr 1fr}.pin-map svg{print-color-adjust:exact}}
 </style>
 </head>
 <body>
@@ -775,6 +805,120 @@ function updateDouble(){
 }
 
 
+function packageMap(){
+ const pins=D.pins, rows=pins.rows;
+ const groups={
+  system:['基础信号','#1655ce'],octal:['八线新增','#00786b'],power:['电源类','#8a538e'],
+  other:['复位、启动与参考','#896209'],free:['I/O 未分配','#849aaa']
+ };
+ const group=r=>r.signal?'system':r.ospi_signal?'octal':r.type==='Power'?'power':r.type==='I/O'?'free':'other';
+ const af=r=>r.af===null?'':'AF'+r.af;
+ const side=r=>Math.floor((r.position-1)/36);
+ const edge=r=>['左侧','下侧','右侧','上侧'][side(r)];
+ const cmd=(r)=>`rotate(${-90*side(r)} 280 280) translate(0 ${87.5+((r.position-1)%36)*11})`;
+ const colors=Object.entries(groups).map(([k,[title,color]])=>({k,title,color,count:rows.filter(r=>group(r)===k).length}));
+ $('packageMap').innerHTML=`
+  <div class="section-title"><h2>封装与引脚分配</h2>${tag('LQFP144 · 顶视图','blue')}</div>
+  <p>从圆点旁的 1 脚起逆时针编号。RX0 和 RX2 的两份基础工程分配相同，八线工程在此基础上增加 10 条信号。未分配只指这四份工程，PCB 上的实际连接仍需核对。</p>
+  <div class="pin-grid">
+   <figure class="pin-map">
+    <svg id="pinMap" role="slider" tabindex="0" aria-label="选择匹配的引脚" aria-describedby="pinHelp" viewBox="0 0 560 560">
+     <rect x="65" y="65" width="430" height="430" rx="17" fill="#102c44"/>
+     <rect x="86" y="86" width="388" height="388" rx="11" fill="none" stroke="#315168" stroke-width="2"/>
+     <circle cx="109" cy="109" r="10" fill="#e5f6ff"/>
+     <g text-anchor="middle">
+      ${[[1,43,71],[36,43,501],[37,88,554],[72,472,554],[73,516,501],[108,516,71],[109,472,21],[144,88,21]].map(([n,x,y])=>`<text class="edge" x="${x}" y="${y}">${n}</text>`).join('')}
+      <text class="dimlabel" x="280" y="163" letter-spacing="2">STM32H723ZET6</text>
+      <text class="inside" x="280" y="260" font-size="74" id="pinBig"></text>
+      <text class="inside" x="280" y="320" font-size="31" id="pinPart"></text>
+      <line x1="192" x2="368" y1="356" y2="356" stroke="#53708a"/>
+      <text class="dimlabel" x="280" y="401" id="pinGroup" style="font-size:22px"></text>
+     </g>
+     ${rows.map(r=>`<rect class="pin-pad" style="--pad:${groups[group(r)][1]}" data-pad="${r.position}" transform="${cmd(r)}" x="27" y="-4.2" width="38" height="8.4" rx="1.3"><title>${r.position} · ${escapeText(r.pin+' '+r.ospi_signal)}</title></rect>`).join('')}
+     <path id="padArrow" d="M23,0 5,-10 5,10Z" fill="#ab3914" pointer-events="none"/>
+    </svg>
+    <figcaption id="pinHelp">点击亮色引脚，或聚焦图形后用方向键切换。橙色标记当前选择。</figcaption>
+   </figure>
+   <div class="pin-select">
+    <div class="pin-fields">
+     <label>按用途筛选<select id="pinFilter"><option value="all">全部 144 脚</option>
+     ${colors.map(c=>`<option value="${c.k}">${c.title} · ${c.count}</option>`).join('')}</select></label>
+     <label>脚号、引脚或信号<input type="search" id="pinSearch" maxlength="48" placeholder="例如 77、PE2、SWDIO" autocomplete="off" spellcheck="false"></label>
+     <label class="wide">匹配的脚位<select id="pinList"></select></label>
+    </div>
+    <div class="pin-controls"><span class="pin-total" id="pinCount" role="status"></span>
+     <button id="pinPrev">上一个</button><button id="pinNext">下一个</button><button id="pinReset">重置</button>
+    </div>
+    <div class="pin-read" id="pinDetail" aria-live="polite" aria-atomic="true"></div>
+    <div class="pin-key">${colors.map(c=>`<span><i class="pin-dot" style="background:${c.color}"></i>${c.title} ${c.count}</span>`).join('')}</div>
+   </div>
+  </div>
+  <p class="hint">工程中 USART3 选用 PD8 和 PD9。八线接口使用 OCTOSPIM P1 的 8 根数据线、CLK 和 NCS。复用编号留空只表示清单未列 AF。电源、启动、调试和外部元件请结合原理图另行核实。</p>
+  ${proof('查看 4 份 CubeMX 引脚表、报告和总表的摘要',
+   `<p>封装依据为 ${escapeText(pins.source)} 图 6。源表由 Linux 工程生成。接收流编号指 DMA 分配。</p>`+
+   digest('Linux 实验总表',pins.suite)+digest('144 脚明细 · JSON',pins.report)+digest('144 脚明细 · CSV',pins.csv)+
+   Object.entries(pins.projects).map(([k,v])=>digest(escapeText(k)+' · 脚位表',v.pinout_sha256)+digest(escapeText(k)+' · 资源报告',v.report_sha256)).join(''))}`;
+ const filter=$('pinFilter'), query=$('pinSearch'), list=$('pinList'), map=$('pinMap');
+ const pads=[...map.querySelectorAll('[data-pad]')];
+ let items=[], index=0;
+ function select(pos){
+  const n=items.length;
+  index=Math.min(n-1,Math.max(0,pos));
+  const r=items[index];
+  $('pinCount').textContent=n?`${index+1} / ${n} 个匹配`:'没有匹配项';
+  $('pinPrev').disabled=index<=0;
+  $('pinNext').disabled=index>=n-1;
+  list.disabled=!n;
+  list.value=n?String(r.position):'';
+  for(const el of pads)el.classList.toggle('selected',+el.dataset.pad===r?.position);
+  map.setAttribute('aria-valuemin','1');
+  map.setAttribute('aria-valuemax',String(n||1));
+  map.setAttribute('aria-valuenow',String(n?index+1:1));
+  map.setAttribute('aria-valuetext',n?`${r.position} 脚 ${r.pin} ${r.ospi_signal}`:'没有匹配项');
+  map.setAttribute('aria-disabled',String(!n));
+  map.setAttribute('tabindex',n?'0':'-1');
+  $('pinBig').textContent=n?String(r.position):'—';
+  $('pinPart').textContent=n?r.pin:'没有匹配项';
+  $('pinGroup').textContent=n?groups[group(r)][0]:'请修改筛选条件';
+  $('padArrow').setAttribute('visibility',n?'visible':'hidden');
+  if(!n){
+   $('pinDetail').textContent='没有找到符合两个条件的引脚。可改用脚号、名称、信号或 AF 编号，也可重置筛选。';
+   return;
+  }
+  $('padArrow').setAttribute('transform',cmd(r));
+  const signal=s=>s|| (r.type==='I/O'?'未分配':'—');
+  $('pinDetail').innerHTML=`<div class="section-title"><h3>${r.position} 脚 · ${escapeText(r.pin)}</h3>${tag(edge(r)+' · '+escapeText(r.type),'blue')}</div>
+    <dl>${[['CubeMX',r.cube_name],['基础工程',signal(r.signal)],['八线工程',signal(r.ospi_signal)],['复用编号',af(r)||'—']].map(([k,v])=>`<dt>${k}</dt><dd>${escapeText(v)}</dd>`).join('')}</dl>`;
+ }
+ function match(wanted){
+  const q=query.value.trim().toUpperCase();
+  items=rows.filter(r=>{
+   if(filter.value!=='all'&&group(r)!==filter.value)return false;
+   if(/^#?\d+$/.test(q))return +q.replace('#','')===r.position;
+   return !q||[r.pin,r.cube_name,r.ospi_signal,r.signal,af(r)].some(s=>s.toUpperCase().includes(q));
+  });
+  list.innerHTML=items.length?items.map(r=>`<option value="${r.position}">${r.position} · ${escapeText(r.pin)}${r.ospi_signal?' · '+escapeText(r.ospi_signal):''}</option>`).join(''):'<option value="">无匹配项</option>';
+  const numbers=new Set(items.map(r=>r.position));
+  for(const el of pads)el.classList.toggle('off',!numbers.has(+el.dataset.pad));
+  select(items.findIndex(r=>r.position===wanted));
+ }
+ list.onchange=()=>select(list.selectedIndex);
+ query.oninput=filter.onchange=()=>match(+list.value);
+ $('pinReset').onclick=()=>{filter.value='all';query.value='';match(1)};
+ $('pinPrev').onclick=()=>select(index-1);
+ $('pinNext').onclick=()=>select(index+1);
+ map.onclick=e=>{
+  const pad=e.target.closest('[data-pad]');
+  if(pad&&!pad.classList.contains('off'))select(items.findIndex(r=>r.position===+pad.dataset.pad));
+ };
+ map.onkeydown=e=>{
+  if(!items.length)return;
+  const keys={ArrowRight:index+1,ArrowUp:index+1,ArrowLeft:index-1,ArrowDown:index-1,
+   PageUp:index+36,PageDown:index-36,Home:0,End:items.length-1};
+  if(Object.hasOwn(keys,e.key)){e.preventDefault();select(keys[e.key]);}
+ };
+ match(1);
+}
 function boardPage(){
  $('board').innerHTML=`${intro('10　/　STM32H723ZET6 · Linux CubeMX','从复位启动到模型读回',
  '四个软件实例从复位向量进入启动代码。用两套 USART3 接收流分别检查 Tiny 和 SmolLM2。启动、板级初始化、控制端模拟和推理读回按不同阶段记录。')}
@@ -790,6 +934,7 @@ function boardPage(){
     return digest(id+' · 专用 ELF',x.elf_sha256)+digest(id+' · 检查点',x.digest)+digest(id+' · 传输',x.transport_sha256);
   }).join(''))}
  </article>
+ <article class="card" id="packageMap"></article>
  <div id="physicalRange"></div>
  <div id="bootReview"></div>
  ${irqTable()}
@@ -808,7 +953,7 @@ function boardPage(){
   </ol></article>
  </div>
  <p class="static-note">离线包的 source/docs/progress/boards.md 记录板级配置与重建入口。source/docs/FIRMWARE.md 列出需要随实板收集的资料。对应的 D5 数值超差可在<a href="#native">原生误差</a>独立核查。</p>`;
- renderFit();bootReview();
+ packageMap();renderFit();bootReview();
 }
 function samplingPage(){
  const rows=D.sampling.cases, all=sum(rows.map(t=>t.count));

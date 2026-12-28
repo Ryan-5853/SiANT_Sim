@@ -138,14 +138,19 @@ class Evidence(unittest.TestCase):
 
     def test_board_and_host_inventory(self):
         board = ev.board_pins()
-        self.assertEqual(len(board), 6)
+        self.assertEqual(len(board), 12)
+        for group, file in [("boards/hal-tick", "board-report.json"), ("ospi/ospi", "ospi-resources.json")]:
+            for rx in (0, 2):
+                self.assertIn(f"{group}-rx{rx}/{file}", board)
+            self.assertEqual(board[f"{group}-rx0/pinout.csv"], board[f"{group}-rx2/pinout.csv"])
+        self.assertNotEqual(board["boards/hal-tick-rx0/pinout.csv"], board["ospi/ospi-rx0/pinout.csv"])
         self.assertEqual(len(ev.host_names()), 312)
         for tag in [*ev.SESSIONS, *ev.HOSTS]:
             self.assertIn(tag+"-complete.json", ev.host_names())
             self.assertIn(f"cases/{tag}/through-511/report.json", ev.host_names())
             self.assertNotIn(f"cases/{tag}/through-512/report.json", ev.host_names())
         for name in board:
-            self.assertIn(Path(name).suffix, (".ioc", ".json"))
+            self.assertIn(Path(name).suffix, (".ioc", ".json", ".csv"))
 
     def test_shared_file(self):
         (self.a/"item").write_bytes(b"data")

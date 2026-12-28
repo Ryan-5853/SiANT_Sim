@@ -248,6 +248,76 @@ try {
     await page.reload();
     await layout('native');
     await nav('board');
+    // Verify every lead from the top-view geometry, independent of its text label.
+    const pinTest=await page.evaluate(()=>{
+      const list=document.getElementById('pinList'), detail=document.getElementById('pinDetail');
+      const map=document.getElementById('pinMap'), box=map.getBoundingClientRect();
+      return [...list.options].map(option=>{
+        list.value=option.value;
+        list.dispatchEvent(new Event('change'));
+        const pads=[...map.querySelectorAll('.pin-pad.selected')];
+        if(pads.length!==1)throw Error('selected leads');
+        const pad=pads[0], rect=pad.getBoundingClientRect();
+        const x=(rect.x+rect.width/2-box.x)/box.width;
+        const y=(rect.y+rect.height/2-box.y)/box.height;
+        return {n:+pad.dataset.pad,x,y,big:document.getElementById('pinBig').textContent,
+          part:document.getElementById('pinPart').textContent,
+          values:[...detail.querySelectorAll('dd')].map(el=>el.textContent)};
+      });
+    });
+    assert.equal(pinTest.length,144);
+    for(const [i,item] of pinTest.entries()){
+      const row=data.pins.rows[i], at=(i%36+.5)/36, side=Math.floor(i/36);
+      assert.equal(item.n,i+1);
+      assert.equal(item.big,String(i+1));
+      assert.equal(item.part,row.pin);
+      const t=(82+at*396)/560, edge=46/560;
+      const [x,y]=[[edge,t],[t,1-edge],[1-edge,1-t],[1-t,edge]][side];
+      assert.ok(Math.hypot(x-item.x,y-item.y)<.002,'lead '+item.n);
+      const field=v=>v||(row.type==='I/O'?'未分配':'—');
+      assert.deepEqual(item.values,[row.cube_name,field(row.signal),field(row.ospi_signal),row.af?'AF'+row.af:'—']);
+    }
+    const map=page.locator('#pinMap'), pins=page.locator('#pinList'), search=page.locator('#pinSearch');
+    for (const n of [1,36,37,72,73,108,109,144]){
+      await map.locator('[data-pad="'+n+'"]').click();
+      assert.equal(await pins.inputValue(),String(n));
+    }
+    for(const [k,value] of [['Home',1],['ArrowRight',2],['PageUp',38],['End',144],['ArrowLeft',143]]){
+      await map.press(k);
+      assert.equal(await pins.inputValue(),String(value));
+    }
+    for (const [q,len,first] of [['#25',1,25],['121',1,121],['SWDIO',1,105],['af7',2,77],['IO0',1,80],['USART3',2,77]]){
+      await search.fill(q);
+      assert.equal(await pins.locator('option').count(),len,q);
+      assert.equal(await pins.inputValue(),String(first));
+    }
+    await page.locator('#pinNext').click();
+    assert.equal(await pins.inputValue(),'78');
+    await page.locator('#pinPrev').click();
+    assert.equal(await pins.inputValue(),'77');
+    await choose('pinFilter','octal');
+    assert.equal(await pins.isDisabled(),true);
+    assert.equal(await map.locator('.selected').count(),0);
+    assert.equal(await page.locator('#pinNext').isDisabled(),true);
+    await layout('board');
+    await search.fill('');
+    for(const [k,n] of Object.entries({octal:10,system:6,power:27,other:3,free:98,all:144})){
+      await choose('pinFilter',k);
+      assert.equal(await pins.locator('option').count(),n,k);
+      assert.equal(await map.locator('.pin-pad:not(.off)').count(),n,k);
+    }
+    await choose('pinList',109);
+    assert.ok((await contentOf('#pinDetail')).includes('PA14(JTCK/SWCLK)'));
+    await layout('board');
+    await page.locator('#pinReset').click();
+    assert.equal(await pins.inputValue(),'1');
+    assert.ok((await contentOf('#pinDetail')).includes('OCTOSPIM_P1_IO2'));
+    await page.locator('#packageMap summary').click();
+    const sources=await contentOf('#packageMap details');
+    for(const doc of Object.values(data.pins.projects)){
+      assert.ok(sources.includes(doc.report_sha256)&&sources.includes(doc.pinout_sha256));
+    }
+    console.log(width,'LQFP144 pin geometry, selectors and digests OK');
     await page.locator('#board details').last().locator('summary').click();
     await layout('board');
     await noError();

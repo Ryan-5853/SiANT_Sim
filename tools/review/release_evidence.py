@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import subprocess
 import sys
 
@@ -127,6 +128,24 @@ def supplement(evidence, runs, legacy, generation, suite, pin):
     copy_pinned(suite, evidence/"suite", board_pins())
 
 
+def replay_pinout(evidence):
+    """Derive both pin reports again from the four original CubeMX tables."""
+    records = evidence/"runs/lab-h723-v3/pins"
+    with TemporaryDirectory(prefix="siant-pins-") as work:
+        out = Path(work)/"derived"
+        run = subprocess.run(
+            [sys.executable, "-E", "-B", "-S", SOURCE/"tools/boards/pin_review.py",
+             "--suite", evidence/"suite", "--output", out],
+            stdin=subprocess.DEVNULL, check=True, capture_output=True, text=True, timeout=30)
+        for name in ("pin-review.json", "pin-review.csv"):
+            require((out/name).read_bytes() == (records/name).read_bytes(), f"board pin derivation: {name}")
+        result = json.loads(run.stdout)
+        require(result["pinouts"] == 4 and result["positions"] == 144 and
+                result["hardware_verified"] is False and
+                result["acceptance_sha256"] == board_pins()["acceptance.json"], "board pin profile")
+        return result
+
+
 def replay(evidence, pin):
     """Rebuild the generation ledger using the six attested CubeMX files only."""
     runs = evidence/"runs"
@@ -144,6 +163,7 @@ def validate_review(home, revision, pin):
     runs = folder/"runs"
     reports = exact(runs, inputs(runs, info, pin))
     board = exact(folder/"suite", board_pins())
+    board["pinout"] = replay_pinout(folder)
     html = render.render(folder, info, (HERE/"review.html.in").read_text(encoding="utf-8"))
     require((home/"SiANT-Review.html").read_bytes() == html, "review HTML content")
     summary = replay(folder, pin)

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Build the self-contained SiANT review using the evidence shipped with this release."""
 import argparse
+from collections import Counter
 from contextvars import ContextVar
 from pathlib import Path
+import csv
 import hashlib
+import io
 import json
 import math
 import re
@@ -547,6 +550,34 @@ def fit_records(runs, cold, revision):
             result.append(dict(detail,rx=s["rx"],model=item["model"],elf=s["elf_sha256"]))
     require([t["rx"] for t in result] == [0,2,0,2], "in-range routes")
     return result
+
+
+def package_pins(runs):
+    directory = runs/"lab-h723-v3/pins"
+    raw = file_bytes(directory/"pin-review.json")
+    data = json.loads(raw)
+    require((data["part"], data["package"], data["view"]) == ("STM32H723ZET6", "LQFP144", "top")
+            and all(data[k] is False for k in ("flashed", "hardware_verified", "deployable")),
+            "pin review scope")
+    fields = ["position", "pin", "cube_name", "type", "signal", "ospi_signal", "af"]
+    rows = data["pins"]
+    require(len(rows) == 144 and all(set(row) == set(fields) and type(row["position"]) is int
+            and row["position"] == n for n, row in enumerate(rows, 1)), "pin position")
+    groups = {"I/O": 114, "Power": 27, "Boot": 1, "Reset": 1, "MonoIO": 1}
+    require(data["types"] == groups and Counter(row["type"] for row in rows) == groups, "pin types")
+    require(sum(bool(row["signal"]) for row in rows) == 6 and
+            sum(bool(row["ospi_signal"]) for row in rows) == 16 and
+            all(row["signal"] == row["ospi_signal"] or
+                (not row["signal"] and row["ospi_signal"].startswith("OCTOSPIM_P1_") and
+                 row["af"] in (9, 10)) for row in rows), "pin assignments")
+    dest = io.StringIO(newline="")
+    writer = csv.DictWriter(dest, fieldnames=fields)
+    writer.writeheader()
+    writer.writerows(rows)
+    original = file_bytes(directory/"pin-review.csv")
+    require(dest.getvalue().encode("utf-8") == original, "pin CSV")
+    return dict(rows=rows, csv=sha(original), report=sha(raw), suite=data["acceptance_sha256"],
+                source=data["datasheet_revision"], projects=data["inputs"])
 
 
 def cold_records(runs):
@@ -1177,7 +1208,7 @@ def collect_sources(runs, info):
                 ordered=greedy_cases(runs, cases, kernels, info["preview"], runtime),
                 quality=quality_records(runs, cases), sequential=sequential_records(runs, cases),
                 sampling=sampling_records(runs), first=first_error(runs),
-                fault=fault_records(runs), gaps=gap_records(runs, cases),
+                fault=fault_records(runs), gaps=gap_records(runs, cases), pins=package_pins(runs),
                 runtime=runtime,
                 timing=timing_records(runs, cases, info["timing"]),
                 native=native_records(runs, cases), cold=cold, fit=fit_records(runs,cold,"d40dd2a"),

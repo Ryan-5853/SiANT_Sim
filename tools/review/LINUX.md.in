@@ -8,7 +8,7 @@
 
 - **生成**　四个 Cortex-M7 软件实例分别在 W4A8 配对调度 RX2、W8A8 配对调度 RX0 上连续工作 512 个位置。每路由 5 个提示词元开始，做 508 次选择，其中 507 次反馈。另有 216 个独立区间覆盖 24 条路径。挑选路径时可分别查看连续会话和恢复区间，区间重叠会重复计数。
 - **精度**　有序参考、量化内核与框架原生算术分别验收。原生 Transformers F32 首轮固定前缀仍有 20/1,029,504 个值超差。512 位置的无缓存和有缓存实验分别有 255/75,300,864、250/75,104,256 个值超差。原容差保持不变。集合中有专门验证这一失败状态的测试。
-- **板卡**　[引脚交互图](board/SiANT-H723ZE.html)和 [LQFP144 引脚表](board/SiANT-H723ZE-LQFP144.csv)原样保留自 `0aaad35`。这份历史附件中的运行进度只适用于当时的源码。本次记录以主报告为准。可对照 [RX0](evidence/suite/ospi/ospi-rx0/SiANT_H723ZE/SiANT_H723ZE.ioc) 及 [RX2](evidence/suite/ospi/ospi-rx2/SiANT_H723ZE/SiANT_H723ZE.ioc)。
+- **板卡**　[上板准备](SiANT-Review.html#board) 可查封装顶视图、脚号、信号与复用编号。验收时从四份 CubeMX 脚位表和对应的报告重新导出 [CSV](evidence/runs/lab-h723-v3/pins/pin-review.csv) 和 [JSON](evidence/runs/lab-h723-v3/pins/pin-review.json)，再逐字节比对。[旧版引脚图](board/SiANT-H723ZE.html)和 [LQFP144 引脚表](board/SiANT-H723ZE-LQFP144.csv)原样保留自 `0aaad35`。这份历史附件中的运行进度只适用于当时的源码。本次记录以主报告为准。可对照 [RX0](evidence/suite/ospi/ospi-rx0/SiANT_H723ZE/SiANT_H723ZE.ioc) 及 [RX2](evidence/suite/ospi/ospi-rx2/SiANT_H723ZE/SiANT_H723ZE.ioc)。
 - **接手**　[项目入口](source/README.md)、[交接单](source/docs/HANDOFF.md)、[验收结果索引](metadata.json)、[全部变更路径](changes.tsv)。模型权重、厂商包、可执行镜像及原始检查点保留在 Linux 实验机，压缩包不含这些大文件。
 
 ## 验收矩阵
