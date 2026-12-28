@@ -1427,3 +1427,52 @@ with tempfile.TemporaryDirectory() as tmp:
                     raise ValueError(name)
 PY
 ```
+
+## D5 从词元嵌入到第 0 层末残差
+
+`siant-layer0-probe` 是独立测试程序。它使用与全位置注意力核对相同的两套基础映像和各自的固定 512 词元输入。每个位置调用原 `plan_step`，保留从嵌入到第 0 层最后一次残差 FLUSH 的前缀。检查该 FLUSH 和未执行的第 1 层第一个 PREFETCH 指向同一段 `model.layers.0.x`。只推进已执行批次的端点序号、窗口代次和 KV，检查第 0 层历史已完整提交，第 1 层对应位置尚不可读。
+
+四节点使用 `paired`、`stream` 和每节点双窗口。MCU 0 上的一个工作批顺序执行 SILU、MUL、STORE，批内记录号分别为 0、1、2。SILU 和 MUL 原地写入同一个 X。程序先检查图上的全部前驱与后继，拒绝跨该批仍有独立工作的情形。前后两部分仍由 `run_cluster` 驱动，在中间完整保留该批原有的三条指令，逐事件推进原 `Exchange`。先读出 SILU 完成时的 X，再读取 MUL 的结果，并与 FLUSH 后 DDR 中的 `product` 逐字节比较。其余观测取自已提交的 DDR。分段执行不合并时钟，不提供性能结论。
+
+SmolLM2 每个精度按位置分四段，工作批总数 162,560。批号为本位置一基编号，包含 MCU 与 Fabric，启动帧不计入。
+
+| 零基位置 | 每位置工作批 | SILU 所在批 |
+|---|---:|---:|
+| 0–127 | 304 | 249 |
+| 128–255 | 313 | 258 |
+| 256–383 | 322 | 267 |
+| 384–511 | 331 | 276 |
+
+`siant-layer0-probe-1` 每个位置输出 11 个小端 F32 原始字节向量。每字段的名称以 `_f32le` 结尾。下表宽度只适用于 SmolLM2-135M。
+
+| 数组 | 字段 | 每向量元素数 |
+|---|---|---:|
+| `rows` | `heads`、`h`、`x` | 576 |
+| `selections` | `embedding`、`o`、`post_norm`、`down` | 576 |
+| `selections` | `gate`、`up`、`silu`、`product` | 1,536 |
+
+Linux GCC 11.4 Release 实跑时，每个精度 `heads` 的 1,179,648 个原始字节分别与前次 `siant-attention-all-probe` 的 ATT_END 结果摘要吻合。仿真侧另按 binary32 逐元素校对嵌入与 O 的加法、SiLU 与 up 的乘法、h 与 down 的加法。数值线独立参考对每个精度的 5,210,112 项均得到相同原始位。原始 JSON 经内存管道处理，只记录聚合及边界摘要。下表中的 x 摘要按位置从 0 到 511 直接拼接各位置的 576 个小端 F32 原始值后计算。
+
+| 精度 | 整份 JSON 含 LF，字节数 | 标准输出 SHA-256 | 末残差 x 全位置 SHA-256 |
+|---|---:|---|---|
+| W8A8 | 41,808,101 | `509364a18092aa9e38b8858afaa45de9f513a6eee35cc0edeea47f1990f3ea24` | `e284c267a97fc75069fb741cfb7de937b06fa62b8bf028ca0abbd2fbbe21bfbd` |
+| W4A8 | 41,808,142 | `590cfc5ba8589eefa68bc98ecb6577455bf70009cb69cab2616566874518dcbc` | `e41e112428f4a84943c98b035f11ef68e7276b14a31f23c46c69839482117f0f` |
+
+Tiny Dense 和 Tiny Zero 的两种精度各另用一组全新端点，按连续、无观测切分的第 0 层计划执行同一前缀。每次运行 16 个位置、3,664 个批。按原始批序逐帧核对请求、应答、端点、序号以及每个位置最终可见的 10 个 DDR 向量。正常与负例测试还覆盖第三块首词元替换、末行越界、输入缺失、额外字节、错误模型和短映像。小测试的参考直接 Softmax 和 Python 指数按浮点容差核对，其余后半层投影和逐元素运算按可见输入核对原始位。分别以 Release 通过 4/4、Debug 加 ASan 和 UBSan 通过新用例 1/1。重新构建的两个原注意力探针 ELF 与 `756851f` 的保留件逐字节相同。
+
+```bash
+b=build/layer0-check
+cmake -S . -B "$b" -G Ninja -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build "$b" --parallel 1 --target siant-layer0-probe siant-attention-all-probe siant-quant-probe
+ctest --test-dir "$b" --no-tests=error --output-on-failure -R '^p5\.(attention(_all)?|quant|layer0)_probe$'
+```
+
+复算原生标准输出时，沿用本页「复验与输出摘要」中的映像校验和 `for p in w8a8 w4a8` 循环，将程序名改为 `siant-layer0-probe`。该命令先验证 `plans.json`、原始 paired 轨迹及映像 SHA-256，再把每个十进制 ID 和 LF 送入标准输入。原生程序自身只检查映像路径、长度与布局，不能替代外层身份校验。整合数值线后，可按 `docs/progress/quantized-layer0.md` 的环境要求执行以下逐位核验。
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 "$SIANT_REFERENCE_PYTHON" -IB \
+    tests/integration/check_quantized_layer0.py --models out/models/93efa2f097d5 \
+    --timing runs/f5277be/timing --probe "$b/bin/siant-layer0-probe"
+```
+
+真实轨迹只提供固定词元序列。该项未执行第 1 层或后续层、最终归一化、选词、固件或实板，不改变既有有序 F32 对原生 Transformers 的判断。

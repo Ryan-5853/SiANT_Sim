@@ -474,3 +474,13 @@ add_test(NAME p5.attention_all_probe
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/attention_probe.py"
             "$<TARGET_FILE:siant-attention-all-probe>" --compare-legacy "$<TARGET_FILE:siant-attention-probe>")
 set_tests_properties(p5.attention_all_probe PROPERTIES LABELS "p5;offline" TIMEOUT 90)
+
+add_executable(siant-layer0-probe layer0_probe.cpp)
+target_link_libraries(siant-layer0-probe PRIVATE siant_core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant-layer0-probe PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+endif()
+add_test(NAME p5.layer0_probe
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/layer0_probe.py"
+            "$<TARGET_FILE:siant-layer0-probe>")
+set_tests_properties(p5.layer0_probe PROPERTIES LABELS "p5;offline" TIMEOUT 90)
