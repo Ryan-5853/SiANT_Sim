@@ -431,3 +431,17 @@ if("${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${wave_config}}" MATCHES "-fsanitize=")
     set_tests_properties(p6.wave_overlap PROPERTIES RUN_SERIAL TRUE)
 endif()
 unset(wave_config)
+
+# Opt-in, no dependency from the production or frozen wave binaries.
+add_library(siant-wave-gap-session OBJECT EXCLUDE_FROM_ALL ../../src/runtime/session.cpp)
+target_compile_definitions(siant-wave-gap-session
+    PUBLIC Session=WaveGapSession infer=wave_gap_infer greedy=wave_gap_greedy
+    PRIVATE plan_step=wave_gap_step run_cluster=wave_gap_cluster)
+target_link_libraries(siant-wave-gap-session PUBLIC siant_core)
+add_executable(siant-wave-gap EXCLUDE_FROM_ALL wave_gap.cpp)
+target_link_libraries(siant-wave-gap PRIVATE siant-wave-gap-session siant-wave-plan)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    foreach(target IN ITEMS siant-wave-gap-session siant-wave-gap)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+    endforeach()
+endif()
