@@ -1254,3 +1254,40 @@ python3 -B tests/simulator/decoder.py "$b/bin/siant-sim" configs/experiments \
 POSIX 主线程只在默认 SIGTERM 策略下暂时处理本次取消。创建子进程期间先记下请求，拿到 `Popen` 对象后才能中止它。读取期间可直接中断，按已有子进程句柄终止并等待，清理阶段的重复请求不打断回收。最后恢复默认策略并向自身重新递送 SIGTERM。程序不扫描进程、不使用保存的 PID、进程组或其他输出目录。已进入正式文件发布阶段时允许完成本批已关闭文件的发布。继承的忽略或自定义信号策略保持原状。SIGKILL、掉电以及自行修改信号策略的宿主不在此保证内。
 
 `p5.decoder_config` 无需权重。Linux 子进程夹具覆盖启动前、创建中、读取中并再次取消、退出后发布前、正常退出、自定义处理和忽略策略，逐项核对退出状态、子进程回收、临时目录、完整结果和既有文件。`ctest --test-dir build/release -R '^p5\.decoder_config$' --repeat until-fail:3 --output-on-failure` 连续三轮通过。上文同一 W8A8 单位置正常复测的 9,586 批账本与归一化结果摘要均未变。
+
+## P5 真实投影的端点量化观测
+
+`BUILD_TESTING=ON` 时可构建 `siant-quant-probe`。它在软件模拟器中跟踪首位置的两组量化原语，沿用现有 C++ 端点、帧协议、内存有效区和算子。没有接入实板或 M7 固件，也不提供实测耗时。
+
+1. 在原版四节点 `paired`、`stream`、每节点两扇 64 KiB 窗口、`tile_rows=block=128` 的配置下，以 token 504 执行一个完整 SmolLM2-135M Full 位置。事务明细保存在内存，关闭事件日志。探测和复位同时校对新建的另一组端点，重放 DDR 只从执行前的只读对象取得种子，全部可写对象从无效状态开始。
+2. 取原计划中从嵌入至第 0 层结束的工作批，验证其编号顺序满足前驱，然后逐批推进同一事件引擎。每批核对完整请求和应答字节，拒绝重传、未排空的事件或窗口。重放仅用于观测数值，批间串行化不代表原并发时序。重放提交的 `q/q_rope/k/v/heads/h/x` 逐位核对原 Full 检查点。
+3. 在 QUANTIZE 完成时读取实际激活、I8 码和动态尺度。每张矩阵的四个节点均须执行一次整行量化并得到相同字节。每个 GEMV 完成后、原地 DEQUANTIZE 开始写回前读取 I32，随后另读 F32，按行核对载入权重及尺度和最终 STORE、FLUSH 后的 DDR。W4 路径还核对 UNPACK4 指令和解包缓冲。采样行同时保存压缩或原始存储字节与 GEMV 所用的 I8 字节。
+4. `siant-quant-probe-1` 的十六进制串按内存字节顺序，小端，包含全部动态激活和第 0 层两组投影的全部输出行。节点、全局行号和批内指令号从 0 起，工作批号从 1 起。Q 矩阵样本行为 0、112、113、143、144、575，down 矩阵为 0、41、42、125、126、143、144、575。此范围不代表其他层、输入或整个词表均已做原语级交叉验证。
+
+两精度各有 9,586 个工作批，另有 16 个探测和复位帧。各重放首层 304 个工作批，统计均不含握手。每精度共 24 次 GEMV，1,152 个 I32 点积。以下是 Linux GCC 11.4 Release 运行记录，U 列是动态尺度的四个小端原始字节。
+
+| 精度 | 第 0 层 | 每节点分行 | U | I32 最小值 | I32 最大值 |
+|---|---|---|---|---:|---:|
+| W8A8 | Q | 113+31 | `3e1b873b` | −72,571 | 73,629 |
+| W8A8 | down | 42+42+42+18 | `adf2c73c` | −54,172 | 42,430 |
+| W4A8 | Q | 113+31 | `3e1b873b` | −4,014 | 4,045 |
+| W4A8 | down | 42+42+42+18 | `130afc3c` | −2,658 | 2,157 |
+
+Linux GCC 11.4 Release 和 Debug 加 ASan、UBSan 两套构建中，定向 CTest 各通过 1/1，两套真实映像的输出在两种构建间分别逐字节相同。测试使用 Tiny Dense 和 Tiny Zero 的两种精度，构造每节点 3+3+2 行的小块，覆盖同批双 GEMV、尾块、全零激活、解包与截断文件拒绝。本次未重跑全套 CTest 或 512 位置归档。
+
+以下命令在仓库根运行。CTest 无需权重。后续两条真实样本须先校验映像清单，原生测试程序本身只检查路径和模型长度。命令在管道中传递观测数据，不写新账本。
+
+```bash
+set -eo pipefail
+b=build/projection-check
+cmake -S . -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build "$b" --target siant-quant-probe --parallel 1
+ctest --test-dir "$b" --no-tests=error --output-on-failure -R '^p5\.quant_probe$'
+models="$(realpath out/models/93efa2f097d5)"
+for p in w8a8 w4a8; do
+    python3 -IBS -c 'import sys; sys.path.insert(0,"tools/models"); from siant_image import load_manifest; sys.exit(load_manifest(sys.argv[1], verify_image=True)["precision"] != sys.argv[2])' "$models/$p/manifest.json" "$p"
+    "$b/bin/siant-quant-probe" smollm2 "$p" "$models/$p/weights.bin" | sha256sum
+done
+```
+
+整行 JSON 含末尾 LF。W8A8 为 114,471 B，SHA-256 为 `474ac96c2d87b65ea7d26cd9684aa64fa5e1c36e00d3a9f90d1aaa79b6c92c0a`。W4A8 为 98,727 B，SHA-256 为 `b925678df74b3e43d1977a5833b1dd9d308dcd630d0829ee42bdf1f33dd2a332`。

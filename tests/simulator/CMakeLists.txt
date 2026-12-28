@@ -445,3 +445,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
     endforeach()
 endif()
+
+add_executable(siant-quant-probe quant_probe.cpp)
+target_link_libraries(siant-quant-probe PRIVATE siant_core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(siant-quant-probe PRIVATE -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off)
+endif()
+add_test(NAME p5.quant_probe
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/quant_probe.py"
+            "$<TARGET_FILE:siant-quant-probe>")
+set_tests_properties(p5.quant_probe PROPERTIES LABELS "p5;replay" TIMEOUT 90)
