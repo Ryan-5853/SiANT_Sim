@@ -79,3 +79,35 @@ export function observationFixture(t, measured = false) {
   save();
   return { ...fit, path, input, save };
 }
+
+// The report can describe a noisy fit or use coefficients other than the
+// exact training solution. Keep the saved predictions and their errors valid.
+export function linkFixture(t, slow = false) {
+  const f = calibrationFixture(t);
+  const zero = { mae: 0, bias: 0, p95_abs: 0, max_abs: 0, mape: 0 };
+  function add(key, points, stats = {}, held = 4) {
+    f.report.links[key] = { bandwidth_Bps: 1e9, setup_ns: 0, turnaround_ns: 0 };
+    for (const [bytes, change, observed = bytes] of points) {
+      f.lines.push(['r' + f.lines.length, key, 'train', 'ns', observed, bytes, bytes - observed,
+        '', bytes, change, '', '', ''].join(','));
+    }
+    f.lines.push(['r' + f.lines.length, key, 'holdout', 'ns', held, held, 0, '', held, 1, '', '', ''].join(','));
+    f.report.groups.push({ key, unit: 'ns', train: { ...zero, count: points.length, ...stats },
+      holdout: { ...zero, count: 1 } });
+  }
+  if (slow) {
+    f.lines.splice(f.lines.findIndex(line => line.includes(',data,')));
+    f.report.groups = f.report.groups.filter(g => g.key !== 'data');
+    // Training is exactly 1 B/s with a 1 ns setup. Its extrapolation for
+    // 2^28 bytes differs from the nearest JS Number by precisely 1 ns.
+    add('data', [[1,0,1e9+1], [2,0,2e9+1], [1,1,1e9+1], [2,1,2e9+1]], {
+      mae: 1499999999.5, bias: -1499999999.5, p95_abs: 1999999999, max_abs: 1999999999,
+      mape: (1e9 / (1e9 + 1) + 1999999999 / (2e9 + 1)) / 2,
+    }, 2 ** 28);
+  } else {
+    add('control', [[1,0], [2,0], [3,0]]);
+    add('ddr', [[1,0], [2,0], [1,1], [2,1], [1,0,2]],
+      { mae: 0.2, bias: -0.2, p95_abs: 1, max_abs: 1, mape: 0.1 });
+  }
+  return f.write();
+}

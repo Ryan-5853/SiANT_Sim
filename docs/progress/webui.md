@@ -547,6 +547,16 @@ Linux 120 项网页测试和 7 项相关 CTest 通过。可用 `node --test --te
 
 Linux 正式合成样例共 9 组、47 条训练及 27 条留出记录。复核命令为 `SIANT_WEBUI_CALIBRATION="$FIT" node --test --test-name-pattern=calibration tests/webui/{browser,calibration}.test.mjs`。截图为 `tests/webui/test-results/simulation-calibration.png`、`simulation-calibration-mobile.png` 与 `simulation-calibration-detail-mobile.png`。
 
+### 链路带宽是否唯一
+
+在“分组误差”中选数据链路、DDR 或控制链路。页内给出原报告最大绝对误差对应的留出传输长度、是否换向，以及能精确解释全部训练点的整数带宽个数。同一组的最坏点并列时沿用样本表中第一条。下限与上限分别是这些解在该留出条件下可达到的最小和最大预测值，中间的时长可能无法达到。留出观测不参与推导，管理台不重选拟合参数、不修改归档，也不作实板性能判定。
+
+`GET /api/v1/simulation` 保留原 `worst_holdout`。仅纳秒组新增同级 `link_ambiguity`，含 `bytes`、`change`、`status`、`count`、`min_ns` 和 `max_ns`。端点为十进制字符串，避免大整数丢失末位。两种方向各自的最长传输须至少是最短传输的两倍。若缺方向或跨度不足，返回 `incomplete`，解数未知。条件充分且没有精确解时返回 `no_exact`，解数为 0。这两种状态的端点均为 `null`。有精确解时返回 `exact` 和实际个数。每种方向只需核对至多三个整数截距，再对全部训练点取合法带宽区间的交集。建立与换向时间各限 0 到 4,294,967,295 ns，带宽限 1 到 4,294,967,295 B/s。
+
+用下文 74 条合成样例启动后，三组的最坏留出点均为 256 B、不换向。数据链路有 9,766 解，DDR 有 244,140 解，控制链路有 39,063 解。各组预测上下限分别重合于 7,020、1,184 和 3,860 ns。另一个 64 MB/s 合成样例有 1,376 解，在 65,536 B、不换向时预测端点为 1,025,995 和 1,026,026 ns。
+
+Linux 运行 `SIANT_WEBUI_CALIBRATION="$FIT" node --test --test-concurrency=1 --test-name-pattern='^calibration' tests/webui/{browser,calibration}.test.mjs` 通过 15 项，覆盖 12,000 行、重复点、相互矛盾的观测、缺方向、整数边界及 Chromium 1440 和 320 像素布局。极值夹具显示 268,435,456,000,000,001 ns。另对 120 组合成训练点逐一核对 10,958 个候选带宽，解数和预测端点均吻合。
+
 ### 可选的原始观测核对
 
 可在启动时显式传入 `--calibration-observations`。沿用 `--simulation` 指定拟合目录或其中的 `calibration.json`。在仓库根目录复现合成样例时，`$FIT` 须是尚未创建的输出目录。

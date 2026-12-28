@@ -12,6 +12,29 @@ function name(key, operators) {
   return operators[op] + ' · ' + fmt;
 }
 
+const integer = value => BigInt(value).toLocaleString('en-US');
+
+function linkBounds(info, trainError, el) {
+  const box = el('div', 'fit-bounds');
+  box.append(el('small', '', '精确匹配全部训练点的整数带宽'));
+  if (info.status === 'incomplete') {
+    box.append(el('strong', '', '未穷尽 · 训练条件不足'),
+      el('p', '', '换向和不换向都需要训练样本，各自最长传输须至少为最短的两倍。'));
+  } else if (info.status === 'no_exact') {
+    box.append(el('strong', '', '无精确解 · 0 个带宽值'),
+      el('p', '', '没有一组合法整数参数能同时匹配全部训练点。观测噪声可能造成偏差。'));
+  } else {
+    const title = info.count === 1 ? '唯一解' : '多解';
+    box.append(el('strong', '', title + ' · ' + integer(info.count) + ' 个带宽值'),
+      el('p', '', '预测下限 ' + integer(info.min_ns) + ' ns'),
+      el('p', '', '预测上限 ' + integer(info.max_ns) + ' ns'),
+      el('p', '', '按上述留出条件计算可达端点。' +
+        (info.min_ns === info.max_ns ? '' : '中间时长不一定可达。')));
+    if (trainError) box.append(el('p', '', '报告所选参数有训练误差，不属于上述精确解。'));
+  }
+  return box;
+}
+
 function chart(data, { el, operators }) {
   const panel = el('section', 'panel fit-errors');
   panel.id = 'sim-errors';
@@ -53,10 +76,14 @@ function chart(data, { el, operators }) {
         row.insertCell().textContent = key === 'bias' ? signed(value) : display(value, key);
       }
     }
-    const point = g.worst_holdout;
-    detail.replaceChildren(back, el('h3', '', name(g.key, operators) + ' · ' + (g.unit === 'cycles' ? 'CPU' : '链路')),
-      table, el('small', '', '最大绝对误差对应的留出样本'),
-      el('p', '', `观测 ${number(point.observed)} · 预测 ${number(point.predicted)} · 偏差 ${signed(point.error)} ${suffix}`));
+    const point = g.worst_holdout, link = g.link_ambiguity;
+    detail.replaceChildren(back, el('h3', '', name(g.key, operators) + (g.unit === 'cycles' ? ' · CPU' : '')),
+      table, el('small', '', '最大绝对误差对应的留出样本'));
+    if (link) detail.append(el('p', 'fit-transfer', integer(link.bytes) + ' B · ' + (link.change ? '换向' : '不换向')));
+    const format = link ? integer : number;
+    const error = (point.error > 0 ? '+' : '') + format(point.error);
+    detail.append(el('p', '', `观测 ${format(point.observed)} · 预测 ${format(point.predicted)} · 偏差 ${error} ${suffix}`));
+    if (link) detail.append(linkBounds(link, g.train.max_abs, el));
   }
   function render() {
     const selected = [...buttons].find(([, button]) => button.getAttribute('aria-pressed') === 'true')?.[0];

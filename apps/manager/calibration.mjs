@@ -3,6 +3,7 @@ import { basename, dirname } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import { check, inDirectory, nonnegative, object, parseObject, readBytes, readJSON, readText } from './report-files.mjs';
 import { externalProfile } from './cost-profile.mjs';
+import { linkAmbiguity } from './calibration-links.mjs';
 
 const u32 = 0xffffffff;
 const links = ['control', 'data', 'ddr'];
@@ -120,7 +121,12 @@ function checkSamples(text, profile, rates, groups, observations) {
         features.every((name, i) => columns[i] === '' ? !Object.hasOwn(row, name) : row[name] === Number(columns[i])),
       'observations.features，样本输入字段或数值与样本表不符');
     }
-    group[split].push({ observed, predicted, error });
+    const sample = { observed, predicted, error };
+    if (group.unit === 'ns') {
+      sample.bytes = Number(columns[1]);
+      sample.change = Number(columns[2]);
+    }
+    group[split].push(sample);
   }
   if (observations) check(observations.size === ids.size, 'observations.count，原始观测与样本表行数不符');
   return ids.size;
@@ -203,7 +209,9 @@ export function readCalibration(dir, observationPath) {
       counts[split] += group[split].count;
     }
     const worst = row.holdout.reduce((a, b) => Math.abs(a.error) >= Math.abs(b.error) ? a : b);
-    return { ...group, worst_holdout: worst };
+    if (row.unit === 'ns') group.link_ambiguity = linkAmbiguity(row.train, worst);
+    const { observed, predicted, error } = worst;
+    return { ...group, worst_holdout: { observed, predicted, error } };
   }).sort((a,b) => keys.indexOf(a.key) - keys.indexOf(b.key));
   // A measurement label describes the input observations only. Even when all
   // rows agree, this is not a board validation or an invocation of siant-sim.

@@ -15,7 +15,7 @@ import { modelFixture } from './model-fixture.mjs';
 import { channelFixture, decoderFixture, ledgerFixture, longFixture, rowFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
 import { costFixture } from './cost-fixture.mjs';
-import { calibrationFixture, observationFixture } from './calibration-fixture.mjs';
+import { calibrationFixture, linkFixture, observationFixture } from './calibration-fixture.mjs';
 import { cubeBundle } from './cubemx-fixture.mjs';
 import { ospiFixture } from './ospi-fixture.mjs';
 import { clockFixture, suiteFixture } from './cube-suite-fixture.mjs';
@@ -55,6 +55,44 @@ test('calibration original review separates sample agreement from hardware quali
   await box.filter({ hasText: '原始观测未读取' }).waitFor();
   assert.match(await box.innerText(), /仅报告声明/);
   assert.doesNotMatch(await box.innerText(), /已逐条核对/);
+});
+
+test('calibration links separate incomplete, inconsistent, unique and multiple exact rates', async t => {
+  const rig = await open(t, 1440, 960, linkFixture(t), '/#/simulation', { tickMs: 0 });
+  const { page } = rig;
+  const select = key => page.locator('[data-group="' + key + '"]').click();
+  const box = page.locator('.fit-bounds');
+  const fits = async () => {
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await page.locator('.fit-detail, .fit-bounds, .fit-choice').evaluateAll(nodes =>
+      nodes.every(el => el.scrollWidth <= el.clientWidth)));
+  };
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await select('data');
+    assert.match(await page.innerText('.fit-transfer'), /5 B · 换向/);
+    assert.match(await box.innerText(), /多解 · 5,003,127 个带宽值[\s\S]*下限 72 ns[\s\S]*上限 74 ns/);
+    assert.match(await box.innerText(), /中间时长不一定可达/);
+    await fits();
+    await select('control');
+    assert.match(await box.innerText(), /未穷尽/);
+    assert.doesNotMatch(await box.innerText(), /预测下限|无精确解/);
+    await select('ddr');
+    assert.match(await box.innerText(), /无精确解 · 0 个带宽值/);
+    assert.doesNotMatch(await box.innerText(), /预测上限|未穷尽/);
+    await select('dispatch');
+    assert.equal(await box.count(), 0);
+  }
+  await rig.restart({ simulation: linkFixture(t, true) });
+  await page.reload();
+  await select('data');
+  assert.match(await box.innerText(), /唯一解 · 1 个带宽值/);
+  assert.match(await box.innerText(), /报告所选参数有训练误差/);
+  assert.match(await box.innerText(), /下限 268,435,456,000,000,001 ns/);
+  assert.match(await box.innerText(), /上限 268,435,456,000,000,001 ns/);
+  assert.match(await page.innerText('#sim-fit-source'), /未重新拟合/);
+  await fits();
+  assert.equal(rig.service.router.adapter.history.length, 0);
 });
 
 test('calibration compares train and holdout in separate units and cannot select a device', async t => {

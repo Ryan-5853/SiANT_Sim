@@ -32,6 +32,11 @@
 .fit-detail td { font: 13px/1.4 var(--mono); }
 .fit-detail .chosen :is(td,th) { background: #f1f6ff; color: #1454bb; }
 .fit-detail p { font-size: 13px; line-height: 1.7; margin-top: 4px; }
+.fit-transfer { font-weight: 600; }
+.fit-bounds { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.fit-bounds strong { display: block; margin: 5px 0; font-size: 14px; }
+.fit-bounds p:last-child { color: var(--dim); font-size: 12px; }
+.fit-detail, .fit-choice span { overflow-wrap: anywhere; }
 .fit-rates { --pad: 22px; }
 #simulation-report .fit-source b { font-size: 13px; overflow-wrap: anywhere; }
 .fit-hash { display: grid; grid-template-columns: minmax(180px, .4fr) minmax(0, 1fr); gap: 6px; padding: 10px var(--pad); border-top: 1px solid var(--line); }

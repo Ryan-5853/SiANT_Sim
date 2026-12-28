@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, symlinkSync, truncateSync, unlinkSync } from 'node:fs';
 import { calibrationFixture, observationFixture } from './calibration-fixture.mjs';
 import { fixture } from './report-fixture.mjs';
+import { linkAmbiguity } from '../../apps/manager/calibration-links.mjs';
 import { loadSimulation } from '../../apps/manager/simulation.mjs';
 import { createManager } from '../../apps/manager/server.mjs';
 
@@ -88,6 +89,10 @@ test('calibration uses a fixed archive and serves no input paths, row queries or
     assert.deepEqual(report.counts, { train: 47, holdout: 27, total: 74 });
     assert.equal(report.cost_defaults.ops.length, 19);
     assert.equal(report.groups.find(g => g.key === 'control').holdout.bias, -2);
+    for (const [key, count, ns] of [['data', 9766, '7020'], ['ddr', 244140, '1184'], ['control', 39063, '3860']]) {
+      assert.deepEqual(report.groups.find(g => g.key === key).link_ambiguity,
+        { status: 'exact', bytes: 256, change: 0, count, min_ns: ns, max_ns: ns });
+    }
     assert.equal(report.groups.find(g => g.key === 'axi').holdout.mae, 1.5);
   }
   for (const suffix of ['?path=x', '/samples.csv', '/runs/dispatch', '/profile.json', '/calibration.json']) {
@@ -181,4 +186,72 @@ test('calibration serves only the startup verdict after the original is removed'
   assert.equal(report.measured_hardware, false);
   assert.equal((await fetch(url + '/original-only.json')).status, 404);
   assert.doesNotMatch(JSON.stringify(report), /original-only|private|provenance|arithmetic_base_cycles|"s21"/);
+});
+
+function training(sizes, bandwidth, setup = 0, turn = 0) {
+  return [0, 1].flatMap(change => sizes.map(bytes => ({
+    bytes, change, observed: setup + change * turn + Math.ceil(bytes * 1e9 / bandwidth),
+  })));
+}
+
+test('calibration counts all exact integer rates and evaluates the same holdout without selecting on it', () => {
+  for (const [rate, sizes, count, min, max] of [
+    [64000000, [32,64,2048,4095], 1376, 1025995, 1026026],
+    [52000000, [32,64,4095,8192], 153, 1262305, 1262308],
+    [16250000, [32,64,4095,4097], 5, 4034984, 4034985],
+  ]) {
+    const train = training(sizes, rate, 2000, 500);
+    for (const change of [0, 1]) {
+      const bytes = 65536;
+      const expected = { bytes, change, count, status: 'exact',
+        min_ns: String(min + 500 * change), max_ns: String(max + 500 * change) };
+      assert.deepEqual(linkAmbiguity(train, { bytes, change, observed: 1 }), expected);
+      assert.deepEqual(linkAmbiguity([...train, ...train].reverse(), { bytes, change, observed: 1e13 }), expected);
+    }
+  }
+});
+
+test('calibration distinguishes narrow spans, missing directions, noise and offsets outside uint32', () => {
+  const point = { bytes: 7, change: 0 };
+  const check = (rows, status, count) => assert.deepEqual(linkAmbiguity(rows, point),
+    { ...point, status, count, min_ns: null, max_ns: null });
+  const rows = training([1,2], 4e9);
+  check(training([8,15], 1e8), 'incomplete', null);
+  check(rows.slice(0, 3), 'incomplete', null);
+  check(training([1,2,3], 1e8).slice(0, 3), 'incomplete', null);
+  check([...rows, { ...rows[0], observed: 2 }], 'no_exact', 0);
+  check(training([1,2], 4e9, 1, -1), 'no_exact', 0);
+  check(training([1,2], 4e9, 2**32, 0), 'no_exact', 0);
+  check(training([1,2], 4e9, 0, 2**32), 'no_exact', 0);
+});
+
+test('calibration preserves a unique slow rate, exact large endpoints, and disjoint offset counts', () => {
+  const limit = 0xffffffff;
+  const bytes = 2**28;
+  const ns = String(BigInt(bytes) * 1000000000n + 2n * BigInt(limit));
+  assert.deepEqual(linkAmbiguity(training([1,2], 1, limit, limit), { bytes, change: 1 }),
+    { bytes, change: 1, status: 'exact', count: 1, min_ns: ns, max_ns: ns });
+  // Both lengths take 1 ns for every rate between 2e9 and uint32 max.
+  assert.deepEqual(linkAmbiguity(training([1,2], 4e9), { bytes: 3, change: 0 }),
+    { bytes: 3, change: 0, status: 'exact', count: 2294967296, min_ns: '1', max_ns: '2' });
+  // Here the continuous intercept is negative, while an integer zero is feasible.
+  assert.deepEqual(linkAmbiguity(training([2,5], 2e9), { bytes: 10, change: 1 }),
+    { bytes: 10, change: 1, status: 'exact', count: 500000000, min_ns: '5', max_ns: '5' });
+});
+
+test('calibration accepts 12000 rows and 512 repeated training receipts without counting duplicates as rates', t => {
+  const f = calibrationFixture(t);
+  const group = f.report.groups.find(g => g.key === 'data');
+  for (const [split, count] of [['train', 512], ['holdout', 12000 - 512 - 16]]) {
+    const row = f.lines.find(line => line.includes(',data,' + split + ','));
+    while (group[split].count < count) {
+      f.lines.push('repeat-' + f.lines.length + row.slice(row.indexOf(',')));
+      group[split].count++;
+    }
+  }
+  const report = loadSimulation(f.write());
+  assert.equal(report.counts.total, 12000);
+  assert.ok(report.groups.filter(g => g.unit === 'cycles').every(g => !Object.hasOwn(g, 'link_ambiguity')));
+  assert.deepEqual(report.groups.at(-1).link_ambiguity,
+    { bytes: 5, change: 1, status: 'exact', count: 5003127, min_ns: '72', max_ns: '74' });
 });
