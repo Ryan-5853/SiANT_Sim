@@ -36,6 +36,33 @@ def monitor(parent):
         raise Stopped
 
 
+def stage_exited(child):
+    # Unlike poll(), this leaves the process group ID pinned if the CLI exits
+    # just as shutdown starts, before a compiler that ignored the interrupt.
+    return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+def terminate_stage(child):
+    # Let the Python CLI unwind its own TemporaryDirectory contexts.
+    deadline = time.monotonic() + 1
+    try:
+        os.killpg(child.pid, signal.SIGINT)
+        while not stage_exited(child):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.02, remaining))
+    except ProcessLookupError:
+        pass
+    finally:
+        # bwrap also uses --die-with-parent for its separate session.
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait(timeout=5)
+
+
 def invoke(stage, job, script, args):
     env = {"HOME": str(job), "TMPDIR": str(job), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"}
@@ -50,23 +77,19 @@ def invoke(stage, job, script, args):
                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 450
-            while child.poll() is None:
+            while not stage_exited(child):
                 if stopping:
                     raise Stopped
                 if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(cmd, 450)
                 time.sleep(0.15)
-            if child.returncode:
+            if stopping:
+                raise Stopped
+            if child.wait():
                 raise ValueError("CLI failed")
         finally:
             if child.returncode is None:
-                # bwrap uses --die-with-parent as well as --new-session.
-                # Terminate the entire per-stage process group, not just Python.
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                child.wait(timeout=5)
+                terminate_stage(child)
 
 
 def main():
