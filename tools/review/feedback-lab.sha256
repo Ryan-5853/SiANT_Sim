@@ -72,4 +72,6 @@ b879b5fab939140f065601ab0c368a760a1c6cfab17fcfa6c508d5c50c7c905d  ca7983f/hal-fe
 3e0ab6246a27066d7d5f7978a1571d51a387b0f4de5402f3d64b0184d063c524  ca7983f/hal-feedback/tiny-zero-w8a8-paired-rx2.json
 c5e69f8fc51fa21ef6f244b8c1da7976377c0425a9a841841e098d5b9acb1029  ca7983f/hal-feedback/tiny-zero-w8a8-pipeline-rx0.json
 ae8e93b9555b9faaa6c4b154af242f14131ef2f879891bc4bd03e1d8ece6e1fb  ca7983f/hal-feedback/tiny-zero-w8a8-pipeline-rx2.json
+055f0ecaaabf6e442d70b8eba4787d9f27ffd57e7519c6a8c55feda81898febd  d5-ordered-512/cached.json
+640c4fc7dea2ac61b9c2c95082cc393c2422c21eb54d4b9b6d60b83ef50c8722  d5-ordered-512/uncached.json
 f210894145bbb3a6a5982886ea17a7b5a86b699f6481fd24512e2539ff8ff590  dc076eb/long/full512.json

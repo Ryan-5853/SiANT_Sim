@@ -12,6 +12,7 @@ sys.path.insert(0, str(HERE))
 import release_checks as qa
 from release_checks import digest, identical, require
 import release_evidence as ev
+import numeric_results
 
 LAB = "configs/acceptance/linux-lab.json"
 PACK = "siant-linux-review-v1"
@@ -71,11 +72,12 @@ def describe(home, revision, archive_sha, *, git, manager):
     pins = ev.trusted()
     review = ev.validate_review(home, revision, pins["generation"])
     host = ev.validate_host(home/"evidence", review, pins["host"])
+    numerical = numeric_results.check(home, revision)
     if manager:
         ev.check_manager(home/"evidence", review, pins["host"])
     return dict(schema=PACK, revision=revision, source_sha256=archive_sha, base=qa.BASE, design=qa.DESIGN,
                 **records, profiles=profiles, board=dict(pins=board, appendix_revision=qa.BASE),
-                review=review, host=host, simulation=True, hardware_verified=False, flashed=False,
+                review=review, host=host, numerical=numerical, simulation=True, hardware_verified=False, flashed=False,
                 deployable=False, native_f32_within_tolerance=False, raw_model_weights_included=False)
 
 
