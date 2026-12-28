@@ -1463,3 +1463,47 @@ done
 另取 `runs/dc076eb/long/canonical-w8a8-paired.json` 中普通方案的位置 0，工作批次为 9,586，读回摘要与本次相同。该实验在 61 处各省去一次残差预取与 MCU 载入，共少 122 帧、140,544 B 残差载入。两路命令行都拒绝普通引擎、不同精度镜像、不同参考首位置、RX1 和已有输出路径。另对两路报告的内存副本各做 15 个变异检查，包含 CRC、末字节、MDMA 范围、读回次序、指令、增益、内核入口和错误重放，均被拒绝。
 
 本次四个 CPU 实例的最深栈写入均为 1,916 B，只覆盖本次实际路径。USART 中断按向量手工驱动，OCTOSPI 与 MDMA 回调仍通过前台模型驱动。未模拟异常硬件压栈、真实仲裁与缓存时序。尚无实物握手、可部署协议、板级带宽或端到端硬件加速比。报告保持 `physical_protocol=null`、`hardware_verified=false`、`deployable=false`。
+
+### IRQ19 · 从实际中断路径复核硬件异常栈的模拟差额
+
+`tests/firmware/port/test_irq19.py` 对应 FIRMWARE §4.2。Linux 上分别从 v3 RX0、RX2 的已有生成源重建 auto19 测试 ELF，经过 Reset_Handler、实际 HAL 初始化和测试插入点。保留原始测试语义及摘要。用例只取模拟编号 0，不能据此推断四节点异步调度。
+
+**两种观察方法**
+
+1. Unicorn 原地址。向量 15、RX 27 或 29、TX 28、USART3 55 按旧模型直接调用，保存与恢复上下文。40 次有效 REPORT 使 2,048 B 环回绕一次。独立触发 DMA 同时完成和两种传输错误。记录 CPU 指令、字面量读取、RAM 与外设状态、实际访问地址和最深栈写入。此处未模拟异常入口、自动压栈和仲裁。
+2. QEMU 6.2 MPS2 AN500。独立编译 Cortex-M7 试验线程，从七份**处理之前**的状态驱动处理程序。QEMU 挂载只读试验 ELF，收不到预期结果。只复制上一步观察到的 301 / 313 个不同指令位置和条件块中被跳过的一个半字。指令编码保持原样，地址减 `0x08000000`，其余半字填 UDF。检查 17 个字面量，其中四个 DMA 常量迁至 RAM 映射。只允许九个指定句柄字段中的外设或回调指针随之调整。保留 DTCM 原地址。全量核对代码与映射、NVIC 分组与优先级、有效向量、单步 PC、异常进出顺序、EXC_RETURN、返回寄存器和所有 1,362 个状态字的变化。此处使用外设寄存器快照，不模拟真实外设请求和清标志电路。
+
+AN500 的原 IRQ39 使能和置位回读均为零，未进处理程序。仅在显式对照组将 USART3 入口放到 IRQ31（向量 47），43 条实际处理指令顺序与原址一致。DMA 使用原向量，优先级字节为 0x50，SysTick 为 0xf0。同时挂起后依次为 RX0 的 27→28→15 与 RX2 的 28→29→15，每路两次尾链。另测关 RX、BASEPRI 0x50 / 0x60。嵌套用测试前导在 SysTick 中挂起两路 DMA，返回 Handler 后尾跳原 SysTick。该触发点由试验设置。
+
+| 情形 | 直接处理程序栈 B | 额外异常帧及对齐 B | 从入场前 MSP 向下的实测 B |
+| --- | ---: | ---: | ---: |
+| SysTick | 0 | 32 | 32 |
+| DMA RX、TX 或三源尾链 | 40 | 32 | 72 |
+| USART3 经 IRQ31 | 24 | 32 | 56 |
+| RX 或 TX 传输错误，均锁存 0x410 | 32 | 32 | 64 |
+| TX 入场前 MSP 仅按 4 字节对齐 | 40 | 36 | 76 |
+| TX 已有浮点上下文，主动保存或延迟预留 | 40 | 104 | 144 |
+| 人工嵌套，普通 / 浮点线程 | 40 | 64 / 136 | 104 / 176 |
+
+扩展帧核对 S0…S15 和 FPSCR。延迟保存场景的预留区保持填充值。普通 TX 在预留栈只剩 72 B 时恰好落到 `0x2001c000`，只剩 64 B 时落到 `0x2001bff8`，越过保留区 8 B 仍返回。判定来自栈哨兵和帧内容，未启用 MPU。以上深度只覆盖相应位置。原地址 REPORT 的最深写入为 1,384 B，不能直接将两个独立峰值相加作为栈最坏值。
+
+**故障边界。** AN500 单独破坏 RX 向量 Thumb 位或栈中 xPSR.T，均收到 UsageFault，CFSR 为 `0x20000`。此处的观察处理程序只存在于试验线程。另在两路原址镜像对向量 3、6 和未用的 DMA 29 / 27 直接执行八条指令。三处均重复同址 `0xe7fe` 自旋，无写入，旧诊断仍为阶段 3、错误 0。因此旧阶段字段单独不能证明节点存活或准入。没有验证芯片异常升级、不可访问的栈、DMA 实时竞争、OSPI / MDMA 自动中断或实板时序。所有输出保持 `synthetic=true`、`hardware_verified=false`、`deployable=false`、`worst_case_bytes=null`。
+
+#### Linux 复建
+
+需原 GNU Arm 工具链、bwrap、已校验的 ST v3 套件、Unicorn 2.1.4 wheel 和 Ubuntu Jammy QEMU 根目录。使用已有生成源，不运行 CubeMX。在仓库根目录执行。
+
+```bash
+root=/home/ryan/SiANT_Sim
+st=$root/out/st
+wheel=$root/out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+d=$(mktemp -d "$PWD/build/irq19.XXXXXXXX")
+for mode in output verify
+do
+  taskset -c 22 nice -n 14 python3 -B tests/firmware/port/test_irq19.py \
+    --st-root "$st" --suite "$st/h723ze-suite-v3" --wheel "$wheel" \
+    --qemu-root "$root/out/qemu/root" --"$mode" "$d/result" || exit 1
+done
+```
+
+首验两路各 20 项，另各 23 个证据变异均按预期拒绝。新临时目录复建后逐字节一致。采用 `test_chain19.py` 摘要前缀 `2dfd4ecb` 的源树，`evidence.json` SHA-256 为 `76ab5af409955ead31d7954da6950c591971e3ba5ba1a5845a811683840b6ec0`，`summary.json` 为 `0e6792a22427e181f9035d41f1e80b6b901860094489c84a6c6c33538f2b9012`。测试同时绑定两份原址 ELF 和六份 AN500 实验 ELF。修改被记录的辅助源码时需要单列新证据，不能覆盖旧报告。只保存 JSON，所有试验 ELF 均在临时目录内清理。
