@@ -493,11 +493,27 @@ Linux 120 项网页测试和 7 项相关 CTest 通过。可用 `node --test --te
 
 `node apps/manager/server.mjs --simulation "$FIT"` 接受 `tools/calibration/fit.py` 导出的目录或其中的 `calibration.json`。浏览器访问 `/#/simulation` 查看成本校准。点击 CPU 或链路分组可比较训练集与留出集，指标可选平均绝对误差、P95 绝对误差、最大绝对误差和平均绝对百分比误差。平均偏差用预测减观测的有符号值，MAPE 由比率转为百分比。周期与纳秒分开绘制。
 
-- 启动时只读 `calibration.json`（256 KiB）、`profile.json`（64 KiB）与 `samples.csv`（4 MiB，最多 12000 条）。核对配置与样本表的 SHA-256、来源与分组。按输入特征、系数和整数向上取整规则复算预测，拒绝错误统计及训练和留出共用同一设计点。
-- `GET /api/v1/simulation` 返回 `kind=calibration`、各组统计和最大绝对误差对应的留出点，不提供样本表原文。`sample_source` 与 `observations_measured` 仅说明报告对输入的声明，`measured_hardware=false`。原始观测摘要仅展示，未重读原始观测、证明测量过程或独立重新拟合。
+- 默认启动时只读 `calibration.json`（256 KiB）、`profile.json`（64 KiB）与 `samples.csv`（4 MiB，最多 12000 条）。核对配置与样本表的 SHA-256、来源与分组。按输入特征、系数和整数向上取整规则复算预测，拒绝错误统计及训练和留出共用同一设计点。
+- `GET /api/v1/simulation` 返回 `kind=calibration`、各组统计和最大绝对误差对应的留出点，不提供样本表原文。`sample_source` 与 `observations_measured` 仅说明报告对输入的声明，`measured_hardware=false`。未指定原始观测时返回 `observations_verified=false`，页面仍显示“原始观测 · 仅报告声明”。
 - 校准结果与设备清单、仿真参数及任务队列隔离。页面不触发命令或写配置。报告来源应为可信本机目录。
 
 Linux 正式合成样例共 9 组、47 条训练及 27 条留出记录。复核命令为 `SIANT_WEBUI_CALIBRATION="$FIT" node --test --test-name-pattern=calibration tests/webui/{browser,calibration}.test.mjs`。截图为 `tests/webui/test-results/simulation-calibration.png`、`simulation-calibration-mobile.png` 与 `simulation-calibration-detail-mobile.png`。
+
+### 可选的原始观测核对
+
+可在启动时显式传入 `--calibration-observations`。沿用 `--simulation` 指定拟合目录或其中的 `calibration.json`。在仓库根目录复现合成样例时，`$FIT` 须是尚未创建的输出目录。
+
+```sh
+INPUT=configs/calibration/synthetic.json
+FIT="$(mktemp -d)/fit"
+python3 -B tools/calibration/fit.py --observations "$INPUT" --output "$FIT"
+node apps/manager/server.mjs --simulation "$FIT" --calibration-observations "$INPUT"
+```
+
+- 原始文件限 8 MiB、12,000 条样本，按 `siant-observations-v1` 读取。服务用同一份字节核验 SHA-256 和 JSON，逐项比对标识、来源、实测声明、来源说明和时钟、板卡、固件、编译器、缓存五项条件。比较使用脱敏前的条件值。原文和 CSV 的顺序可以不同，按唯一 ID 比对分组、训练或留出拆分、单位、观测值、每项输入量以及空列对应的字段缺省情况。
+- 错配非校准目录或缺少 `--simulation` 时提示“仅可配合 --simulation 指定校准目录或 calibration.json”。摘要不符时报告 `observations.sha256`。即使重写声明摘要，条件不符、重复编号、样本缺失、拆分错误或输入量差异也会在启动时拒绝。核验先于任务库打开。
+- `GET /api/v1/simulation` 仅在原文核验通过后返回 `observations_verified=true`。页面在“输入与校验”显示“原始观测 · 已逐条核对”和已比对数量。服务不提供原文或路径，不自动寻找或监听观测文件。变更输入需要重启。原文与报告一致不能证明来源真实、测量正确或实板通过。管理台未重新拟合，也不更改预测、分组统计或 MAPE 判定。
+- 在 Linux 隔离副本中使用 Python 3.10.12 重新生成 74 条正式合成样例，目录和文件两种命令行形式均通过，三个宽度 1440、390、320 像素无横向溢出。移除选项可恢复未核验提示。执行 `SIANT_WEBUI_CALIBRATION="$FIT" node --test --test-concurrency=1 --test-name-pattern='^calibration' tests/webui/{browser,calibration}.test.mjs` 通过 10 项，另有 40 项相关仿真报告测试通过。
 
 ## FW4 · 受限 Linux CubeMX 命令工程重建
 

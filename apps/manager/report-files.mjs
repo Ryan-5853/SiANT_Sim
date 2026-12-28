@@ -13,7 +13,7 @@ export function check(valid, field) {
 
 // JSON.parse accepts duplicate keys and keeps only the last. Check for those
 // (including escaped spellings), excessive nesting and non-finite numbers.
-export function parseObject(text, name) {
+export function parseObject(text, name, { integersOnly = false } = {}) {
   // Bound nesting before allocating the object graph in JSON.parse.
   const stack = [];
   const tokens = /"(?:[^"\\]|\\.)*"(\s*:)?|[\[\]{}]|-?\d+(?:\.\d+)?(?:[Ee][-+]?\d+)?/gu;
@@ -27,7 +27,10 @@ export function parseObject(text, name) {
       check(stack.length < 32, name);
       stack.push(token === '{' ? new Set() : null);
     } else if (token === '}' || token === ']') stack.pop();
-    else if (token[0] !== '"') check(Number.isFinite(Number(token)), name);
+    else if (token[0] !== '"') {
+      // Integer-only schemas must distinguish 1 from 1.0 before JSON.parse.
+      check(Number.isFinite(Number(token)) && (!integersOnly || !/[.eE]/.test(token)), name);
+    }
   }
   const value = JSON.parse(text);
   check(object(value), name);

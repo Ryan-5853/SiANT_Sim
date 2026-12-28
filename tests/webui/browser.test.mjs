@@ -15,7 +15,7 @@ import { modelFixture } from './model-fixture.mjs';
 import { channelFixture, decoderFixture, ledgerFixture, longFixture, rowFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
 import { costFixture } from './cost-fixture.mjs';
-import { calibrationFixture } from './calibration-fixture.mjs';
+import { calibrationFixture, observationFixture } from './calibration-fixture.mjs';
 import { cubeBundle } from './cubemx-fixture.mjs';
 import { ospiFixture } from './ospi-fixture.mjs';
 import { clockFixture, suiteFixture } from './cube-suite-fixture.mjs';
@@ -32,6 +32,29 @@ test('CubeMX UI requires an exact native candidate and keeps running after a dia
   assert.equal(fake.calls.length, 1);
   assert.equal(service.router.adapter.history.length, 0);
   assert.equal(service.cluster.jobs.length, 0);
+});
+
+test('calibration original review separates sample agreement from hardware qualification', async t => {
+  const { directory, path } = observationFixture(t, true);
+  const rig = await open(t, 1440, 960, directory, '/#/simulation', { tickMs: 0, calibrationObservations: path });
+  const { page } = rig;
+  const box = page.locator('#sim-fit-source');
+  assert.match(await page.locator('.fit-summary').innerText(), /输入标记为实测/);
+  assert.match(await page.locator('#simulation-view .page-heading p').innerText(), /非整机实测/);
+  assert.match(await box.innerText(), /原始观测 · 已逐条核对/);
+  assert.match(await box.innerText(), /已核对原文摘要、来源、条件和全部 21 条样本/);
+  assert.match(await box.innerText(), /未重新拟合或验证测量过程/);
+  assert.doesNotMatch(await box.innerText(), /仅报告声明|原始观测未读取|private|original-only/);
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.ok(await box.evaluate(n => n.scrollWidth <= n.clientWidth));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await rig.restart({ calibrationObservations: undefined });
+  await page.reload();
+  await box.filter({ hasText: '原始观测未读取' }).waitFor();
+  assert.match(await box.innerText(), /仅报告声明/);
+  assert.doesNotMatch(await box.innerText(), /已逐条核对/);
 });
 
 test('calibration compares train and holdout in separate units and cannot select a device', async t => {

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, symlinkSync, unlinkSync } from 'node:fs';
-import { calibrationFixture } from './calibration-fixture.mjs';
+import { appendFileSync, symlinkSync, truncateSync, unlinkSync } from 'node:fs';
+import { calibrationFixture, observationFixture } from './calibration-fixture.mjs';
+import { fixture } from './report-fixture.mjs';
 import { loadSimulation } from '../../apps/manager/simulation.mjs';
 import { createManager } from '../../apps/manager/server.mjs';
 
@@ -94,4 +95,90 @@ test('calibration uses a fixed archive and serves no input paths, row queries or
   }
   assert.ok((await fetch(url, { method: 'POST' })).status >= 400);
   assert.equal(manager.router.adapter.history.length, 0);
+});
+
+test('calibration binds original observations by ID and compares unredacted conditions before display', t => {
+  for (const measured of [false, true]) {
+    const { directory, path, input, save } = observationFixture(t, measured);
+    const legacy = loadSimulation(directory);
+    assert.equal(legacy.observations_verified, false);
+    const report = loadSimulation(directory + '/calibration.json', path);
+    assert.deepEqual(report, { ...legacy, observations_verified: true });
+    assert.equal(report.measured_hardware, false);
+    assert.equal(report.observations_measured, measured);
+    assert.equal(report.conditions.compiler, null);
+    assert.doesNotMatch(JSON.stringify(report), /original-only|private|provenance|arithmetic_base_cycles|"s21"/);
+    appendFileSync(path, '\n');
+    assert.throws(() => loadSimulation(directory, path), /observations.sha256/);
+    truncateSync(path, 8 * 1024 * 1024 + 1);
+    assert.throws(() => loadSimulation(directory, path), /8 MiB/);
+    save(JSON.stringify(input, null, 2) + '\n');
+    assert.equal(loadSimulation(directory, path).observations_verified, true);
+    unlinkSync(path);
+    assert.throws(() => loadSimulation(directory, path), /--calibration-observations/);
+    assert.equal(loadSimulation(directory).observations_verified, false);
+  }
+});
+
+test('calibration rejects rebound original digests with differing metadata, labels or sample columns', t => {
+  const { directory, path, input, save } = observationFixture(t);
+  const record = (doc, group) => doc.samples.find(r => r.group === group);
+  for (const change of [
+    d => d.schema_version = 2, d => d.kind = 'raw', d => d.id = 'wrong', d => d.source = 'measured',
+    d => d.measured_hardware = true, d => delete d.provenance, d => d.provenance += '-other',
+    d => d.extra = true, d => d.conditions.clock_hz++, d => d.conditions.board = 'unknown',
+    d => d.conditions.compiler = '/private/other', d => delete d.conditions.cache,
+    d => d.conditions.firmware = 'other', d => d.conditions.extra = 'synthetic',
+    d => d.samples.pop(), d => d.samples.push({ ...d.samples[0], id: 'extra' }),
+    d => d.samples[0].id = d.samples[1].id, d => d.samples[0].id = 'other',
+    d => d.samples[0].unit = 'cycles', d => d.samples[0].group = 'ddr',
+    d => d.samples[0].split = 'train', d => d.samples[0].observed++,
+    d => record(d, 'dispatch').count++, d => record(d, 'dispatch').count = true,
+    d => record(d, 'axi').bytes = '4', d => delete record(d, 'dtcm').bytes,
+    d => record(d, 'data').change = 0, d => record(d, 'data').count = null,
+    d => record(d, 'op-33-2').arithmetic_base_cycles++, d => record(d, 'op-33-2').axi_bytes++,
+    d => delete record(d, 'op-33-2').dtcm_bytes, d => d.samples[0].predicted = 73,
+  ]) {
+    const doc = structuredClone(input);
+    change(doc);
+    save(JSON.stringify(doc));
+    assert.throws(() => loadSimulation(directory, path), /observations\./, change.toString());
+  }
+  for (const text of [
+    JSON.stringify(input).replace('"observed":71', '"observed":71.0'),
+    JSON.stringify(input).replace('"clock_hz":520000000', '"clock_hz":52e7'),
+    JSON.stringify(input).replace('"count":1', '"count":1,"count":1'),
+  ]) {
+    save(text);
+    assert.throws(() => loadSimulation(directory, path), /原始观测 JSON/);
+  }
+});
+
+test('calibration observations pair only with a fit and fail before opening the journal', t => {
+  const { directory, path } = observationFixture(t);
+  const journal = () => assert.fail('invalid inputs must not open a database');
+  for (const simulation of [undefined, fixture(t).directory, directory + '/comparison.json']) {
+    assert.throws(() => createManager({ simulation, calibrationObservations: path, journal }),
+      /--calibration-observations.*--simulation/);
+  }
+  for (const calibrationObservations of ['', directory, directory + '/missing.json']) {
+    assert.throws(() => createManager({ simulation: directory, calibrationObservations, journal }),
+      /--calibration-observations/);
+  }
+  appendFileSync(path, '\n');
+  assert.throws(() => createManager({ simulation: directory, calibrationObservations: path, journal }),
+    /observations.sha256/);
+});
+
+test('calibration serves only the startup verdict after the original is removed', async t => {
+  const { directory, path } = observationFixture(t);
+  const manager = createManager({ tickMs: 0, simulation: directory, calibrationObservations: path });
+  t.after(() => manager.stop());
+  unlinkSync(path);
+  const url = await manager.start(0) + '/api/v1/simulation';
+  const report = await (await fetch(url)).json();
+  assert.equal(report.observations_verified, true);
+  assert.equal(report.measured_hardware, false);
+  assert.equal((await fetch(url + '/original-only.json')).status, 404);
+  assert.doesNotMatch(JSON.stringify(report), /original-only|private|provenance|arithmetic_base_cycles|"s21"/);
 });

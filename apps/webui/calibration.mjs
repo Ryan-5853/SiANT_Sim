@@ -143,12 +143,14 @@ function source(data, { el, field }) {
   }
   box.append(heading, values);
   for (const [caption, key] of [['周期配置 · 摘要已核对', 'profile'], ['样本表 · 摘要与误差已核对', 'samples'],
-    ['原始观测 · 仅报告声明', 'observations']]) {
+    [data.observations_verified ? '原始观测 · 已逐条核对' : '原始观测 · 仅报告声明', 'observations']]) {
     const line = el('div', 'fit-hash');
     line.append(el('span', '', caption), el('code', '', data[key + '_sha256']));
     box.append(line);
   }
-  box.append(el('p', 'run-note', '按配置参数和样本表重算每条预测、偏差及分组统计。原始观测未读取，未重新拟合或验证测量过程。'));
+  box.append(el('p', 'run-note', '按配置参数和样本表重算每条预测、偏差及分组统计。' + (data.observations_verified
+    ? '已核对原文摘要、来源、条件和全部 ' + number(data.counts.total) + ' 条样本。未重新拟合或验证测量过程，实板性能尚未核验。'
+    : '原始观测未读取，未重新拟合或验证测量过程。')));
   return box;
 }
 

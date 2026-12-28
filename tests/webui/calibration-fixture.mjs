@@ -55,3 +55,27 @@ export function calibrationFixture(t, measured = false) {
   }
   return { directory: write(), write, lines, profile, report };
 }
+
+// The fitter sorts CSV rows independently of the original observation order.
+export function observationFixture(t, measured = false) {
+  const fit = calibrationFixture(t, measured);
+  const { directory, lines, report } = fit;
+  const features = lines[0].split(',').slice(7);
+  const samples = lines.slice(1).map(line => {
+    const [id, group, split, unit, actual, , , ...columns] = line.split(',');
+    const row = { id, group, split, unit, observed: Number(actual) };
+    columns.forEach((v, i) => { if (v !== '') row[features[i]] = Number(v); });
+    return row;
+  }).reverse();
+  const { id, source, measured_hardware, provenance, conditions } = report;
+  const input = { schema_version: 1, kind: 'siant-observations-v1', id, source, measured_hardware,
+    provenance, conditions: { ...conditions }, samples };
+  const path = directory + '/original-only.json';
+  function save(text = JSON.stringify(input)) {
+    report.observations_sha256 = hash(text);
+    writeFileSync(path, text);
+    fit.write();
+  }
+  save();
+  return { ...fit, path, input, save };
+}

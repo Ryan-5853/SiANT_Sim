@@ -1,9 +1,13 @@
-import { check, nonnegative, object, readJSON, readText } from './report-files.mjs';
+import { createHash } from 'node:crypto';
+import { basename, dirname } from 'node:path';
+import { isDeepStrictEqual as same } from 'node:util';
+import { check, inDirectory, nonnegative, object, parseObject, readBytes, readJSON, readText } from './report-files.mjs';
 import { externalProfile } from './cost-profile.mjs';
 
 const u32 = 0xffffffff;
 const links = ['control', 'data', 'ddr'];
 const header = 'id,group,split,unit,observed,predicted,error,count,bytes,change,arithmetic_base_cycles,axi_bytes,dtcm_bytes';
+const features = header.split(',').slice(7);
 const identifier = s => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(s);
 const digest = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const bounded = (v, lo = 1, hi = u32) => nonnegative(v) && v >= lo && v <= hi;
@@ -46,7 +50,44 @@ function predict(columns, key, profile, rates) {
   return profile.dispatch_cycles + factor.extra_cycles + Math.max(bus, scale(base, factor.scale_ppm));
 }
 
-function checkSamples(text, profile, rates, groups) {
+// The optional original is an explicit local input, never a path from the
+// calibration report. Bind both digest and content to the same bounded read.
+function readObservations(path, raw) {
+  let bytes;
+  try {
+    if (typeof path !== 'string' || !path.trim()) throw new Error();
+    bytes = inDirectory(dirname(path), dir => readBytes(dir, basename(path), 8 * 1024 * 1024));
+  } catch {
+    throw new Error('--calibration-observations 需指定不超过 8 MiB 的可读取本地 JSON 文件');
+  }
+  check(createHash('sha256').update(bytes).digest('hex') === raw.observations_sha256,
+    'observations.sha256，原始观测摘要与校准报告不符');
+  let doc;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    doc = parseObject(text, 'observations', { integersOnly: true });
+  } catch {
+    throw new Error('原始观测 JSON 无效，请检查 UTF-8、重复字段和整数格式');
+  }
+  const { samples, conditions, ...source } = doc;
+  const printable = s => s === s.trim() && !/[\p{C}\p{Z}]/u.test(s.replaceAll(' ', ''));
+  check(same(source, { schema_version: 1, kind: 'siant-observations-v1', id: raw.id, source: raw.source,
+    measured_hardware: raw.measured_hardware, provenance: raw.provenance }) && printable(raw.provenance),
+  'observations.source，原始观测来源与校准报告不符');
+  // Compare the original labels before the view suppresses free-form paths.
+  check(same(conditions, raw.conditions) && Object.keys(conditions).length === 5 &&
+    ['board', 'compiler', 'cache', 'firmware'].every(key => printable(conditions[key])),
+  'observations.conditions，原始观测条件与校准报告不符');
+  check(Array.isArray(samples) && samples.length > 0 && samples.length <= rowMax, 'observations.count');
+  const byId = new Map();
+  for (const row of samples) {
+    check(object(row) && identifier(row.id) && !byId.has(row.id), 'observations.id，原始观测编号无效或重复');
+    byId.set(row.id, row);
+  }
+  return byId;
+}
+
+function checkSamples(text, profile, rates, groups, observations) {
   // fit.py emits a strict ASCII subset: these fields never contain quotes,
   // commas or newlines. Reject a second header, blank lines and extra rows.
   const lines = text.slice(0, -1).split('\n', rowMax + 2);
@@ -68,8 +109,20 @@ function checkSamples(text, profile, rates, groups) {
     const error = predicted - observed;
     check(String(observed) === actual && bounded(observed, 1, unit === 'ns' ? 1e13 : u32) &&
       nonnegative(predicted) && String(predicted) === prediction && String(error) === residual, 'samples.prediction');
+    if (observations) {
+      // fit.py sorts the CSV by group, split and ID. The original JSON may
+      // use a different order. Empty columns represent absent features.
+      const row = observations.get(id);
+      check(row && row.group === key && row.split === split && row.unit === unit && row.observed === observed,
+        'observations.sample，样本编号、分组、拆分、单位或观测值与样本表不符');
+      const inputs = columns.filter(value => value !== '');
+      check(Object.keys(row).length === 5 + inputs.length &&
+        features.every((name, i) => columns[i] === '' ? !Object.hasOwn(row, name) : row[name] === Number(columns[i])),
+      'observations.features，样本输入字段或数值与样本表不符');
+    }
     group[split].push({ observed, predicted, error });
   }
+  if (observations) check(observations.size === ids.size, 'observations.count，原始观测与样本表行数不符');
   return ids.size;
 }
 
@@ -109,7 +162,7 @@ function conditionsOf(raw, measured) {
   return result;
 }
 
-export function readCalibration(dir) {
+export function readCalibration(dir, observationPath) {
   const digests = new Map();
   const raw = readJSON(dir, 'calibration.json', 256 * 1024);
   const profile = readJSON(dir, 'profile.json', 64 * 1024, digests);
@@ -137,7 +190,8 @@ export function readCalibration(dir) {
     unit: links.includes(key) ? 'ns' : 'cycles', train: [], holdout: [], points: new Map(),
   });
   check(Array.isArray(raw.groups) && raw.groups.length === data.size, 'calibration.groups');
-  const total = checkSamples(csv, profile, rates, data);
+  const observations = observationPath === undefined ? null : readObservations(observationPath, raw);
+  const total = checkSamples(csv, profile, rates, data, observations);
   const counts = { total, train: 0, holdout: 0 };
   const groups = raw.groups.map(item => {
     const row = data.get(item?.key);
@@ -157,7 +211,7 @@ export function readCalibration(dir) {
     available: true, kind: 'calibration', source: 'siant-fit', id: raw.id, measured_hardware: false,
     sample_source: raw.source, observations_measured: measured, conditions,
     profile_sha256: raw.profile_sha256, samples_sha256: raw.samples_sha256,
-    observations_sha256: raw.observations_sha256, observations_verified: false, samples_verified: true,
+    observations_sha256: raw.observations_sha256, observations_verified: observations !== null, samples_verified: true,
     counts, groups, links: rates, ...model,
   };
 }

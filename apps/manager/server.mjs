@@ -73,8 +73,9 @@ async function body(req, limit = 8192) {
 }
 
 export function createManager({
-  cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation, cubeReport,
-  cubeRoot, cubeRunner, cubeClocks, cubeResources, feedback, hostSession, hostArchive, hostArchiveSha256, hostPollMs = 5000,
+  cluster = new Cluster(), tickMs = 2000, stageMs = 400, heartbeatMs = 3000, journal, firmware, simulation,
+  calibrationObservations, cubeReport, cubeRoot, cubeRunner, cubeClocks, cubeResources, feedback,
+  hostSession, hostArchive, hostArchiveSha256, hostPollMs = 5000,
 } = {}) {
   if (hostArchive !== undefined && hostSession !== undefined) {
     throw new Error('--host-session 与 --host-archive 不能同时使用');
@@ -82,7 +83,7 @@ export function createManager({
   if (hostArchiveSha256 !== undefined && hostArchive === undefined) {
     throw new Error('--host-archive-sha256 须同时指定 --host-archive');
   }
-  const reports = openSimulation(simulation);
+  const reports = openSimulation(simulation, calibrationObservations);
   const archive = openFeedback(feedback);
   const cube = loadCubeReport(cubeReport, cubeClocks);
   const resourceReview = loadResourceReview(cubeResources, cube);
@@ -296,7 +297,7 @@ export function createManager({
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: '8787' }, simulation: { type: 'string' }, 'cubemx-report': { type: 'string' },
-    'cubemx-resources': { type: 'string' },
+    'calibration-observations': { type: 'string' }, 'cubemx-resources': { type: 'string' },
     'host-session': { type: 'string' }, 'host-archive': { type: 'string' }, 'host-archive-sha256': { type: 'string' },
     feedback: { type: 'string' }, 'cubemx-root': { type: 'string' }, 'cubemx-clocks': { type: 'string' },
   } });
@@ -305,7 +306,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const manager = createManager({
     journal: defaultJournal, simulation: values.simulation, feedback: values.feedback, cubeReport: values['cubemx-report'],
-    cubeResources: values['cubemx-resources'],
+    calibrationObservations: values['calibration-observations'], cubeResources: values['cubemx-resources'],
     hostSession: values['host-session'], hostArchive: values['host-archive'],
     hostArchiveSha256: values['host-archive-sha256'], cubeRoot: values['cubemx-root'], cubeClocks: values['cubemx-clocks'],
   });

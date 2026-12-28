@@ -167,7 +167,9 @@ function readRun(dir, extras, comparison = false) {
   return { manifest, report };
 }
 
-export function openSimulation(path) {
+export function openSimulation(path, calibrationObservations) {
+  const requireFit = '--calibration-observations 仅可配合 --simulation 指定校准目录或 calibration.json';
+  if (calibrationObservations !== undefined && path === undefined) throw new Error(requireFit);
   const runs = new Map();
   const extras = new Map();
   let index = { available: false };
@@ -176,13 +178,16 @@ export function openSimulation(path) {
     const file = ['comparison.json', 'design.json', 'calibration.json', 'result.json'].includes(basename(path))
       ? basename(path) : null;
     index = inDirectory(file ? dirname(path) : path, dir => {
+      if (file === 'calibration.json' || (!file && hasEntry(dir, 'calibration.json'))) {
+        return readCalibration(dir, calibrationObservations);
+      }
+      if (calibrationObservations !== undefined) throw new Error(requireFit);
       if (file === 'result.json') {
         const hashes = new Map();
         const manifest = readJSON(dir, 'manifest.json', 64 * 1024, hashes);
         if (!qwenModel(manifest)) throw new Error('仿真结果目录无效，请指定标准仿真的结果目录');
         return qwenSingle(dir, manifest, hashes);
       }
-      if (file === 'calibration.json' || (!file && hasEntry(dir, 'calibration.json'))) return readCalibration(dir);
       if (file === 'design.json' || (!file && hasEntry(dir, 'design.json'))) return design(dir, summary, runs, extras);
       if (file === 'comparison.json' || (!file && hasEntry(dir, 'comparison.json'))) {
         return compare(dir, child => readRun(child, extras, true), runs);
@@ -194,4 +199,4 @@ export function openSimulation(path) {
   return { index, runs, extras };
 }
 
-export const loadSimulation = path => openSimulation(path).index;
+export const loadSimulation = (path, calibrationObservations) => openSimulation(path, calibrationObservations).index;
