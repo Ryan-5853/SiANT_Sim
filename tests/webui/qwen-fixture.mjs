@@ -96,3 +96,20 @@ export function qwenFixture(t, prefix = false) {
   }
   return { directory: root, rows, selected: rows['w8a8-tile'] };
 }
+
+export function longQwen(t, positions = 512, prefill = false) {
+  const row = qwenFixture(t).rows['w8a8-group'];
+  const prompt_ids = Array.from({ length: prefill ? positions : 5 }, (_, i) => 10 + i);
+  const generated_ids = Array.from({ length: prefill ? 0 : positions - 4 }, (_, i) => 248319 - i);
+  const options = { prompt_ids, max_new_tokens: generated_ids.length, eos_id: null };
+  Object.assign(row.manifest, options);
+  row.manifest.limits.context = row.result.device.context = 512;
+  Object.assign(row.result, options, {
+    context: 512, positions, commits: positions, attempts: positions, generated_ids,
+    input_ids: [...prompt_ids, ...generated_ids.slice(0, -1)],
+    top1: prefill ? prompt_ids : [11, 12, 13, 14, ...generated_ids],
+    host_logits_read_bytes: positions * 248320 * 4, stop_reason: prefill ? 'prefill_only' : 'max_new_tokens',
+  });
+  row.save();
+  return row;
+}

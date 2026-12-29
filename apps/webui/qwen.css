@@ -44,3 +44,24 @@
   .qw-tokens span { min-width: 0; flex-basis: 100%; }
   .qw-tokens b { font-size: 12px; padding: 2px 6px; }
 }
+
+.qw-positions { padding: 12px var(--pad); border-top: 1px solid var(--line); font-size: 13px; }
+.qw-positions h3 { margin: 0 0 5px; font-size: 15px; }
+.qw-jump, .qw-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.qw-jump input { width: 74px; padding: 6px; border: 1px solid #aab8c9; border-radius: 6px; font: 14px var(--mono); }
+.qw-positions .button { padding: 5px 12px; min-height: 32px; }
+.qw-positions table { width: 100%; border-collapse: collapse; font: 13px/1.5 var(--mono); }
+.qw-positions :is(th,td) { padding: 4px 8px; text-align: right; border-top: 1px solid var(--line); }
+.qw-positions th { color: var(--dim); font-weight: 500; }
+.qw-positions :is(th,td):last-child { text-align: left; }
+.qw-positions [aria-current=true] { scroll-margin-top: 64px; background: #e9f2ff; color: #164d9b; box-shadow: inset 3px 0 var(--blue); }
+.qw-range { color: var(--dim); margin: 10px 0; font-size: 12px; }
+.qw-full { margin: 12px 0 4px; }
+.qw-full summary { color: #1656ac; cursor: pointer; }
+.qw-full label { display: block; margin-top: 10px; }
+.qw-full textarea { display: block; resize: vertical; width: 100%; font: 13px/1.4 var(--mono); }
+@media (max-width: 540px) {
+  .qw-positions .button { padding: 4px 7px; font-size: 12px; }
+  .qw-positions :is(th,td) { padding: 5px 2px; font-size: 12px; }
+  .qw-positions h3 { font-size: 14px; }
+}

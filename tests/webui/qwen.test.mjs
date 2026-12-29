@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, readFileSync, truncateSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { loadSimulation } from '../../apps/manager/simulation.mjs';
 import { createManager } from '../../apps/manager/server.mjs';
-import { qwenFixture } from './qwen-fixture.mjs';
+import { qwenFixture, longQwen } from './qwen-fixture.mjs';
 
 test('Qwen comparison binds only the four fixed logs and never opens weights, logits or tensor vectors', t => {
   const fixture = qwenFixture(t);
@@ -137,4 +137,72 @@ test('Qwen loopback snapshot blocks arbitrary runs or log URLs and keeps devices
   assert.equal((await fetch(url + '/runs/w8a8-tile')).status, 404);
   assert.equal(service.cluster.cursor, 0n);
   assert.equal(service.router.adapter.history.length, 0);
+});
+
+test('Qwen single greedy report never silently ignores a malformed or oversized reference.json', t => {
+  const { directory } = longQwen(t);
+  const file = directory + '/reference.json';
+  const plain = loadSimulation(directory).entries[0];
+  assert.equal(plain.greedy_reference, undefined);
+  assert.equal(plain.generated_ids.length, 508);
+  writeFileSync(file, '{}\n');
+  assert.throws(() => loadSimulation(directory), /qwen\.trace\.run/);
+  truncateSync(file, 1024 * 1024 + 1);
+  assert.throws(() => loadSimulation(directory), /reference\.json/);
+  unlinkSync(file);
+  symlinkSync('result.json', file);
+  assert.throws(() => loadSimulation(directory), /reference\.json/);
+});
+
+const archive = process.env.SIANT_WEBUI_QWEN_GREEDY;
+if (archive) test('Qwen 7fe1345 compact archives match the external digests and reject mixed or changed records', t => {
+  const digests = {
+    w8a8: '16f8893253439b53f4e97d37ed3d57942a05faa599f59014eb3a3a4c73eba533',
+    w4a8: '1023ea88216708ac60db5d5da2044ba7d4ce7c988383611d5039d0384a05f119',
+  };
+  for (const [precision, sha] of Object.entries(digests)) {
+    const source = archive + '/' + precision;
+    const { directory } = longQwen(t);
+    for (const name of ['manifest.json', 'result.json', 'layout.json', 'reference.json']) {
+      copyFileSync(source + '/' + name, directory + '/' + name);
+    }
+    const raw = readFileSync(directory + '/reference.json', 'utf8');
+    const run = loadSimulation(directory + '/result.json').entries[0];
+    const ref = run.greedy_reference;
+    assert.equal(run.precision, precision);
+    assert.equal(ref.report_sha256, sha);
+    assert.deepEqual([run.positions, ref.elements, ref.selections, ref.fed_back_tokens],
+      [512, 512 * 248320, 508, 507]);
+    assert.deepEqual([run.numeric_checked, run.numeric_valid, ref.recomputed, ref.raw_logits_checked,
+      ref.native_comparison, ref.state_comparison, ref.last_selection_fed_back], [false, null, false, false, false, false, false]);
+    assert.doesNotMatch(JSON.stringify(run), /top2_values|cpu_only_state|layer\.bin|logits\.bin/);
+    for (const [error, edit] of [
+      ['steps', r => r.steps.pop()],
+      ['step', r => r.steps[511].position--],
+      ['step', r => r.steps[4].top1++],
+      ['step', r => { r.steps[1].top2 = r.steps[1].top1; }],
+      ['ranking', r => { r.steps[0].top2_values_f32le = '0000c07f00000000'; }],
+      ['ranking', r => { r.steps[4].top2 = 0; r.steps[4].top2_values_f32le = '0000000000000000'; }],
+      ['state', r => r.cpu_only_state[14].layer++],
+      ['binding', r => r.generated_ids[507]++],
+      ['binding', r => r.input_ids[511]++],
+      ['binding', r => { r.stop_reason = 'eos'; }],
+      ['binding', r => { r.run_sha256['manifest.json'] = '0'.repeat(64); }],
+      ['scope', r => { r.measured_hardware = true; }],
+      ['feedback', r => { r.last_selection_fed_back = true; }],
+      ['feedback', r => r.fed_back_tokens++],
+      ['identity', r => { r.first_eight_logits_sha256 = '0'.repeat(64); }],
+      ['identity', r => { r.scripts_sha256['qwen_feedback_cpu.py'] = '0'.repeat(64); }],
+    ]) {
+      const changed = JSON.parse(raw);
+      edit(changed);
+      writeFileSync(directory + '/reference.json', JSON.stringify(changed) + '\n');
+      assert.throws(() => loadSimulation(directory), new RegExp('qwen\\.trace\\.' + error + '\\b'));
+    }
+    copyFileSync(archive + (precision === 'w8a8' ? '/w4a8' : '/w8a8') + '/reference.json', directory + '/reference.json');
+    assert.throws(() => loadSimulation(directory), /qwen\.trace\.binding/);
+    writeFileSync(directory + '/reference.json', raw);
+    appendFileSync(directory + '/result.json', '\n');
+    assert.throws(() => loadSimulation(directory), /qwen\.trace\.binding/);
+  }
 });

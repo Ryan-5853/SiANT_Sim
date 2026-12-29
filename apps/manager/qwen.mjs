@@ -1,3 +1,4 @@
+import { greedyReference } from './qwen-greedy.mjs';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { check, fields, hasEntry, inChild, nonnegative, object, readJSON } from './report-files.mjs';
 
@@ -49,6 +50,7 @@ function checkedLayout(dir, r, hashes) {
   }
   check(total(layout.ddr, 'read_bytes') === r.ddr_read_bytes &&
     total(layout.ddr, 'write_bytes') === r.ddr_write_bytes, 'qwen.ddr');
+  return layout;
 }
 
 function device(m, r) {
@@ -140,7 +142,7 @@ function prefix(m, r) {
     max_abs_error: r.max_abs_error, atol: r.atol, rtol: r.rtol };
 }
 
-function readOne(dir, m, hashes) {
+function readOne(dir, m, hashes, single = false) {
   const r = readJSON(dir, 'result.json', 128 * 1024, hashes);
   const prefixRun = r.experiment === 'qwen-text-prefix-' + r.precision;
   const key = r.precision + '-' + r.projection;
@@ -171,14 +173,18 @@ function readOne(dir, m, hashes) {
     object(image) && image.file === (i === 24 ? 'head.bin' : 'layer.bin') &&
     positive(image.bytes) && sha(image.sha256)), 'qwen.images');
   const stats = device(m, r);
-  checkedLayout(dir, r, hashes);
-  return {
+  const layout = checkedLayout(dir, r, hashes);
+  const run = {
     key, precision: r.precision, projection: r.projection, revision: r.revision, experiment: r.experiment,
     type: prefixRun ? 'prefix' : 'greedy', input_ids: r.input_ids, top1: r.top1,
     device: stats, ...fields(r, counters), interrupt: r.interrupt, rollback_verified: r.rollback_verified,
     ...(prefixRun ? prefix(m, r) : greedy(m, r)), layout_sha256: r.layout_sha256,
     manifest_sha256: hashes.get('manifest.json'), result_sha256: hashes.get('result.json'),
   };
+  if (single && !prefixRun && hasEntry(dir, 'reference.json')) {
+    run.greedy_reference = greedyReference(dir, m, run, layout);
+  }
+  return run;
 }
 
 function reference(dir, run) {
@@ -212,7 +218,7 @@ function chart(entries) {
 }
 
 export const qwenModel = manifest => manifest.model_id === model;
-export const qwenSingle = (dir, manifest, hashes) => chart([readOne(dir, manifest, hashes)]);
+export const qwenSingle = (dir, manifest, hashes) => chart([readOne(dir, manifest, hashes, true)]);
 
 export function qwenSuite(dir) {
   const images = new Map();

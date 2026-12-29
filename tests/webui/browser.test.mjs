@@ -10,7 +10,7 @@ import { fixture } from './report-fixture.mjs';
 import { sweep } from './comparison-fixture.mjs';
 import { rounds, startupTimeout } from './timeline-fixture.mjs';
 import { metricsFixture } from './metrics-fixture.mjs';
-import { qwenFixture } from './qwen-fixture.mjs';
+import { qwenFixture, longQwen } from './qwen-fixture.mjs';
 import { modelFixture } from './model-fixture.mjs';
 import { channelFixture, decoderFixture, ledgerFixture, longFixture, rowFixture } from './reference-fixture.mjs';
 import { designFixture } from './design-fixture.mjs';
@@ -574,6 +574,85 @@ test('Qwen four-way selection keeps reference scope, frame comparison and traffi
   await page.locator('#qw-ops').evaluate(el => el.scrollIntoView({ block: 'start' }));
   await capture(page, 'simulation-qwen-ops-mobile');
   assert.equal(service.router.adapter.history.length, 0);
+});
+
+test('Qwen long records expose every input, selection and feedback with keyboard and mobile navigation', async t => {
+  const source = process.env.SIANT_WEBUI_QWEN_GREEDY;
+  const paths = source ? [source + '/w8a8', source + '/w4a8'] : [longQwen(t).directory];
+  for (const dir of paths) {
+    const raw = JSON.parse(await readFile(dir + '/result.json', 'utf8'));
+    const { page, base, service } = await open(t, 1440, 980, dir, '/#/simulation', { tickMs: 0 });
+    const [run] = (await (await fetch(base + '/api/v1/simulation')).json()).entries;
+    const output = page.locator('#qw-output');
+    const panel = output.locator('.qw-positions');
+    await panel.waitFor();
+    assert.match(await panel.innerText(), /选词 508 次 · 反馈 507 次/);
+    if (source) {
+      assert.match(await output.innerText(), /参考档字段一致/);
+      assert.match(await output.innerText(), /未核对外部指定的参考档摘要，未读取或重算 logits/);
+      assert.doesNotMatch(await output.innerText(), /独立参考通过|无独立参考/);
+      assert.ok((await page.locator('#qw-ops').textContent()).includes(run.greedy_reference.report_sha256));
+    } else assert.match(await output.innerText(), /无独立参考/);
+    const jump = panel.getByRole('spinbutton', { name: '位置编号' });
+    const current = panel.locator('tr[aria-current=true]');
+    const buttons = panel.locator('.qw-pages button');
+    for (const [width, height] of [[1440, 980], [320, 660]]) {
+      await page.setViewportSize({ width, height });
+      await buttons.first().evaluate(b => b.click());
+      assert.equal(await panel.locator('tbody tr').count(), 16);
+      assert.ok(await buttons.nth(1).isDisabled());
+      const rows = await panel.evaluate(el => {
+        const next = el.querySelectorAll('.qw-pages button')[2], rows = [];
+        for (let i = 0; i < 32; i++) {
+          for (const r of el.querySelectorAll('tbody tr')) rows.push([...r.cells].map(c => c.textContent));
+          if (next.disabled) break;
+          next.click();
+        }
+        return rows;
+      });
+      assert.equal(rows.length, 512);
+      for (const [i, cells] of rows.entries()) {
+        assert.deepEqual(cells.slice(0, 3), [i, raw.input_ids[i], raw.top1[i]].map(String));
+        assert.equal(cells[3], i < 4 ? '仅预填' : i === 511 ? '末词未反馈' : '反馈至 ' + (i + 1));
+      }
+      assert.ok(await buttons.nth(2).isDisabled());
+      await jump.fill('4');
+      for (const [key, pos] of [['Enter', 4], ['ArrowDown', 3], ['ArrowUp', 4], ['PageDown', 20],
+        ['PageUp', 4], ['Home', 0], ['End', 511]]) {
+        await jump.press(key);
+        assert.equal(await current.locator('th').textContent(), String(pos));
+        assert.ok(await jump.evaluate(el => el === document.activeElement));
+      }
+      assert.ok(await current.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight + 1));
+      await jump.fill('512');
+      await jump.press('Enter');
+      assert.equal(await current.locator('th').textContent(), '511');
+      assert.equal(await jump.evaluate(el => el.validity.rangeOverflow), true);
+      const summary = panel.locator('summary');
+      await summary.press('Enter');
+      assert.deepEqual(await panel.locator('textarea').evaluateAll(fields => fields.map(f => f.readOnly && f.value)),
+        [raw.prompt_ids, raw.input_ids, raw.generated_ids, raw.top1].map(ids => ids.join(' ')));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await summary.press('Enter');
+    }
+    assert.equal(service.cluster.cursor, 0n);
+    assert.equal(service.router.adapter.history.length, 0);
+  }
+});
+
+test('Qwen short greedy reports keep chips and a partial last page never implies a prefill selection', async t => {
+  const { page, restart } = await open(t, 320, 660, longQwen(t, 32).directory, '/#/simulation', { tickMs: 0 });
+  await page.locator('#qw-output .qw-generated').waitFor();
+  assert.equal(await page.locator('.qw-positions').count(), 0);
+  assert.equal(await page.locator('.qw-generated b').count(), 28);
+  await restart({ simulation: longQwen(t, 33, true).directory });
+  await page.reload();
+  const panel = page.locator('.qw-positions');
+  await panel.getByText('末页', { exact: true }).click();
+  assert.equal(await panel.locator('tbody tr').count(), 1);
+  assert.match(await panel.innerText(), /仅预填，无生成/);
+  assert.equal(await panel.locator('tbody tr td').last().textContent(), '仅预填');
 });
 
 test('Qwen prefix reports verified rollback and per-layer work without logits claims', async t => {

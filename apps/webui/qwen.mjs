@@ -3,6 +3,84 @@ const bytes = n => num(n) + ' B';
 const label = r => r.precision.toUpperCase() + (r.projection === 'group' ? ' · 分组' : ' · 分块');
 const layers = { linear_attention: '线性注意力', full_attention: '完整注意力', lm_head: '输出头' };
 
+function positionTable(run, el) {
+  const size = 16, last = run.positions - 1;
+  const first = run.prompt_ids.length - 1, count = run.generated_ids.length;
+  const box = el('section', 'qw-positions');
+  const summary = count ? '选词 ' + count + ' 次 · 反馈 ' + (count - 1) + ' 次 · ' +
+    (run.stop_reason === 'eos' ? '遇到 EOS' : '达到生成上限') : '仅预填，无生成';
+  box.append(el('h3', '', '逐位置记录'), el('p', '', summary));
+  const form = el('form', 'qw-jump');
+  const jump = el('input');
+  jump.type = 'number';
+  jump.inputMode = 'numeric';
+  jump.min = '0';
+  jump.max = String(last);
+  jump.required = true;
+  jump.setAttribute('aria-label', '位置编号');
+  const submit = el('button', 'button', '定位');
+  submit.type = 'submit';
+  form.append(el('span', '', '位置 0–' + last), jump, submit);
+  const pager = el('div', 'qw-pages');
+  const range = el('p', 'qw-range');
+  range.setAttribute('aria-live', 'polite');
+  const table = el('table');
+  table.setAttribute('aria-label', '输入与贪心反馈');
+  const header = table.createTHead().insertRow();
+  for (const title of ['位置', '输入 ID', 'Top-1', '选词去向']) header.append(el('th', '', title));
+  const body = table.createTBody();
+  const buttons = ['首页', '上一页', '下一页', '末页'].map(text => el('button', 'button', text));
+  pager.append(...buttons);
+  let position = 0;
+  function show(index, reveal = true) {
+    position = Math.min(last, Math.max(0, index));
+    jump.value = String(position);
+    const start = Math.floor(position / size) * size, end = Math.min(last, start + size - 1);
+    range.textContent = '当前 ' + position + ' · 本页 ' + start + '–' + end + ' · 共 ' + run.positions + ' 个位置';
+    const targets = [0, Math.max(0, start - size), Math.min(last, start + size), last];
+    buttons.forEach((button, i) => {
+      button.disabled = i === 1 ? start === 0 : i === 2 ? end === last : targets[i] === position;
+      button.onclick = () => show(targets[i]);
+    });
+    body.replaceChildren();
+    for (let p = start; p <= end; p++) {
+      const row = body.insertRow();
+      if (p === position) row.setAttribute('aria-current', 'true');
+      const action = !count || p < first ? '仅预填' : p === last ? '末词未反馈' : '反馈至 ' + (p + 1);
+      row.append(el('th', '', p), el('td', '', run.input_ids[p]), el('td', '', run.top1[p]), el('td', '', action));
+    }
+    if (reveal) body.querySelector('[aria-current]').scrollIntoView({ block: 'nearest' });
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    show(jump.valueAsNumber);
+    jump.focus({ preventScroll: true });
+  };
+  jump.onkeydown = event => {
+    const moves = { Home: 0, End: last, PageUp: position - size, PageDown: position + size,
+      ArrowUp: position + 1, ArrowDown: position - 1 };
+    if (Object.hasOwn(moves, event.key)) {
+      event.preventDefault();
+      show(moves[event.key]);
+    }
+  };
+  const full = el('details', 'qw-full');
+  full.append(el('summary', '', '展开全部 ID'));
+  for (const [label, ids] of [['提示 ID', run.prompt_ids], ['输入 ID', run.input_ids],
+    ['生成 ID', run.generated_ids], ['各位置 Top-1', run.top1]]) {
+    const field = el('label', '', label);
+    const text = el('textarea');
+    text.readOnly = true;
+    text.rows = 3;
+    text.value = ids.join(' ');
+    field.append(text);
+    full.append(field);
+  }
+  box.append(form, pager, range, table, full);
+  show(0, false);
+  return box;
+}
+
 export function qwen(data, { el, field, operators }) {
   const root = el('div', 'qw-report');
   const overview = el('section', 'panel');
@@ -55,21 +133,29 @@ export function qwen(data, { el, field, operators }) {
     }
     const greedy = row.type === 'greedy';
     const d = row.device;
-    const status = row.reference ? row.reference.valid ? '独立参考通过' : '独立参考有差异' :
+    const archive = row.greedy_reference;
+    const status = archive ? '参考档字段一致' : row.reference ? row.reference.valid ? '独立参考通过' : '独立参考有差异' :
       greedy ? '无独立参考' : '逐层校验通过';
     const output = panel(greedy ? '贪心生成' : '前缀计算', label(row), 'qw-output');
     const stats = el('div', 'run-stats');
     stats.append(field('位置提交', `${row.commits} / ${row.attempts}`, '提交次数 / 尝试次数'),
       field('投影分组', num(row.projection_groups), '每组至多 ' + num(row.max_projection_group_rows) + ' 行'),
       field('投影分块', num(row.projection_tiles), '投影乘加 ' + num(row.projection_macs)),
-      field('数值证据', status, row.reference ? num(row.reference.elements) + ' 项 · 差异 ' + num(row.reference.mismatches)
+      field('数值证据', status, archive ? num(archive.elements) + ' 项 · 归档声明差异 0'
+        : row.reference ? num(row.reference.elements) + ' 项 · 差异 ' + num(row.reference.mismatches)
         : greedy ? '未载入校验记录' : num(row.elements) + ' 项 · 差异 0',
       row.reference?.valid === false ? 'run-invalid' : row.reference || !greedy ? 'run-valid' : ''));
     output.append(stats);
-    if (greedy) output.append(tokens('提示 ID', row.prompt_ids),
-      tokens('生成 ID', row.generated_ids.length ? row.generated_ids : ['仅预填，无生成'], true));
-    else output.append(tokens('输入 ID', row.input_ids));
-    output.append(tokens('各位置 Top-1', row.top1));
+    if (archive) {
+      output.append(el('p', 'run-note', '独立 CPU 参考档声明有序量化结果逐位一致。管理台核对了三份运行文件的摘要、逐位置选词及反馈关系，未核对外部指定的参考档摘要，未读取或重算 logits。无原生执行、状态或实板比对。'));
+    }
+    if (greedy && count === 1 && row.positions > 32) output.append(positionTable(row, el));
+    else {
+      if (greedy) output.append(tokens('提示 ID', row.prompt_ids),
+        tokens('生成 ID', row.generated_ids.length ? row.generated_ids : ['仅预填，无生成'], true));
+      else output.append(tokens('输入 ID', row.input_ids));
+      output.append(tokens('各位置 Top-1', row.top1));
+    }
     if (row.reference) {
       const check = row.reference;
       output.append(el('p', 'run-note', `独立 CPU 报告 · 最大绝对误差 ${check.max_abs_error} · Top-1 ${check.top1_matches ? '一致' : '有差异'}。网页只核对报告间的 logits 摘要、位置数和 ID，未重新读取 logits。`));
@@ -143,6 +229,8 @@ export function qwen(data, { el, field, operators }) {
     ];
     if (greedy) hashes.push(['logits 记录', row.logits_sha256]);
     if (row.reference) hashes.push(['独立校验', row.reference.report_sha256], ['F32 清单', row.reference.inventory_sha256]);
+    if (archive) hashes.push(['参考档', archive.report_sha256], ['解码图像清单', archive.images_sha256],
+      ['前 8 位置记录', archive.first_eight_logits_sha256]);
     if (d.operations_sha256) hashes.push(['操作日志记录', d.operations_sha256]);
     wire.append(inst, proof('归档摘要与模型修订', hashes),
       el('p', 'run-note', '本机只读取紧凑报告。未读取权重、二进制输出和操作日志，未连接设备。'));
