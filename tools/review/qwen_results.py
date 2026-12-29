@@ -111,7 +111,10 @@ def expect_replay(trace, manifest, pin, build, runtime, revision):
         require(sha((SOURCE/path).read_bytes()) == runtime[name], f"Qwen runtime differs from {path}")
     # Reconstruct the complete expected trace for the new build, including
     # the changed manifest hash. The other two files must still match.
-    current = dict(manifest, build=build)
+    # CTest logs sort JSON keys, while the generator keeps the original
+    # insertion order inside manifest.build. Recreate those exact bytes.
+    replay.check_build(manifest["build"])
+    current = dict(manifest, build={key: build[key] for key in manifest["build"]})
     hashes = dict(trace["run_sha256"])
     hashes["manifest.json"] = sha(replay.encode_manifest(current))
     fresh = dict(trace, build=build, run_sha256=hashes)

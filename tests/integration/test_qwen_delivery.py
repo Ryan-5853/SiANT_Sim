@@ -76,6 +76,19 @@ class Review(unittest.TestCase):
         expected["run_sha256"]["manifest.json"] = q.sha(payload)
         self.assertEqual(item["replay"], q.sha(q.replay.encode_reference(expected)))
 
+    def test_sorted_ctest_build_keeps_generator_order(self):
+        original, summary, totals, emitted, revision = self.example()
+        # The real generator writes revision, type, compiler. The CTest
+        # receipt contains the same data sorted as compiler, revision, type.
+        recorded = json.loads(json.dumps(emitted, sort_keys=True))
+        self.assertNotEqual(list(emitted["build"]), list(recorded["build"]))
+        actual = q.reconcile(original, summary, totals, recorded, revision)
+        self.assertEqual(actual["replay"], emitted["reference_sha256"])
+        wrong = dict(original[1], build=recorded["build"])
+        recorded["run_sha256"]["manifest.json"] = q.sha(q.replay.encode_manifest(wrong))
+        with self.assertRaises(ValueError):
+            q.reconcile(original, summary, totals, recorded, revision)
+
     def test_rebound_or_partial_claim(self):
         args = self.example()
         for idx, key, value in (
