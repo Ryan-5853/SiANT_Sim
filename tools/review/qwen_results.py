@@ -86,7 +86,7 @@ def view(trace, totals, pin):
     start = len(trace["prompt_ids"])-1
     narrowest = min(range(start, len(rows)), key=lambda i: rows[i]["gap"])
     return dict(rows=rows, period=period(trace["generated_ids"]), first_sample=start, closest=narrowest,
-                unique_rows=len({r["sha"] for r in rows}), checked=trace["elements"],
+                unique_rows=len({r["sha"] for r in rows}), checked=trace["elements"], differing=trace["differing_binary32"],
                 lane=trace["precision"], limits=trace["limits"], reference=pin, resources=totals,
                 logits=trace["logits_sha256"], last=trace["last_generated_id"], eos=trace["eos_id"])
 

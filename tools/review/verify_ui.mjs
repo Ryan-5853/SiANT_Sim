@@ -14,7 +14,7 @@ const content = readFileSync(file, 'utf8');
 const match = content.match(/<script type="application\/json" id="archive">(.+?)<\/script>/s);
 assert.ok(match);
 const data = JSON.parse(match[1]);
-const sections = ['review','decoder','sampling','timing','gaps','kernels','ledger','quality','native','board'];
+const sections = ['review','decoder','sampling','timing','gaps','kernels','ledger','quality','qwen','native','board'];
 
 const browser = await chromium.launch({headless:true});
 try {
@@ -167,6 +167,72 @@ try {
         await layout('gaps');
       }
     }
+    await nav('qwen');
+    const qAll=await page.evaluate(({lanes,wide})=>{
+      const failures=[];
+      const slider=document.querySelector('#qwenRange');
+      const at=p=>{slider.value=String(p);slider.dispatchEvent(new Event('input',{bubbles:true}))};
+      const pending=wide?Array.from({length:512},(_,i)=>i):[0,3,4,5,11,14,255,256,510,511];
+      for(const p of pending){
+        at(p);
+        if(document.querySelector('#qwenNum').value!==String(p))failures.push(['number',p]);
+        const badge=document.querySelector('#qStatus').textContent;
+        if(!badge.includes(p<4?'提示前缀':p===511?'末词不回填':'首选回填'))failures.push(['status',p]);
+        for(const [key,sequence] of Object.entries(lanes)){
+          const el=document.querySelector('#qSteps [data-lane="'+key+'"]');
+          const row=sequence.rows[p];
+          const next=p===511?'不再输入':(p<4?'提示 ':'回填 ')+sequence.rows[p+1].token;
+          const raw=el.textContent;
+          if(!raw.includes(row.bits)||!raw.includes(row.sha)||!raw.includes(row.gap.toFixed(6)))failures.push([key,p,'digest']);
+          for(const [name,value] of Object.entries({next,first:row.first,token:row.token})){
+             if(el.querySelector('[data-q="'+name+'"]').textContent!==String(value))failures.push([key,p,name]);
+          }
+        }
+        const current=[...document.querySelectorAll('#qBands button.active')];
+        if(current.length!==2||current.some(el=>+el.dataset.block!==Math.floor(p/16)))failures.push(['band',p]);
+      }
+      const groups=[...document.querySelectorAll('#qBands .q-bars')];
+      for(const [idx,key] of ['w8a8','w4a8'].entries()){
+        const rows=lanes[key].rows;
+        const bars=groups[idx].querySelectorAll('button');
+        if(bars.length!==32)failures.push(['bars',key]);
+        bars.forEach((b,i)=>{
+          const start=Math.max(4,i*16);
+          let best=start;
+          for(let j=start+1;j<(i+1)*16;j++)if(rows[j].gap<rows[best].gap)best=j;
+          if(+b.dataset.go!==best||+b.dataset.start!==i*16)failures.push([key,'min',i]);
+        });
+      }
+      return failures.slice(0,4);
+    },{lanes:data.qwen,wide:width===1440});
+    assert.deepEqual(qAll,[]);
+    for(const [key,n,last] of [['w8a8',8,760],['w4a8',11,6511]]){
+      const q=data.qwen[key];
+      assert.equal(q.period,n);assert.equal(q.unique_rows,512);assert.equal(q.last,last);
+      assert.equal(q.checked,127139840);assert.equal(q.differing,0);
+      assert.equal(q.resources.objects,607);assert.equal(q.first_sample,4);
+      assert.equal(q.rows[511].first,last);
+      for(let n=4;n<511;n++)assert.equal(q.rows[n].first,q.rows[n+1].token);
+      for(const row of q.rows){
+        const pair=Buffer.from(row.bits,'hex');
+        assert.deepEqual(row.scores,[pair.readFloatLE(0),pair.readFloatLE(4)]);
+        assert.equal(row.gap,row.scores[0]-row.scores[1]);
+      }
+    }
+    assert.equal(await page.locator('#qwen .q-seq button').count(),19);
+    await page.locator('#qBands .q-bars button').last().click();
+    assert.equal(await page.inputValue('#qwenNum'),await page.locator('#qBands .q-bars button').last().getAttribute('data-go'));
+    await go('qwen',4);
+    await page.locator('#qwenRange').press('ArrowRight');
+    assert.equal(await page.inputValue('#qwenNum'),'5');
+    await page.locator('#qwen .q-seq button').first().click();
+    assert.equal(await page.inputValue('#qwenNum'),'4');
+    await page.locator('#qSteps details').first().locator('summary').click();
+    await layout('qwen');
+    await go('qwen',511);
+    assert.equal(await page.locator('#qwen button[data-step="1"]').isDisabled(),true);
+    await layout('qwen');
+    console.log(width,'Qwen 512x2 scores, choices, feedback and resource scope OK');
     await nav('quality');
     for(const split of ['samples','holdout']){
       await choose('splitSelect',split);

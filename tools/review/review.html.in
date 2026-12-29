@@ -330,6 +330,55 @@ details[open]>summary{margin-bottom:10px}
 @media(max-width:760px){.pin-grid{grid-template-columns:minmax(0,1fr);gap:16px}.pin-map{max-width:355px}.pin-fields{gap:8px}.pin-controls{gap:6px}.pin-select{gap:12px}}
 @media(max-width:510px){.pin-fields{grid-template-columns:minmax(0,1fr)}.pin-total{width:100%}.pin-read{padding:12px}.pin-controls button{flex:1;padding:5px 7px}.pin-read dl{gap:6px 9px;font-size:14px}}
 @media print{.pin-fields,.pin-controls,.pin-map figcaption{display:none}.pin-grid{grid-template-columns:1fr 1fr}.pin-map svg{print-color-adjust:exact}}
+/* The archive has eleven views. Keep every tab visible without horizontal scrolling. */
+@media screen and (min-width:751px) and (max-width:820px){
+ .navbar nav{gap:4px}.navbar nav a{font-size:13px}
+}
+@media screen and (max-width:750px){
+ .navbar nav{grid-template-columns:repeat(30,minmax(0,1fr));gap:0}
+ .navbar nav a{grid-column:span 5}
+ .navbar nav a:nth-child(n+7){grid-column:span 6}
+}
+@media screen and (max-width:402px){
+ .navbar nav{grid-template-columns:repeat(12,minmax(0,1fr))}
+ .navbar nav a,.navbar nav a:nth-child(n+7){grid-column:span 3;padding-block:7px 5px}
+ .navbar nav a:nth-child(n+9){grid-column:span 4}
+}
+.q-state{color:var(--ink);background:var(--faint);border-radius:6px;padding:10px 14px;font-size:15px;font-weight:600}
+.q-pane,.q-cycle{min-width:0;display:grid;gap:12px;padding:16px;align-content:start;border:1px solid var(--line);border-top:3px solid var(--tone);border-radius:8px;grid-template-columns:minmax(0,1fr)}
+.q-pane h3,.q-cycle h3,.q-band strong{color:var(--tone)}
+.q-flow{display:grid;grid-template-columns:1fr 1fr 1.55fr;gap:5px;color:var(--dim);font-size:14px}
+.q-flow b{display:block;color:var(--ink);font-variant-numeric:tabular-nums;font-size:clamp(16px,1.5vw,22px)}
+.q-flow div:nth-child(2) b{color:var(--tone)}
+.q-seq{display:flex;gap:5px;flex-wrap:wrap}
+.q-seq button{font-size:14px;padding:4px 10px}
+.q-seq button[aria-pressed=true]{background:var(--tone);border-color:var(--tone)}
+#qBands{display:grid;gap:16px}
+.q-band{display:grid;gap:6px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.q-band .scale{display:flex;justify-content:space-between;color:var(--dim);font-size:12px}
+.q-bars{display:grid;grid-template-columns:repeat(32,minmax(0,1fr));gap:3px}
+.q-bars button{display:flex;align-items:end;padding:2px;border-radius:4px;background:#eef3f6;border:1px solid transparent;height:76px}
+.q-bars button span{width:100%;display:block;background:var(--tone);border-radius:2px 2px 0 0;opacity:.78}
+.q-bars button:is(.active,:hover,:focus-visible){border-color:var(--tone);outline-offset:1px;background:white}
+.q-bars button:is(.active,:hover,:focus-visible) span{opacity:1}
+@media(max-width:930px){
+ .q-band .scale{display:none}
+ .q-bars{grid-template-columns:repeat(16,minmax(0,1fr));gap:22px 3px;margin-bottom:20px}
+ .q-bars button{position:relative;height:49px}
+ .q-bars button::after{content:attr(data-start);position:absolute;top:100%;inset-inline:0;text-align:center;font-size:11px;font-weight:500;color:var(--dim)}
+}
+@media(max-width:580px){.q-bars{grid-template-columns:repeat(8,minmax(0,1fr))}}
+@media(max-width:410px){
+ .q-flow{font-size:13px}
+ .q-flow b{font-size:15px}
+ .q-pane,.q-cycle{padding:12px}
+ .q-pane .dl .row{gap:6px}
+}
+@media print{
+ .q-bars button,.q-seq button{print-color-adjust:exact}
+ .q-bars button{display:flex}
+ .q-seq button{display:inline-block}
+}
 </style>
 </head>
 <body>
@@ -348,6 +397,7 @@ details[open]>summary{margin-bottom:10px}
   <a href="#kernels">注意力</a>
   <a href="#ledger">账本复核</a>
   <a href="#quality">量化质量</a>
+  <a href="#qwen">Qwen</a>
   <a href="#native">原生误差</a>
   <a href="#board">上板准备</a>
  </nav></div>
@@ -363,6 +413,7 @@ details[open]>summary{margin-bottom:10px}
  <section id="kernels" hidden></section>
  <section id="ledger" hidden></section>
  <section id="quality" hidden></section>
+ <section id="qwen" hidden></section>
  <section id="native" hidden></section>
  <section id="board" hidden></section>
 </main>
@@ -395,7 +446,7 @@ const palette = ['#1655ce','#00786b','#9551aa','#bf5426','#53677a'];
 const leg = pairs => `<div class="leg">${pairs.map(([name,color])=>`<span><b style="background:${color}"></b>${name}</span>`).join('')}</div>`;
 const opt = (pairs,key) => pairs.map(([v,title])=>`<option value="${v}"${v==key?' selected':''}>${title}</option>`).join('');
 const select = (key,title,items,v) => `<label>${title}<select id="${key}">${opt(items,v)}</select></label>`;
-const pos = {decoder:511,timing:128,native:37,kernels:128};
+const pos = {decoder:511,timing:128,native:37,kernels:128,qwen:4};
 let modelKey=keys[0], sched=modes[0], timingKey=keys[0], speed=64;
 let page='review';
 const segs=D.runtime.filter(a=>a.kind==='segment'), series=D.runtime.filter(a=>a.kind==='continuous');
@@ -484,7 +535,7 @@ function review(){
   <article class="card"><h2>上板前还缺什么</h2>
   <p>芯片资源配置、编译和软件启动可复现。供电与时钟、调试通路、外部交换协议和真实中断条件仍需逐项核实。</p><a href="#board">查看启动记录与接板条件 →</a></article>
  </div>
- <div class="notice"><strong>验证范围</strong>　Linux 上使用 STM32CubeMX 生成 HAL 工程。控制端、四个 M7、外设、DDR 与交换设备在软件中联动。未连接实板或执行烧录，时序页使用离散事件模型。</div>
+ <div class="notice"><strong>验证范围</strong>　Linux 上使用 STM32CubeMX 生成 HAL 工程。控制端、四个 M7、外设、DDR 与交换设备在软件中联动。未连接实板或执行烧录，时序页使用离散事件模型。另有 <a href="#qwen">Qwen3.5 单节点文本实验</a> 可比较两种精度的 512 位置选词。</div>
  <article class="card">${proof('查看此页的版本与原始记录摘要',
    digest('项目提交',I.revision)+digest('M7 区间与连续会话',I.hal)+digest('工作帧重建',I.wire)+
    (I.timing?digest('时序与连续输入对照',I.timing):'')+digest('原生两种调用',D.native.digest))}</article>`;
@@ -1232,6 +1283,89 @@ function showLedger(i){
  ${proof('核对本次运行和归档',digest(model(r.key)+' · '+routeName[r.mode],r.ledger)+
  digest('精简归档索引',D.ledger.index)+'<p class="hint">原始账本版本 d4273f8　·　精简版本 04fc1c4</p>')}`;
 }
+const qLanes=['w8a8','w4a8'];
+function qwenPage(){
+ const lanes=qLanes.map(k=>D.qwen[k]);
+ const [w8,w4]=lanes;
+ const values=[
+   ['每路逐位复算',q=>fmt(q.checked)+' 项'],
+   ['逐位不同',q=>fmt(q.differing)+' 项'],
+   ['选词 / 实际反馈',q=>fmt(q.resources.selections)+' / '+fmt(q.resources.fed_back_tokens)],
+   ['选词 ID 的最短周期',q=>q.period?q.period+' 个词元':'未见重复周期'],
+   ['不同的分数行摘要',q=>q.unique_rows+' / '+q.rows.length],
+   ['DDR 对象',q=>q.resources.objects+' 个'],
+   ['DDR 已分配 / B',q=>fmt(q.limits.ddr_bytes)],
+   ['请求数',q=>fmt(q.resources.requests)],
+   ['DDR 读取 / B',q=>fmt(q.resources.ddr_read_bytes)],
+   ['DDR 写入 / B',q=>fmt(q.resources.ddr_write_bytes)],
+   ['KV 读取 / B',q=>fmt(q.resources.kv_read_bytes)],
+   ['其中 KV 写入 / B',q=>fmt(q.resources.kv_write_bytes)],
+   ['主控读回 logits / B',q=>fmt(q.resources.host_logits_read_bytes)]
+ ];
+ $('qwen').innerHTML=`${intro('Qwen3.5-0.8B　/　单节点文本扩展','同一句提示，两条贪心历史',
+  '两种精度都从 The capital of France is 开始。每次选词由本路的分数决定。独立 CPU 参考从原权重重算，分别沿自己的历史走到 512 个位置。')}
+  <article class="card">
+   <div class="section-title"><h2>逐位置比较</h2>${tag('默认 EOS '+w8.eos,'blue')}</div>
+   <p>前五个输入为 ${w8.rows.slice(0,5).map(r=>r.token).join('、')}。从位置 4 开始选词，两路在第一次选择时就分开了。可先看位置 4，再前进一步查看词元如何回填。</p>
+   ${controls('qwen','<button data-go="5" data-view="qwen">首次回填</button>')}
+   <p id="qStatus" class="q-state" role="status"></p>
+   <div id="qSteps" class="grid2"></div>
+  </article>
+  <article class="card">
+   <div class="section-title"><h2>选词接近时，前两名差多少</h2>${leg([['W8A8',palette[0]],['W4A8',palette[1]]])}</div>
+   <p class="hint">每格对应 16 个输入位置。柱高表示该段选词时第一和第二名分数差的最小值，两路共用刻度。点击可跳到差距最小的位置。前四个位置没有选词，不参与统计。</p>
+   <div id="qBands"></div>
+   <p id="qClosest" class="hint"></p>
+  </article>
+  <article class="card">
+   <h2>词元重复时，分数仍在改变</h2>
+   <p>两路都因达到 508 次选词上限停止。下方列出从首次选词开始的最短重复单元，末尾允许不足一个周期。每路的 512 行分数都有不同摘要。逐位复算只验证执行结果，不能判断生成的句子是否正确。</p>
+   <div class="grid2">${lanes.map((q,i)=>`<div class="q-cycle" style="--tone:${palette[i]}">
+    <h3>${q.lane.toUpperCase()} · ${q.period} 个词元</h3>
+    <div class="q-seq">${q.rows.slice(q.first_sample,q.first_sample+q.period).map((r,j)=>`<button data-view="qwen" data-go="${j+q.first_sample}" aria-label="${q.lane} 第 ${j+1} 次选词，ID ${r.first}">${r.first}</button>`).join('')}</div>
+    <span class="hint">完整重复 ${Math.floor(q.resources.selections/q.period)} 次，最后又出现前 ${q.resources.selections%q.period} 个。</span>
+   </div>`).join('')}</div>
+  </article>
+  <article class="card">
+   <h2>数值与资源核算</h2>
+   <p>每路复算 512 行，每行 248,320 个 binary32 值。使用 32 列投影分组、两个 64 KiB 窗口。DDR 流量按整个会话累计，同一对象可被读取多次。</p>
+   ${table('两套 512 位置的数值与资源核查',['项目','W8A8','W4A8'],values.map(([name,measure])=>tr([name,measure(w8),measure(w4)])))}
+   ${proof('两路参考报告与完整分数摘要',lanes.map(q=>digest(q.lane.toUpperCase()+' · reference.json',q.reference)+digest(q.lane.toUpperCase()+' · 全部 logits',q.logits)).join(''))}
+  </article>
+  <div class="notice"><strong>实验边界</strong>　这是单节点软件扩展，v0.1 设备不能直接执行。未做内部状态逐值对照、原生框架长程质量测评、实板传输或计时。页面读取小档，原始分数文件在各轮完成对照后回收。</div>`;
+ const blocks=lanes.map(q=>Array.from({length:32},(_,i)=>{
+   const lo=i*16,hi=lo+15;
+   let at=Math.max(lo,q.first_sample);
+   for(let j=at+1;j<=hi;j++)if(q.rows[j].gap<q.rows[at].gap)at=j;
+   return {lo,hi,at,gap:q.rows[at].gap};
+ }));
+ const max=Math.max(...blocks.flat().map(b=>b.gap));
+ $('qBands').innerHTML=blocks.map((row,i)=>`<div class="q-band" style="--tone:${palette[i]}">
+  <div class="spread"><strong>${qLanes[i].toUpperCase()}</strong><span class="hint">共同上限 ${max.toFixed(3)}</span></div>
+  <div class="q-bars">${row.map(({lo,hi,at,gap})=>{
+   const title=`${qLanes[i].toUpperCase()} · 位置 ${lo} 至 ${hi}，最小差 ${gap.toFixed(6)}，跳转到 ${at}`;
+   return `<button title="${title}" aria-label="${title}" data-view="qwen" data-go="${at}" data-block="${lo/16}" data-start="${lo}"><span style="height:${Math.max(1,gap/max*100)}%"></span></button>`;
+  }).join('')}</div>
+  <div class="scale">${scales.map(p=>`<span>${p}</span>`).join('')}</div></div>`).join('');
+ $('qClosest').textContent=lanes.map(q=>`${q.lane.toUpperCase()} 在位置 ${q.closest} 的差距最小，为 ${q.rows[q.closest].gap.toFixed(6)}`).join('。')+'。';
+}
+function updateQwen(){
+ const p=pos.qwen,first=D.qwen.w8a8.first_sample;
+ const status=p<first?'提示前缀，下一步仍读取提示':p===511?'第 508 次选词，末词不回填':`第 ${p-first+1} 次选词，首选回填到位置 ${p+1}`;
+ $('qStatus').textContent=`位置 ${p}　·　${status}`;
+ document.querySelectorAll('#qBands [data-block]').forEach(b=>b.classList.toggle('active',+b.dataset.block===Math.floor(p/16)));
+ $('qSteps').innerHTML=qLanes.map((key,i)=>{
+  const lane=D.qwen[key],r=lane.rows[p],next=lane.rows[p+1],label=key.toUpperCase();
+  const nextText=!next?'不再输入':(p<first?'提示 ':'回填 ')+next.token;
+  return `<div data-lane="${key}" class="q-pane" style="--tone:${palette[i]}">
+   <div class="spread"><h3>${label}</h3><span class="hint">${p<=first?'提示词元':'来自上次选词'}</span></div>
+   <div class="q-flow"><div>输入<b data-q="token">${r.token}</b></div><div>第一名<b data-q="first">${r.first}</b></div><div>下一步<b data-q="next">${nextText}</b></div></div>
+   ${list([['第一名分数',r.scores[0].toFixed(6)],['第二名 ID',r.second],['第二名分数',r.scores[1].toFixed(6)],['分数差',r.gap.toFixed(6)]])}
+   ${proof('位置 '+p+' 的原始位与摘要',digest('前两名分数 · F32 小端',r.bits)+digest('该行 logits · SHA-256',r.sha))}
+  </div>`;
+ }).join('');
+}
+
 function qualityPage(){
  $('quality').innerHTML=`${intro('08　/　SmolLM2 · 同一语料与教师','量化后损失了多少预测质量',
  '原生 F32 提供逐词元的对照分数。选用相同输入，分别检查基础、通道均衡和逐行拟合映像。困惑度越低，模型给真实后续词元分配的概率越高。')}
@@ -1336,8 +1470,8 @@ function irqTable(){
  </article>`;
 }
 
-const handlers={review,decoder,sampling:samplingPage,timing:timingPage,gaps:gapPage,kernels:kernelsPage,ledger:ledgerPage,quality:qualityPage,native:nativePage,board:boardPage};
-const refresh={decoder:updateDecoder,timing:timeGraph,native:updateNative,kernels:()=>showKernel(pos.kernels)};
+const handlers={review,decoder,sampling:samplingPage,timing:timingPage,gaps:gapPage,kernels:kernelsPage,ledger:ledgerPage,quality:qualityPage,qwen:qwenPage,native:nativePage,board:boardPage};
+const refresh={qwen:updateQwen,decoder:updateDecoder,timing:timeGraph,native:updateNative,kernels:()=>showKernel(pos.kernels)};
 function move(view,p){
  if(!Number.isInteger(p))p=pos[view];
  p=pos[view]=Math.max(0,Math.min(511,p));
