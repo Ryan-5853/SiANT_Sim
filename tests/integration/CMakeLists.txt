@@ -292,6 +292,7 @@ set(SIANT_H723_SUITE "" CACHE PATH "Optional complete eight-project Linux HAL ar
 set(SIANT_FEEDBACK_RUNS "" CACHE PATH "Optional live five-route reference archive (runs directory)")
 set(SIANT_RESUME_RUNTIME "" CACHE PATH "Sealed independent HAL readbacks and C peers")
 set(SIANT_STEADY_RUNTIME "" CACHE PATH "Sealed continuous sessions for cache checks")
+set(SIANT_QWEN_GREEDY_DIR "" CACHE PATH "Two compact Qwen 512-position greedy archives")
 set(SIANT_HOST_ARCHIVE_DIR "" CACHE PATH "Eight completed static Linux sessions")
 set(SIANT_LAB_ASSETS "" CACHE PATH "Trusted lab root used by tools/acceptance.py")
 set(SIANT_LAB_INPUTS "" CACHE FILEPATH "Exact lab profile used for this test matrix")
@@ -597,6 +598,55 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
             TIMEOUT 900 RUN_SERIAL TRUE)
     endif()
 
+    add_test(NAME integration.qwen_replay_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_replay_qwen_greedy_512.py")
+    add_test(NAME integration.qwen_resource_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${PROJECT_SOURCE_DIR}/tests/simulator/test_qwen_resources.py")
+    set_tests_properties(integration.qwen_replay_guards integration.qwen_resource_guards PROPERTIES
+        LABELS "p6;integration;offline;qwen-experiment" TIMEOUT 60)
+    if(SIANT_QWEN_GREEDY_DIR)
+        set(qwen_env "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;NUMEXPR_NUM_THREADS=1")
+        if(SIANT_REFERENCE_PYTHON)
+            add_test(NAME integration.qwen_greedy_guards
+                COMMAND "${SIANT_REFERENCE_PYTHON}" -IB "${suite}/test_qwen_greedy_512.py")
+            set_tests_properties(integration.qwen_greedy_guards PROPERTIES
+                LABELS "p6;integration;reference;qwen-experiment" ENVIRONMENT "${qwen_env}" TIMEOUT 90)
+        endif()
+        set(qwen_pins "${PROJECT_SOURCE_DIR}/tools/review/qwen.sha256")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${qwen_pins}")
+        foreach(lane IN ITEMS w8a8 w4a8)
+            file(STRINGS "${qwen_pins}" reference_line
+                REGEX "^[0-9a-f]+  7fe1345/qwen-greedy-512/${lane}/reference[.]json$")
+            string(REGEX REPLACE "  .*" "" reference_pin "${reference_line}")
+            list(LENGTH reference_line nlines)
+            string(LENGTH "${reference_pin}" npin)
+            if(NOT nlines EQUAL 1 OR NOT npin EQUAL 64)
+                message(FATAL_ERROR "Missing or duplicate Qwen digest for ${lane}")
+            endif()
+            set(qwen_archive "${SIANT_QWEN_GREEDY_DIR}/${lane}")
+            add_test(NAME integration.qwen_greedy_${lane}
+                COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/check_qwen_greedy_512.py"
+                    --precision "${lane}" --check "${qwen_archive}" --sha256 "${reference_pin}")
+            add_test(NAME integration.qwen_resources_${lane}
+                COMMAND "${Python3_EXECUTABLE}" -IBS "${PROJECT_SOURCE_DIR}/tests/simulator/qwen_resources.py"
+                    --run "${qwen_archive}")
+            set_tests_properties(integration.qwen_greedy_${lane} integration.qwen_resources_${lane} PROPERTIES
+                LABELS "p6;integration;qwen-experiment;model-assets" TIMEOUT 60)
+            string(TOUPPER "${lane}" precision)
+            set(stack "SIANT_QWEN_${precision}_DIR")
+            if(SIANT_REFERENCE_PYTHON AND SIANT_QWEN_SOURCE AND ${stack} AND TARGET siant-qwen-generate)
+                add_test(NAME integration.qwen_greedy_replay_${lane}
+                    COMMAND "${SIANT_REFERENCE_PYTHON}" -IBO "${suite}/replay_qwen_greedy_512.py"
+                        --source "${SIANT_QWEN_SOURCE}" --stack "${${stack}}" --precision "${lane}"
+                        --generator "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/siant-qwen-generate"
+                        --archive "${qwen_archive}" --sha256 "${reference_pin}")
+                set_tests_properties(integration.qwen_greedy_replay_${lane} PROPERTIES
+                    LABELS "p6;integration;reference;qwen-experiment;model-assets"
+                    ENVIRONMENT "${qwen_env}" TIMEOUT 4800 RUN_SERIAL TRUE)
+            endif()
+        endforeach()
+    endif()
+
     add_test(NAME integration.raw_input_guards
         COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_raw_inputs.py")
     set_tests_properties(integration.raw_input_guards PROPERTIES LABELS "integration;offline" TIMEOUT 30)
@@ -810,6 +860,10 @@ if(SIANT_TEST_WEBUI)
     endif()
     add_test(NAME webui.offline
         COMMAND "${SIANT_NPM}" test --prefix "${PROJECT_SOURCE_DIR}/apps/manager")
+    if(SIANT_QWEN_GREEDY_DIR)
+        set_property(TEST webui.offline APPEND PROPERTY ENVIRONMENT
+            "SIANT_WEBUI_QWEN_GREEDY=${SIANT_QWEN_GREEDY_DIR}")
+    endif()
     set_tests_properties(webui.offline PROPERTIES
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
         LABELS "ui-state;ui-session;ui-jobs;offline" TIMEOUT 180)

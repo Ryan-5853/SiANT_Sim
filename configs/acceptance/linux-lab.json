@@ -38,6 +38,7 @@
     "QWEN_DECODER_DIR": "out/models/qwen-decoder-v1",
     "QWEN_DIR": "out/models/qwen-attention-v1",
     "QWEN_FIXTURES": "out/models/qwen-decoder-v1",
+    "QWEN_GREEDY_DIR": "runs/7fe1345/qwen-greedy-512",
     "QWEN_QUANT_IMAGES": "out/models",
     "QWEN_SOURCE": "out/models/sources/qwen35-2fc06364715b",
     "QWEN_W4A8_DIR": "out/models/qwen-decoder-w4a8-v1",
