@@ -366,6 +366,31 @@ python3 -B tests/simulator/qwen_generate.py "$BUILD/bin/siant-qwen-generate" mis
     Generation.cancellation Generation.publication
 ```
 
+### Qwen 512 位置生成的资源复算
+
+`tests/simulator/qwen_resources.py` 只读 `manifest.json`、`result.json`、`layout.json`，可直接传入生成目录或已归档的小目录。Python 标准库入口 `audit(path)` 核对文件及布局摘要，返回统计和三个原件的 SHA-256。`verify(manifest, result, layout)` 接收已解析的字典。适用对象为 24 层文本 W8A8/W4A8 的 `bounded` 单节点、两扇 64 KiB 窗口、32 列状态片、`group`、无故障完整提交。支持只做 prefill、固定长度和 EOS 提前终止。指定 `--runs` 的测试还读取两份小型 `reference.json`，比对对应运行的摘要、输入和选词。
+
+```sh
+# Q 指向包含 w8a8/、w4a8/ 两份完整默认 EOS 小档的目录
+python3 -IBS tests/simulator/qwen_resources.py --run "$Q/w8a8"
+python3 -IBS tests/simulator/qwen_resources.py --run "$Q/w4a8"
+python3 -IBS tests/simulator/test_qwen_resources.py
+python3 -IBS tests/simulator/test_qwen_resources.py --runs "$Q"
+```
+
+检查器从 `tools/models/qwen_budget.py` 的形状表与架构约束推导每个投影的片数、合并组数、每位置调用数和本地扩展的操作数流量。核对 607 个 DDR 对象、6 个 AXI 区和 6 个 DTCM 区的容量、权限、地址连续性和 32 B 对齐。18 层递推状态及历史按位置奇偶交替读写两个版本。6 个注意力层各有 8 个查询头、2 个 KV 头，单行 1,024 B，按每窗最多 64 行读取。对 n 次提交，令 T 为 1 到 n 之和、B 为各前缀长度除以 64 向上取整后的总和。键每块需一次 GEMV，值每行一次，故浮点 GEMV 共 48 × (B + T) 次，KV 读取共 98,304 × T B，写入共 24,576 × n B。权重按每位置读取一次另加共享词表的嵌入行和尺度。请求含两次 REPORT、两次 RESET 和一次 HALT，每条请求和应答各 52 B。
+
+两组开启默认 EOS 的轨迹均到达长度上限。5 个提示 ID 开始，选词 508 次、反馈 507 次，末次选择没有再输入。512 位置的 T 为 131,328，B 为 2,304，浮点 GEMV 为 6,414,336 次。每组 KV 读 12,910,067,712 B、写 12,582,912 B。Host 从已提交 logits 读取 508,559,360 B，独立于下表设备读写量。
+
+| 精度 | DDR 分配 B | DDR 读 B | DDR 写 B | 请求总数 |
+|---|---:|---:|---:|---:|
+| W8A8 | 810,733,184 | 412,390,393,856 | 12,392,202,240 | 40,919,045 |
+| W4A8 | 561,925,760 | 285,000,992,768 | 12,392,202,240 | 35,125,253 |
+
+Python 3.10、3.12、3.13 的两组小档复核均通过。反例在总流量不变时交换 K/V 的 1,024 B 或两个历史区的 32 B，在总请求数不变时错记 GEMV 格式，以及额外回送末次选词，均被拒绝。另复验了 `d4273f8` 的两份 8 位置 group 短程和 `89802a2` 的两份 512 位置固定输入记录。后者只做 prefill，反馈数为 0。相同长度下资源量相等不代表词元序列相同。
+
+这里核对聚合资源和元数据中的反馈关系，不读取权重、原始 logits 或逐帧日志，不验证数值、状态内容或原件来源，也不对虚拟时间、硬件能力或实板性能作推断。独立数值验收仍需核对带固定摘要的参考记录。
+
 ## v0.1 规范复核和节点时间
 
 `7842724` 补齐 OPERATORS §8.1 的 6 个查询头、2 个 KV 头手算例。两个时间步的零键让概率均等。每组的值首步分别为 1 和 2，次步加入 3 和 8 后分别为 2 和 5，第一步的结果保持不变。逐帧校验数值执行及仅计时的有效区，拒绝零个 KV 头及不能整除的头比例。原有 Tiny 和 SmolLM2 规格不变。
