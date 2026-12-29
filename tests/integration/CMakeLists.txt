@@ -647,6 +647,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         endforeach()
     endif()
 
+    add_test(NAME integration.qwen_delivery_guards
+        COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_qwen_delivery.py")
+    set_tests_properties(integration.qwen_delivery_guards PROPERTIES LABELS "p6;integration;offline" TIMEOUT 30)
     add_test(NAME integration.raw_input_guards
         COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_raw_inputs.py")
     set_tests_properties(integration.raw_input_guards PROPERTIES LABELS "integration;offline" TIMEOUT 30)

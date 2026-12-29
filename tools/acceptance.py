@@ -328,6 +328,7 @@ def execute(args, output, work, ui):
                     "p5.attention_probe", "integration.quant_attention_guards", "integration.quant_attention",
                     "p5.quant_probe", "integration.quant_projection_guards", "integration.quant_projection",
                     "integration.qwen_replay_guards", "integration.qwen_resource_guards",
+                    "integration.qwen_delivery_guards",
                     "integration.qwen_greedy_guards", "integration.qwen_greedy_w8a8", "integration.qwen_greedy_w4a8",
                     "integration.qwen_resources_w8a8", "integration.qwen_resources_w4a8",
                     "integration.qwen_greedy_replay_w8a8", "integration.qwen_greedy_replay_w4a8",

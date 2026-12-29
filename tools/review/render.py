@@ -14,6 +14,9 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+import qwen_results
+
 KEYS = ["canonical-w4a8", "canonical-w8a8", "canonical-f32", "balanced-w4a8",
         "balanced-w8a8", "fitted-w4a8"]
 SCHEDULES = ("paired", "pipeline")
@@ -69,6 +72,9 @@ def pinned_inputs(info):
                 and name not in pins and not name.startswith("d9387a0/"), "review input list")
         pins[name] = pin
     require(info["timing"] == pins["f5277be/comparison.json"], "timing identity")
+    qwen = qwen_results.pins()
+    require(pins.keys().isdisjoint(qwen), "duplicate Qwen inputs")
+    pins.update(qwen)
     pins["d9387a0/review.json"] = info["hal"]
     pins["d9387a0/wire.json"] = info["wire"]
     return pins
@@ -1203,7 +1209,7 @@ def collect_sources(runs, info):
     cold = cold_records(runs)
     kernels = kernel_records(runs, cases)
     runtime = runtime_records(runs, cases, info["hal"], info["wire"], info["preview"])
-    return dict(info=info, keys=KEYS, host=host,
+    return dict(info=info, keys=KEYS, host=host, qwen=qwen_results.collect(runs, file_bytes),
                 kernels=kernels, ledger=digest_records(runs, cases),
                 ordered=greedy_cases(runs, cases, kernels, info["preview"], runtime),
                 quality=quality_records(runs, cases), sequential=sequential_records(runs, cases),

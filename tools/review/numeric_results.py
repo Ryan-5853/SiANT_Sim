@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 
 import release_checks as qa
 import render
+import qwen_results
 from release_checks import identical, require
 
 PHASES = "078efde9f3f7753bf35dbd8cd768b18c691437a7a65ce9f1d78bcf9dc2a183de"
@@ -122,4 +123,7 @@ def crosscheck(runs, cases, revision):
 
 def check(home, revision):
     rows = ET.parse(home/"acceptance/lab/ctest.xml").findall("testcase")
-    return crosscheck(home/"evidence/runs", rows, revision)
+    runs = home/"evidence/runs"
+    result = crosscheck(runs, rows, revision)
+    result["qwen"] = qwen_results.receipts(runs, rows, revision, report, render.checked_bytes)
+    return result
