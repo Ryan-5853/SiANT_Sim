@@ -1213,6 +1213,84 @@ test('rejoining the same terminal recovers RX and never resubmits a TX', async t
   await page.locator('#close-terminal').click();
 });
 
+test('lost terminal renewal rechecks an active lease and retires an expired owner even with the socket online', async t => {
+  let now = Date.now();
+  const cluster = new Cluster({ clock: () => now });
+  const { page: other, base, service, newClient } = await open(t, 1440, 960, undefined, '', { tickMs: 0, cluster });
+  const page = await newClient(390, 844);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  let held, sent = 0;
+  service.server.on('request', req => { if (req.url.endsWith('/messages')) sent++; });
+  // Keep public route events live while delaying just the second confirmation.
+  await page.routeWebSocket(/\/api\/v1\/events\?/, ws => {
+    const server = ws.connectToServer();
+    let initial = true;
+    server.onMessage(raw => {
+      if (JSON.parse(raw).event_type === 'terminal.subscribed') {
+        if (!initial) { held.resolve(() => ws.send(raw)); return; }
+        initial = false;
+      }
+      ws.send(raw);
+    });
+  });
+  await page.clock.install();
+  await page.goto(base);
+  await page.locator('#connection.connected').waitFor();
+  await page.click('#open-terminal');
+  await page.selectOption('#terminal-target', 'sim-b');
+  await page.click('#acquire');
+  const status = page.locator('#terminal-status');
+  await status.filter({ hasText: '本页独占' }).waitFor();
+  await page.fill('#draft', 'first');
+  await page.click('#send');
+  await page.locator('.frame.rx').waitFor();
+  await page.fill('#draft', 'not sent');
+  const generation = await page.locator('#generation').textContent();
+  for (const expired of [false, true]) {
+    held = Promise.withResolvers();
+    await page.route('**/sessions/*/renew', async route => {
+      // A server-side success does not guarantee delivery of the receipt.
+      await route.fetch();
+      await route.abort('connectionfailed');
+    }, { times: 1 });
+    await page.clock.fastForward(6050);
+    now += 6050;
+    cluster.hostTick();
+    await status.filter({ hasText: '续租回执未收到' }).waitFor();
+    const confirm = await held.promise;
+    assert.ok(await page.locator('#send').isDisabled());
+    assert.equal(await page.locator('#generation').textContent(), '—');
+    assert.equal(await page.locator('#confirmed').textContent(), '待重新核验');
+    if (expired) {
+      now += 20001;
+      cluster.hostTick();
+      service.router.tick();
+      await page.locator('#acquire:enabled').waitFor();
+      await other.click('#open-terminal');
+      await other.click('#acquire');
+      await other.getByText(/本页独占/).waitFor();
+      await status.filter({ hasText: 'MCU 00 正独占' }).waitFor();
+      confirm();
+      await page.locator('#connection.connected').waitFor();
+      assert.ok(await page.locator('#release').isHidden());
+      assert.ok(await page.locator('#terminal-target').isEnabled());
+      assert.ok(await page.locator('#send').isDisabled());
+      assert.equal(service.router.status().confirmed_target, 'sim-a');
+    } else {
+      confirm();
+      await status.filter({ hasText: '本页独占' }).waitFor();
+      assert.ok(await page.locator('#send').isEnabled());
+      assert.equal(await page.locator('#generation').textContent(), generation);
+    }
+    assert.equal(await page.locator('#draft').inputValue(), 'not sent');
+    assert.equal(await page.locator('.frame').count(), 2);
+    assert.equal(sent, 1);
+  }
+  assert.deepEqual(errors, Array(2).fill('Failed to load resource: net::ERR_CONNECTION_FAILED'));
+});
+
 test('offline terminal clears live route claims and cannot resume under a different owner or a replaced MCU', async t => {
   let now = Date.now();
   const cluster = new Cluster({ clock: () => now });

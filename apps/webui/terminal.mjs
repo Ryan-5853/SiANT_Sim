@@ -60,6 +60,8 @@ export class Terminal {
   last = 0;
   busy = false;
   ready = false;
+  rechecking = false;
+  renewal = null;
   paused = false;
 
   constructor({ api, sendSubscription }) {
@@ -91,6 +93,8 @@ export class Terminal {
   connection(snapshot, connected) {
     this.snapshot = snapshot;
     this.connected = connected;
+    this.renewal = null;
+    this.rechecking = false;
     this.ready = false;
     if (!$('#terminal').open) return;
     if (connected && this.session) {
@@ -181,21 +185,28 @@ export class Terminal {
   }
 
   async renew() {
-    if (!this.ready || !this.bound() || this.busy) return;
-    const current = this.session;
-    try { await this.request('/renew'); }
+    if (!this.ready || !this.bound() || this.busy || this.renewal) return;
+    const request = this.request('/renew');
+    this.renewal = request;
+    try { await request; }
     catch (error) {
-      if (this.session !== current) return;
-      if (error.code) this.expired(error.message);
-      else {
-        this.ready = false;
-        set('#receipt', errorText(error));
-        this.controls();
-      }
+      // A reconnect or release supersedes an outstanding HTTP receipt.
+      if (this.renewal !== request) return;
+      if (typeof error.code === 'string') return this.expired(error.message);
+      if (!this.bound()) return this.expired('通路已变化，旧会话已关闭');
+      // The WebSocket may still be healthy. Confirm the same binding and
+      // cursor before enabling sends again. Never replay a terminal write.
+      this.rechecking = true;
+      this.subscribe();
+      this.controls();
+    } finally {
+      if (this.renewal === request) this.renewal = null;
     }
   }
 
   expired(message) {
+    this.renewal = null;
+    this.rechecking = false;
     this.ready = false;
     this.session = null;
     set('#receipt', message);
@@ -271,7 +282,7 @@ export class Terminal {
     this.snapshot = snapshot;
     this.serverTime = time;
     if (!$('#terminal').open) return;
-    if (this.connected && this.ready && this.session && !this.bound()) {
+    if (this.connected && (this.ready || this.rechecking) && this.session && !this.bound()) {
       this.expired('通路已变化，旧会话已关闭');
     }
     this.controls();
@@ -284,6 +295,7 @@ export class Terminal {
     const stale = t.uart_role === 'console' && (communication?.value !== 'online' ||
       !fresh(communication, this.serverTime));
     const blocked = !this.connected ? '服务已断开，停止收发。交互租期到期后将回收会话。' :
+      this.rechecking ? '续租回执未收到，暂停发送，正在重新核验会话…' :
       stale ? '通信观测不可用或已过期，请先刷新状态' :
       route.fault?.message ?? uartBlock(t) ??
       (!this.session && route.waiting_job ? '模拟更新已预约或独占通路，请等待作业结束' : null) ??
@@ -296,8 +308,9 @@ export class Terminal {
     $('#release').disabled = this.busy || !this.connected;
     $('#close-terminal').disabled = this.busy;
     set('#requested', t.name);
-    set('#confirmed', !this.connected ? '待重连核验' : route.fault ? '未知 · 已隔离' : holder?.name ?? '未选路');
-    set('#generation', this.connected && holder && !route.fault ? route.generation : '—');
+    set('#confirmed', !this.connected ? '待重连核验' : this.rechecking ? '待重新核验' :
+      route.fault ? '未知 · 已隔离' : holder?.name ?? '未选路');
+    set('#generation', this.connected && !this.rechecking && holder && !route.fault ? route.generation : '—');
     const port = this.command ? 'SiANT 命令口 · 3 Mbaud · 8N1' :
       t.uart_role === 'console' ? '独立控制台 · 115200 baud · 8N1' : '串口用途未知';
     const observation = t.fields.state?.value === 'RUNNING' && t.fields.task?.value
@@ -326,6 +339,7 @@ export class Terminal {
         event.generation !== current.generation) return;
     if (event.event_type === 'terminal.subscribed') {
       if (!this.bound()) return this.expired('通路已变化，旧会话已关闭');
+      this.rechecking = false;
       this.ready = true;
       if (event.gap) this.last = Math.max(this.last, event.gap[1]);
       for (const frame of event.frames) this.accept(frame);

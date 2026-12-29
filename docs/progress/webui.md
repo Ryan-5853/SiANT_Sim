@@ -105,7 +105,7 @@ node apps/manager/server.mjs --port 8787 --host-archive "$bundle" \
 
 ### 联合核对 Host 与 M7 整程连跑
 
-将 `runs` 指向含已登记 HAL 审核索引的生成归档根目录，`bundle` 指向冻结的八路 Host 归档。以下入口需要正式登记对应审核索引后才能使用。
+将 `runs` 指向含已登记 HAL 审核索引的生成归档根目录，`bundle` 指向冻结的八路 Host 归档。以下入口需要已登记该审核索引的版本。正式软件档案的复验条件和摘要见本页“在浏览器中核对交付档案”。
 
 ```sh
 node apps/manager/server.mjs --port 8787 --feedback "$runs" \
@@ -119,7 +119,7 @@ node apps/manager/server.mjs --port 8787 --feedback "$runs" \
 
 2026-12-28 在 Linux 单核的临时副本运行 `env -u SIANT_WEBUI_FEEDBACK -u SIANT_WEBUI_HOST_SESSION node --test --test-concurrency=1 tests/webui/{host-archive,steady-host,feedback-hal,feedback-browser,feedback}.test.mjs`。首次合跑时旧测试按单例关闭 Chromium，第二次创建上下文失败。改为按文件共享浏览器后，23 项通过、0 失败、0 跳过。两路联合正例和 1440 / 320 像素互跳使用合成夹具，覆盖换档、混入别档响应和选中恢复段。另以 0aaad35 旧归档核实单独加载成功，与冻结 Host 同用时因缺 HAL 审核索引在打开任务库前拒绝。
 
-已审核的 217 条中间索引仅通过独立校验函数复核，未设为发布凭据。W4A8 整程报告 `63884134b2b68ea717ebe1c515aa260a753437096cb5f319cd19a4f4031bf3ca` 与闭合会话吻合。仅更换该报告摘要并重新计算测试索引摘要时，独立索引校验可通过，联合核对拒绝。中间索引缺 W8A8 配对 RX0 整程。真实两路联合复验等待最终档案。
+已审核的 217 条中间索引仅通过独立校验函数复核，未设为发布凭据。W4A8 整程报告 `63884134b2b68ea717ebe1c515aa260a753437096cb5f319cd19a4f4031bf3ca` 与闭合会话吻合。仅更换该报告摘要并重新计算测试索引摘要时，独立索引校验可通过，联合核对拒绝。中间索引缺 W8A8 配对 RX0 整程。正式复验采用下文的 218 条归档。
 
 ### 交付时独立核对两份归档
 
@@ -134,7 +134,7 @@ node apps/manager/verify-evidence.mjs \
 
 - HAL 索引必须先通过管理台内置的正式摘要校验，命令行的预期值再与之核对。核对 6 个模型的流水与配对两种调度、RX0 与 RX2 共 24 路独立段，要求 216 条独立段、两条整程、八路闭合且具备对应回执。整程不能用来补缺失的独立通路。可选材料的齐套性由发布清单另外核对。
 - 成功时退出码为 0，标准输出只有一行 schema 为 `siant-evidence-check-v1` 的 JSON。`manifest_sha256`、`review_sha256`、`full_sha256` 分别对应 Host 清单、HAL 审核文件和 Full 参考。`attention_format` 可为 `original` 或 `shared`。`records`、`routes`、`segments`、`sessions` 分别为 218、24、216、8。`continuous` 按 `steady4x`、`steady8x` 排列，包含模型及通路、512 步、508 次选词、整程报告和核对回执摘要。`receipt_sha256` 即 Host 清单中该会话的 `review_sha256`。失败时退出码非零，原因写到标准错误。核对范围限于软件模拟，不能据此认定可部署或实板通过。
-- 2026-12-28 在 Linux 独立副本运行 `node --test tests/webui/verify-evidence.test.mjs`，两项通过。合成反例覆盖缺少整程、总数不变但独立通路缺失、错绑报告、回执和步数不一致、扩大硬件结论、缺失或重复参数。另在无 `node_modules` 的临时副本中将合成八路导出与 218 条合成 HAL 联合核对，逐项验证 312 个载荷路径和两路回执摘要。合成数据只进入独立测试，正式 CLI 正例等待正式两档及审核摘要。
+- 2026-12-28 在 Linux 独立副本运行 `node --test tests/webui/verify-evidence.test.mjs`，两项通过。合成反例覆盖缺少整程、总数不变但独立通路缺失、错绑报告、回执和步数不一致、扩大硬件结论、缺失或重复参数。另在无 `node_modules` 的临时副本中将合成八路导出与 218 条合成 HAL 联合核对，逐项验证 312 个载荷路径和两路回执摘要。合成数据只进入独立测试。下文的正式浏览器验收也会执行同一独立核对函数。
 
 ### 在浏览器中核对交付档案
 
@@ -150,6 +150,19 @@ node tests/webui/verify-delivery.mjs \
 - 先执行独立核对，再以同一组输入启动只监听本机回环的管理服务。对照清单、原始审核索引和服务接口后，在浏览器中切换八个 Host 会话，并逐一选择六组模型、24 条通路的全部 218 条记录。两条整程均在 1440 和 320 像素宽度核对详情及对应的 Host 记录，检查双向跳转。
 - 独立段按模型、调度和 RX 分开计算。完整覆盖的通路为配对 F32 RX2、W4A8 RX2、W8A8 RX0，各含 37 条独立段，覆盖 512 个位置。其余 21 路各有五条独立段，覆盖九个位置。每条通路内部去重后总计 1,725 个位置，重叠 27 次。两条整程单独计数。核对位置 511 的默认选择、各边界和最后三个位置的筛选结果，避免把整程、同段和相邻段混为一条记录。
 - 成功时输出原核对结果加 `browser` 字段的一行 JSON。退出时关闭 Chromium、回环服务和内存数据库。不产生截图或持久任务库。2026-12-28 单核临时验证中，合成的八路 Host 和 218 条记录通过浏览器检查，另用独立校验函数载入真实 217 条中间记录并逐项复查页面，两轮分别约 12 秒、11 秒，数据库写入均为零。另以合成接口核对全部 218 条记录，更改一条 MCU 帧数后按预期拒绝。两轮浏览器测试只核实页面行为，未替代完整交付命令的正式验收。正式入口没有阶段预览或自选信任摘要的选项。
+
+2026-12-29 在已锁定 HAL 审核摘要的 Linux 整合副本中，使用正式软件归档通过上述浏览器验收。原始目录布局对应的参数如下。在输入前与独立交付记录核对摘要，不要直接从待查目录生成预期值。
+
+```sh
+runs=runs
+bundle="$runs/c4996aa/host"
+HOST_ARCHIVE_SHA256=e714d9c7aa1ddd0d5502e1c743a9cccb6bfdd5565a18fd8da20aae73f53665e4
+HAL_REVIEW_SHA256=fd61761189e89640a785849ca34ba0b3b509ddfb211a31bd886c1a894103e0be
+node tests/webui/verify-delivery.mjs --feedback "$runs" --host-archive "$bundle" \
+  --host-archive-sha256 "$HOST_ARCHIVE_SHA256" --hal-review-sha256 "$HAL_REVIEW_SHA256"
+```
+
+实际返回 `attention_format=original`、218 条记录、216 个独立段、24 路、八个 Host 会话。两条整程各 512 步、508 次选词。Chromium 在 1440 和 320 像素视口核对了整程明细和两次往返，独立段按通路去重为 1725 个位置，重叠 27 次。内存库写入和设备调用均为零。该次验收只涵盖原始目录，压缩交付中的 `shared` 注意力资料需要随对应交付包另验。两种格式均为软件档案，不能证明真机计时、硬件验收或可部署性。
 
 ## UI1 · 四板五节点
 
@@ -722,14 +735,16 @@ SIANT_WEBUI_SUITE="$SUITE" SIANT_WEBUI_CLOCKS="$CLOCKS" \
 
 ## Qwen3.5-0.8B · 有界文本实验
 
+7fe1345 的双精度贪心小档请参阅 [单目录参考档与逐位置复核](webui-qwen.md)。`--simulation` 直接指向 `qwen-greedy-512/w8a8` 或 `qwen-greedy-512/w4a8`，不能把它们的父目录当成四路对照目录。
+
 可选 `node apps/manager/server.mjs --simulation <Qwen 对照目录>`。对照目录必须有 `w8a8-tile`、`w8a8-group`、`w4a8-tile`、`w4a8-group` 四个固定子目录。也可显式指定其中一个子目录或它的 `result.json`。标准计时仿真继续使用已有目录入口。访问 `/#/simulation` 查看只读结果。
 
-- `GET /api/v1/simulation` 返回 `kind=qwen` 和 `entries`。单目录读取固定的 `manifest.json`、`result.json`、`layout.json`，限制分别为 64、128、256 KiB。服务不读取权重、二进制 logits、操作日志或报告内指定的文件名。
+- `GET /api/v1/simulation` 返回 `kind=qwen` 和 `entries`。单目录读取固定的 `manifest.json`、`result.json`、`layout.json`，限制分别为 64、128、256 KiB。贪心单目录如有 `reference.json`，还会核对其字段和摘要绑定，文件上限 1 MiB。服务不读取权重、二进制 logits、操作日志或报告内指定的文件名。
 - 只有显式指定对照目录时，才读取根目录同名的四个可选 `.ref.log` JSON，每份上限 32 KiB。检查独立 CPU 记录的 F32 库摘要一致性、精度、元素数、位置数、生成 ID、Top-1、差异计数及 logits 摘要。显示的是独立参考工具的结论。网页不会重新计算 logits，也不把生成记录自身的 `numeric_checked=false` 改成已验证。单目录不向上级查找日志。
 - 对照页比较同一精度下的投影分块与分组，按请求帧数绘图。无仿真计时、吞吐和加速比结论。核对每帧 52 B、分指令计数、读写流量、容量和对齐区间。六类本地扩展的读写单计，不能通过 ISA v0.1 直接载入和重放。
 - 单目录另可读取前缀实验。逐层按 24 层及输出头关联输入摘要、校验和投影次数。回滚尝试仅计入实际发生的流量和尝试次数，已提交位置按报告展示，不将部分重算外推为一轮完整计算。
 
-可设置 `SIANT_WEBUI_QWEN` 指向四组对照目录，`SIANT_WEBUI_QWEN_RETRY` 指向带回滚的单次前缀目录。执行 `node --test --test-name-pattern=Qwen tests/webui/{qwen,browser}.test.mjs`。截图为 `tests/webui/test-results/simulation-qwen*.png`。
+可设置 `SIANT_WEBUI_QWEN_GREEDY` 指向 7fe1345 的 `qwen-greedy-512`，`SIANT_WEBUI_QWEN` 指向四组对照目录，`SIANT_WEBUI_QWEN_RETRY` 指向带回滚的单次前缀目录。执行 `node --test --test-name-pattern=Qwen tests/webui/{qwen,browser}.test.mjs`。截图为 `tests/webui/test-results/simulation-qwen*.png`。
 
 ## 服务时间异常
 
@@ -909,6 +924,16 @@ node --test --test-concurrency=1 \
 浏览器失联时保留带时间的上次观测、终端收发记录和本地草稿，撤下当前身份、调试通路与选择代次的核验结论。重连后只有服务实例、映射、用途、目标和选择代次均一致的会话可重新订阅并续租。接收或发送均不转交给后来者，草稿不自动重发。服务仍独立管理租约和模拟更新。
 
 `node --test --test-name-pattern='offline terminal|rejoining the same' tests/webui/browser.test.mjs` 以两个独立 Chromium 上下文测试断线、租约到期、另一页面申请、重连及回读身份变化。桌面和手机截图位于 `tests/webui/test-results/terminal-disconnected.png`、`terminal-replaced-mobile.png`。
+
+### 事件连接在线时丢失续租回执
+
+终端每 6 秒尝试续租。即使页面显示“服务已连接”，HTTP 续租结果仍可能未知。此时页面暂停发送，撤下已确认目标和选择代次，通过原有 WebSocket 的订阅接口重新核实同一会话及帧游标。核实通过后才允许恢复正常收发。订阅本身不延长租期，也不发送串口数据。服务确认租约过期或通路已转交时，旧页面撤下释放入口，保留原草稿和收发记录，不再占住目标选择器。
+
+```sh
+node --test --test-name-pattern='^lost terminal renewal' tests/webui/browser.test.mjs
+```
+
+2026-12-29 在 Linux 回环内存服务中让续租成功后丢失 HTTP 回执，只延迟会话订阅的确认，公共事件持续送达。390 像素终端先恢复原会话，再模拟租期到期、另一页面接管并补到迟到的旧确认。两轮保留相同草稿和原来的两帧，只有一次用户发送。用相同测试替换到 9a82eed 的隔离副本，在首次续租核验处失败。修正后相关浏览器 13 项、终端与路由等接口和状态 40 项通过。未修改后端租期、设备操作和路由仲裁。
 
 ### Host 命令口与独立控制台
 
