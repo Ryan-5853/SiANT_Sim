@@ -70,7 +70,9 @@ class Delivered(unittest.TestCase):
         report = dict(schema="siant-lab-review-1", revision=rev, review=review, host=host,
                       offline_widths=[1440, 390, 320, 768], hardware_verified=False, deployable=False,
                       archive_bytes=9102, session_files=312, manager=lab_review.EXPECTED)
+        storage = dict(schema="siant-generation-storage-1", resume=dict(files=1734), steady=dict(files=584))
         entries = {
+            "raw_inputs": json.dumps(storage),
             "generation_archive": "b"*64+"  508 transcripts, 218 reviewed runs, JSON evidence only",
             "kv_cross_512": json.dumps(dict(sha256=nr.render.CACHE_PIN, **cache["totals"])),
             "lab_review": json.dumps(report),
@@ -80,7 +82,7 @@ class Delivered(unittest.TestCase):
             item = ET.Element("testcase", name="integration."+name, status="run")
             ET.SubElement(item, "system-out").text = text+"\n"
             rows.append(item)
-        return [rows, rev, review, host, 9102, cache]
+        return [rows, rev, review, host, 9102, cache, storage]
 
     def test_receipts(self):
         args = self.fixture()
@@ -92,14 +94,14 @@ class Delivered(unittest.TestCase):
                 delivery.crosscheck(*other)
         for key, index in (("html_sha256", 2), ("board", 2), ("generation_sha256", 2),
                            ("transcripts", 2), ("shared_transcripts", 3), ("manifest_sha256", 3),
-                           ("w8_rx0_through", 5)):
+                           ("w8_rx0_through", 5), ("steady", 6), ("resume", 6)):
             other = deepcopy(args)
             other[index][key] = None
             with self.subTest(key=key), self.assertRaises(ValueError):
                 delivery.crosscheck(*other)
 
     def test_corrupted_logs(self):
-        for i in range(3):
+        for i in range(len(self.fixture()[0])):
             for failure in ("missing", "duplicated", "skipped", "changed"):
                 args = self.fixture()
                 rows = args[0]
@@ -111,7 +113,7 @@ class Delivered(unittest.TestCase):
                     ET.SubElement(rows[i], "skipped")
                 else:
                     text = rows[i].find("system-out")
-                    text.text = text.text.replace("218", "217").replace("3072", "2816")
+                    text.text = text.text.replace("218", "217").replace("3072", "2816").replace("1734", "1733")
                 with self.subTest(i=i, failure=failure), self.assertRaises(ValueError):
                     delivery.crosscheck(*args)
 

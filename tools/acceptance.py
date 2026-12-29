@@ -255,6 +255,9 @@ def execute(args, output, work, ui):
         required_keys = {"SIANT_"+key for key in required["cmake"]} | {"SIANT_WEBUI_"+key for key in required["web"]}
         require(settings.keys() == required_keys, "the custom profile must cover the full Linux lab input set")
         summary["inputs_sha256"] = digest(profile)
+        flags.extend(["-DSIANT_RELEASE_REVISION:STRING="+head,
+                      "-DSIANT_LAB_ASSETS:PATH="+str(args.assets.absolute()),
+                      "-DSIANT_LAB_INPUTS:FILEPATH="+str(profile.absolute())])
         flags.append("-DCMAKE_BUILD_TYPE=Release")
         flags.append("-DSIANT_STREAM_PLAN_SHA256=2797ba59470d69fab3128b5a2cb789984bd0b5ec00b663ed1a4c4dac9d323cd6")
         for key, value in settings.items():
@@ -309,6 +312,8 @@ def execute(args, output, work, ui):
                     "integration.sequential_guards", "integration.sequential_archive", "integration.sequential_replay",
                     "integration.quality_restore_guards", "integration.quality_restore",
                     "integration.raw_input_guards", "integration.delivery_guards",
+                    "integration.generation_archive", "integration.kv_cross_512",
+                    "integration.raw_inputs", "integration.lab_review",
                     "integration.rebuild_cleanup", "integration.layer24_guards", "integration.layer24_replay",
                     "integration.generation_replay_guards", "integration.generation_replay",
                     "integration.native_phase_guards", "integration.native_phase_inputs", "integration.native_phases",

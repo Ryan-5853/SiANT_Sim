@@ -292,6 +292,10 @@ set(SIANT_H723_SUITE "" CACHE PATH "Optional complete eight-project Linux HAL ar
 set(SIANT_FEEDBACK_RUNS "" CACHE PATH "Optional live five-route reference archive (runs directory)")
 set(SIANT_RESUME_RUNTIME "" CACHE PATH "Sealed independent HAL readbacks and C peers")
 set(SIANT_STEADY_RUNTIME "" CACHE PATH "Sealed continuous sessions for cache checks")
+set(SIANT_HOST_ARCHIVE_DIR "" CACHE PATH "Eight completed static Linux sessions")
+set(SIANT_LAB_ASSETS "" CACHE PATH "Trusted lab root used by tools/acceptance.py")
+set(SIANT_LAB_INPUTS "" CACHE FILEPATH "Exact lab profile used for this test matrix")
+set(SIANT_RELEASE_REVISION "" CACHE STRING "Full Git commit ID of the source under test")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME p5.kv_f32 COMMAND "${Python3_EXECUTABLE}" -IBS
              "${PROJECT_SOURCE_DIR}/tests/simulator/test_kv_f32.py")
@@ -560,6 +564,39 @@ if(SIANT_REFERENCE_PYTHON)
     endif()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    if(SIANT_HOST_ARCHIVE_DIR)
+        # This group is opt-in. The standalone simulator needs no archive or browser.
+        if(NOT SIANT_FEEDBACK_RUNS OR NOT SIANT_H723_SUITE OR NOT SIANT_STEADY_RUNTIME OR
+           NOT SIANT_RESUME_RUNTIME OR NOT SIANT_TEST_WEBUI OR NOT SIANT_RELEASE_REVISION OR
+           NOT SIANT_LAB_ASSETS OR NOT SIANT_LAB_INPUTS)
+            message(FATAL_ERROR "For the complete archive suite use tools/acceptance.py --preset cross --assets <lab>")
+        endif()
+        set(review_dir "${PROJECT_SOURCE_DIR}/tools/review")
+        file(READ "${review_dir}/official.json" official)
+        string(JSON generation_sha GET "${official}" generation)
+        add_test(NAME integration.generation_archive
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/generation_evidence.py"
+                --verify "${SIANT_FEEDBACK_RUNS}/d9387a0" --suite "${SIANT_H723_SUITE}"
+                --runs "${SIANT_FEEDBACK_RUNS}" --index-sha256 "${generation_sha}")
+        add_test(NAME integration.kv_cross_512
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${PROJECT_SOURCE_DIR}/tests/simulator/kv_cross.py"
+                --runs "${SIANT_FEEDBACK_RUNS}" --runtime "${SIANT_STEADY_RUNTIME}" --through 511
+                --w8-review-sha256 15e69e20d986709d0ed2b07d60d48df8d1733e507fb4d191a81c41d942ba88e6
+                --check "${SIANT_FEEDBACK_RUNS}/9fb092e/kv-through-511.json")
+        add_test(NAME integration.raw_inputs
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${review_dir}/raw_inputs.py"
+                --assets "${SIANT_LAB_ASSETS}" --inputs "${SIANT_LAB_INPUTS}")
+        add_test(NAME integration.lab_review
+            COMMAND "${Python3_EXECUTABLE}" -IBS "${review_dir}/lab_review.py"
+                --runs "${SIANT_FEEDBACK_RUNS}" --suite "${SIANT_H723_SUITE}"
+                --host "${SIANT_HOST_ARCHIVE_DIR}" --steady "${SIANT_STEADY_RUNTIME}"
+                --revision "${SIANT_RELEASE_REVISION}")
+        set_tests_properties(integration.generation_archive integration.kv_cross_512 integration.raw_inputs
+            PROPERTIES LABELS "p7;integration;model-assets;fw-replay" TIMEOUT 300)
+        set_tests_properties(integration.lab_review PROPERTIES LABELS "p7;integration;webui;model-assets"
+            TIMEOUT 900 RUN_SERIAL TRUE)
+    endif()
+
     add_test(NAME integration.raw_input_guards
         COMMAND "${Python3_EXECUTABLE}" -IBS "${suite}/test_raw_inputs.py")
     set_tests_properties(integration.raw_input_guards PROPERTIES LABELS "integration;offline" TIMEOUT 30)

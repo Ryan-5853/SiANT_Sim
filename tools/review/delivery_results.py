@@ -2,6 +2,8 @@
 from xml.etree import ElementTree as ET
 
 import numeric_results
+import raw_inputs
+import release_evidence as ev
 import release_checks as qa
 import render
 from release_checks import identical, require
@@ -12,7 +14,7 @@ EXPECTED = dict(engine="chromium", widths=[1440, 320], sessions=8, round_trips=2
                 unique_segment_positions=1725, overlap_positions=27)
 
 
-def crosscheck(cases, revision, review, host, archive_bytes, cache):
+def crosscheck(cases, revision, review, host, archive_bytes, cache, storage):
     # The web tests read the actual archives during CTest. Validate against
     # the freshly reassembled copy, including the board and HTML digests.
     document, raw = numeric_results.report(cases, "lab_review")
@@ -32,7 +34,9 @@ def crosscheck(cases, revision, review, host, archive_bytes, cache):
     require(identical(kv, dict(sha256=render.CACHE_PIN, **cache["totals"])) and
             cache["w8_rx0_through"] == 511 and kv["pages"] == 192 and
             kv["route_positions"] == 3072 and kv["routes"] == 6, "cache replay does not match")
-    return dict(lab_review_sha256=render.sha(raw), host_bytes=archive_bytes, session_files=312,
+    original, _ = numeric_results.report(cases, "raw_inputs")
+    require(identical(original, storage), "original checkpoints, KV or logs do not match their archive")
+    return dict(raw_inputs=original, lab_review_sha256=render.sha(raw), host_bytes=archive_bytes, session_files=312,
                 archive_replay=summary, offline_widths=list(VIEWS), manager=EXPECTED, cache_replay=kv)
 
 
@@ -40,4 +44,6 @@ def check(home, revision, review, host):
     cases = ET.parse(home/"acceptance/lab/ctest.xml").findall("testcase")
     cache = render.read(home/"evidence/runs"/render.CACHE_RECORD, render.CACHE_PIN)
     archive_bytes = sum(p.stat().st_size for p in qa.files(home/"evidence/host").values())
-    return crosscheck(cases, revision, review, host, archive_bytes, cache)
+    evidence = home/"evidence"
+    storage = raw_inputs.summary(raw_inputs.inventory(evidence/"runs", evidence/"host", ev.trusted()))
+    return crosscheck(cases, revision, review, host, archive_bytes, cache, storage)
