@@ -47,7 +47,7 @@
 ```sh
 base=/home/ryan/SiANT_Sim
 models="$base/out/models"
-report="$base/runs/accept-0aaad35-20261227/review/numeric-worker/runs/quality.json"
+report="$base/runs/d5-quality/quality.json"
 digest=f6233e7d1a0d7f2c6a354c0919161bc3de49932633a7c634706c4add1ce23d5b
 mkdir -p runs
 d=$(mktemp -d "$PWD/runs/quality-audit.XXXXXXXX")

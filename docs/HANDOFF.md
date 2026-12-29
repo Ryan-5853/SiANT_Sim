@@ -4,15 +4,16 @@
 
 | 要复现的结果 | 最新入口 |
 |---|---|
+| 核对 218 个审阅项、8 路长期运行、完整测试矩阵与离线包 | [Linux 最新复核与边界](progress/linux-review.md) |
 | 检查服务器环境、生成板卡工程、核对芯片、交叉编译和模拟启动 | [Linux 板卡与已知边界](progress/boards.md) |
 | 重建官方模型、核对数值、查看量化误差与 512 个位置 | [模型转换和验证](progress/models.md) |
 | 跑联合测试、核对调度和 MCU 回放、准备实测 | [主线验收记录](progress/acceptance.md) |
 
-Linux 上的实时生成对照使用单个会话，主控逐步从模拟集群 DDR 的实际读回选择下一词元。小型模型和真实权重分组核对了五条传输路径。SmolLM2 的六个映像还分别在[宿主 C](progress/acceptance.md#宿主-c-固件连续生成到-512-位置)跑完 512 个位置。M7 的完整生成对照为前 7 个位置，[注意力子任务](progress/acceptance.md#m7-注意力分块复核)单独检查第一个位置、短测终点、分块前后以及上下文终点。首次接板时，先检查[实验引脚与硬件前提](progress/boards.md#验证边界)，再按[实板交接项](progress/acceptance.md#需要真实硬件或外部规格之后)建立实测记录。
+SmolLM2 以当前词元为输入，主控用模拟 DDR 实际读回值决定下一词元。除[宿主 C](progress/acceptance.md#宿主-c-固件连续生成到-512-位置)和短程五条传输路径外，基础 W4A8、W8A8 已分别在四个 M7 软件实例连续跑完 512 个位置。两路使用成对调度，分别为 RX2 和 RX0。F32 只做了独立区间，未据此计入连续路径。[Qwen 贪心复验](progress/qwen-greedy-512.md)是另一个单节点扩展。首次实物联调先按[硬件前提](progress/boards.md#验证边界)与[实板交接项](progress/acceptance.md#需要真实硬件或外部规格之后)确认板卡、交换端和调试映射。
 
 2026-12-27 已按原时限补完 F32 流水调度的 HAL RX0 与 RX2。[短程闭环](progress/acceptance.md#实时选词和四节点-hal-初始化)中 Tiny 和 SmolLM2 各通过 60/60 条路径。两份总表在 `runs/ca7983f/hal-feedback/routes.json` 与 `runs/dc076eb/long/summary.json`。在 Linux 服务器查看主线复测和离线包时，取对应提交的前七位，在 `runs/<前七位>/` 下分别查找 `post-merge/` 和 `deliverables/`。
 
-**仍未通过的数值检查**是原生 Transformers 的固定前缀 F32 对照，复测仍有 20 / 1,029,504 项超差。[诊断结果](progress/models.md)保留了运算次序对误差的影响。下方早期记录保留各提交当时的范围和用例数。
+**仍未通过的数值检查**为原生 Transformers F32 的逐项误差。固定前缀 20 / 1,029,504 项超差。长程无缓存、五词提示后缓存与从首词逐词缓存，分别为 255 / 75,300,864、250 / 75,104,256 和 318 / 75,300,864。保留[原阈值和超差样本](progress/native-phases.md)。用例还会检查这项失败是否按预期保留。以下早期记录的范围与数量对应各自提交。
 
 ## 接手开发
 

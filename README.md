@@ -4,13 +4,17 @@
 
 **Linux 优先，原始设计见 Git 标签 `design-v0.1`。** 已确认的 D1–D7 保持不变。分支职责见[并行开发约定](docs/PARALLEL.md)，当前进度和未验证项见[交接单](docs/HANDOFF.md)。
 
+**[本轮 Linux 验收和实物验证边界](docs/progress/linux-review.md)**　先看 `runs/<提交前七位>/deliverables/SiANT-Review.html`，再按 `post-merge/` 下的六份回执核对通过数。离线包包含源码与精简证据，模型和原始运行文件保留在 Linux 实验目录。
+
 ## 当前可用的功能
 
 - **板卡**　[Linux CubeMX 实验](docs/progress/boards.md)提供 STM32H723ZET6 的两套 DMA RX 配置、HAL 命令节点、RAM 开机自检和 OCTOSPI1 资源工程。仓库保留受控的 `.ioc`、生成脚本和验证器。厂商包、编译产物与模型数据单独存放在 Linux 服务器。
 - **模型**　[模型和数值验证](docs/progress/models.md)覆盖 Tiny、SmolLM2-135M 的 F32、W8A8、W4A8、512 位置和两种四节点调度。Qwen3.5-0.8B 的两种量化精度也跑通了 512 位置文本对照，使用独立实验路径，v0.1 设备仍无法直接执行。
 - **联调**　[固件、时序与验收](docs/progress/acceptance.md)说明如何复现调度对照、用固定回放或 DDR 读回的实时选词核对 C 与 Cortex-M7 固件、检查资源余量和保留原始样本。管理台支持本地模拟设备、离线更新演练、终端和运行记录查看。
 
-[生成闭环](docs/progress/acceptance.md#实时选词和四节点-hal-初始化)包含直连、原生 USART3 两路和 Linux CubeMX 生成的 HAL 初始化两路。每次只给当前输入，下一词元由实际写回模拟集群的分数决定。可直接从归档比对五种路径。SmolLM2 的完整解码器在 M7 功能模型上核对前 7 个位置，另用四节点[宿主 C 固件连续计算 512 个位置](docs/progress/acceptance.md#宿主-c-固件连续生成到-512-位置)。[M7 注意力分块复核](docs/progress/acceptance.md#m7-注意力分块复核)覆盖 9 个位置，包括第 512 行的四个完整块。
+[短程闭环](docs/progress/acceptance.md#实时选词和四节点-hal-初始化)覆盖直连、原生 USART3 两路和 Linux CubeMX 生成的 HAL 初始化两路。**四个 Cortex-M7 软件实例**已在基础 W4A8 成对调度 RX2、基础 W8A8 成对调度 RX0 上分别从空缓存连续执行 512 个位置。每路从 DDR 读回分数后选词 508 次，实际回填 507 次，恢复次数为零。另有 216 个独立区间覆盖 24 条路径，F32 只按分段报告。详见[记录与复核命令](docs/progress/linux-review.md)以及[宿主 C 的 12 次连续对照](docs/progress/acceptance.md#宿主-c-固件连续生成到-512-位置)。
+
+[Qwen3.5 单节点文本实验](docs/progress/qwen-greedy-512.md)从五词提示独立生成 W8A8、W4A8 两条 512 位置历史。原始权重另走有序 CPU 参考，各自逐位核对 127,139,840 个分数。输出词元分别以 8 和 11 为周期，不能据此判断文本质量。
 
 尚未接入真实板卡。示例工程按实验假设选用电源、晶振和引脚。未核实实物布线、外部交换协议、调试路由和烧录目标，所有 ARM 实验镜像均保持禁止部署。文中的 token/s 与时间来自事件模型，实测值留空。
 
@@ -147,11 +151,11 @@ ctest --preset offline
 
 如已安装 Arm GCC 及 binutils，可将以上三条命令的 `offline` 替换为 `cross`，另测镜像生成、独立复建和产物校验。测试按需启动临时回环服务。集成检查用同一批请求分别驱动 C++ 模拟端点和宿主编译的 C 固件端点，交给管理端解码 REPORT。另以 FW1 导出的板型和实验档的合成成本共同驱动 P1。完整测试依据见[仿真进度](docs/progress/sim.md)、[固件进度](docs/progress/firmware.md)、[网页进度](docs/progress/webui.md)和[主线交接](docs/HANDOFF.md)。
 
-在已有实验数据的 Linux 仓库可直接用一条命令验证当前提交。它会新建输出目录，导出干净源码，离线安装管理台依赖，然后校对测试清单与结果。加入 `--rebuild` 会额外调用 Linux CubeMX 做三次串行复建与中断测试。完整环境及替换本地路径的方法见[联合验收](docs/progress/acceptance.md)。
+在已有实验数据的 Linux 仓库可直接用一条命令验证当前提交。它会新建输出目录，导出干净源码，离线安装管理台依赖，然后校对测试清单与结果。加入 `--rebuild` 会额外调用 Linux CubeMX 做三次串行复建与中断测试。完整环境及替换本地路径的方法见[联合验收](docs/progress/acceptance.md)。 `--compact` 完成后只保留回执、清单和日志。完整实验会串行重算两套 Qwen 长档，请预留临时空间。
 
 ```sh
 check=$(mktemp -d)
-python3 -B tools/acceptance.py --preset cross --assets "$PWD" --output "$check/lab"
+python3 -B tools/acceptance.py --preset cross --compact --assets "$PWD" --output "$check/lab"
 cat "$check/lab/acceptance.json"
 ```
 
@@ -185,7 +189,7 @@ cat "$check/lab/acceptance.json"
 
 ## WebUI 和调试侧接入
 
-[WebUI](docs/WEBUI.md)按计算板展示各 MCU 的状态和更新时间，支持从板卡下钻到单个目标、打开串口会话、查看协议帧和批量部署固件。管理服务接收正常 Host 或独立遥测的事件。仅能经共享调试串口查询的节点轮询更新，页面区分实时观测、历史值和无法观测。
+[WebUI](docs/WEBUI.md)提供模拟设备、共享路由、串口终端、任务与更新演练。真实运行时的状态与固件接入仍待外部协议及硬件。查看本轮 [Host 与 HAL 档案](docs/progress/linux-review.md) 或 [Qwen 单目录资料](docs/progress/webui-qwen.md) 使用只读入口，页面会区分归档声明和本次实际验证结果。
 
 用户将提供独立调试板，通过硬件路由把 SWD 和串口接到指定 MCU。当前只保留[适配器接口](docs/DEBUG_ROUTER.md)，不指定控制协议。共用路径上的更新逐颗执行，每次选路都要核对实际目标。调试板未接入时，WebUI 使用模拟设备验收。
 

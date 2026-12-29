@@ -7,6 +7,7 @@
 ## 先看结果
 
 - **生成**　四个 Cortex-M7 软件实例分别在 W4A8 配对调度 RX2、W8A8 配对调度 RX0 上连续工作 512 个位置。每路由 5 个提示词元开始，做 508 次选择，其中 507 次反馈。另有 216 个独立区间覆盖 24 条路径。挑选路径时可分别查看连续会话和恢复区间，区间重叠会重复计数。
+- **Qwen3.5**　[单节点文本扩展](SiANT-Review.html#qwen)中 W8A8、W4A8 分别复算 127,139,840 个分数，逐位差异为 0。两路的词元各以 8 和 11 为周期。查看[独立生成方法](source/docs/progress/qwen-greedy-512.md)时请把生成质量、内部状态和硬件性能与这些数值结果区分开。
 - **精度**　有序参考、量化内核与框架原生算术分别验收。原生 Transformers F32 首轮固定前缀仍有 20/1,029,504 个值超差。512 位置的无缓存和有缓存实验分别有 255/75,300,864、250/75,104,256 个值超差。原容差保持不变。集合中有专门验证这一失败状态的测试。
 - **板卡**　[上板准备](SiANT-Review.html#board) 可查封装顶视图、脚号、信号与复用编号。验收时从四份 CubeMX 脚位表和对应的报告重新导出 [CSV](evidence/runs/lab-h723-v3/pins/pin-review.csv) 和 [JSON](evidence/runs/lab-h723-v3/pins/pin-review.json)，再逐字节比对。[旧版引脚图](board/SiANT-H723ZE.html)和 [LQFP144 引脚表](board/SiANT-H723ZE-LQFP144.csv)原样保留自 `0aaad35`。这份历史附件中的运行进度只适用于当时的源码。本次记录以主报告为准。可对照 [RX0](evidence/suite/ospi/ospi-rx0/SiANT_H723ZE/SiANT_H723ZE.ioc) 及 [RX2](evidence/suite/ospi/ospi-rx2/SiANT_H723ZE/SiANT_H723ZE.ioc)。
 - **接手**　[项目入口](source/README.md)、[交接单](source/docs/HANDOFF.md)、[验收结果索引](metadata.json)、[全部变更路径](changes.tsv)。模型权重、厂商包、可执行镜像及原始检查点保留在 Linux 实验机，压缩包不含这些大文件。
@@ -45,6 +46,20 @@ node source/apps/manager/verify-evidence.mjs --feedback evidence/runs \
   --hal-review-sha256 @@HAL@@
 ```
 
+两路 Qwen 可以从小档重新检查生成历史、前两名的浮点位、选词和资源用量。以下命令不加载模型。重算原始 logits 的完整命令及软件环境见[实验说明](source/docs/progress/qwen-greedy-512.md)。
+
+```sh
+(cd evidence/runs && sha256sum --quiet -c ../../source/tools/review/qwen.sha256) || exit 1
+for p in w8a8 w4a8
+do
+  dir="7fe1345/qwen-greedy-512/$p"
+  pin=$(awk -v key="$dir/reference.json" '$2==key {print $1}' source/tools/review/qwen.sha256)
+  python3 -IBS source/tests/integration/check_qwen_greedy_512.py \
+    --precision "$p" --check "evidence/runs/$dir" --sha256 "$pin" || exit 1
+  python3 -IBS source/tests/simulator/qwen_resources.py --run "evidence/runs/$dir" || exit 1
+done
+```
+
 ## 继续开发和查看管理台
 
 以下操作在包外创建新的 Linux 工作目录。使用独立源码副本可避免构建产物、依赖和模拟状态写入交付包。
@@ -64,4 +79,10 @@ git rev-parse design-v0.1
 npm ci --prefix apps/manager --omit=dev --offline --ignore-scripts --no-audit --no-fund
 node apps/manager/server.mjs --port 8787 --feedback "$evidence/runs" \
   --host-archive "$evidence/host" --host-archive-sha256 @@HOST@@
+```
+
+停止上一个示例后，仍在同一工作副本中可单独查看 Qwen。打开 `/#/simulation`，输入位置号查看本步和下一步。将 `w8a8` 换为 `w4a8` 可查看另一份小档。
+
+```sh
+node apps/manager/server.mjs --port 8787 --simulation "$evidence/runs/7fe1345/qwen-greedy-512/w8a8"
 ```
