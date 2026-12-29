@@ -71,3 +71,29 @@ python3 -IBSO tests/integration/check_qwen_greedy_512.py --precision w4a8 \
 小档可核实验收版本、已记录的全部步骤与反馈、停止边界、配置、物理池布局、读写量、归档 SHA 和历史短档锚点。返回 `archive_valid=true` 时仍有 `recomputed=false`、`raw_logits_checked=false`。重验原始字节需执行上方完整命令。
 
 9 项轻测在 Python 优化模式下通过。合成增量路径与整段前向逐位一致，覆盖卷积、递推、RoPE、GQA、I32 边界、并列取较小 ID、提前 EOS、末次选择、错误历史、单个最低位差异、正负零差异、错配清单、已有输出及子进程失败回收。
+
+## 用当前构建重跑并核对旧档
+
+[跨构建复验](../../tests/integration/replay_qwen_greedy_512.py)按给定摘要先核验旧档，再启动指定构建的 `siant-qwen-generate`，并从原始权重执行上面的逐词 CPU 参考。它固定默认 EOS 和 `group`，要求完成全部位置，没有传入已有原始分数代替重算的选项。下面沿用上文的 `models`、`py`、`source_dir`、`BUILD` 与 `ARCHIVE`。每种精度是独立的长程任务，依次运行时仅需在系统临时目录中容纳一份 508,559,360 B 的原始分数及少量元数据。可通过 `TMPDIR` 选择具有足够余量的可写目录。退出时自动清理的限制同上。
+
+```sh
+python3 -IBSO tests/integration/test_replay_qwen_greedy_512.py
+for p in w8a8 w4a8
+do
+  case "$p" in
+    w8a8) pin=16f8893253439b53f4e97d37ed3d57942a05faa599f59014eb3a3a4c73eba533 ;;
+    w4a8) pin=1023ea88216708ac60db5d5da2044ba7d4ce7c988383611d5039d0384a05f119 ;;
+  esac
+  "$py" -IBO tests/integration/replay_qwen_greedy_512.py \
+    --precision "$p" --source "$source_dir" --stack "$models/qwen-decoder-$p-v1" \
+    --generator "$BUILD/bin/siant-qwen-generate" --archive "$ARCHIVE/$p" --sha256 "$pin"
+done
+```
+
+`result.json` 和 `layout.json` 须逐字节相同。检查器用本次实测的 `build` 替换旧清单中的同名对象，按原始格式编码，要求与新清单逐字节相同。再对旧 `reference.json` 仅更新 `build` 和 `run_sha256["manifest.json"]`，要求与本次按固定格式生成的记录完全相同。这也覆盖每行首两名及分数、全部反馈 ID、每层 CPU 状态摘要、依赖版本和其余文件摘要。生成器的构建信息须匹配同目录 `siant_qwen.py` 中的 `BUILD` 常量。工具同时核对运行前后生成器、原生引擎及三个配套模块的文件摘要。
+
+成功时标准输出仅一行 `siant-qwen-greedy-replay-1` JSON。它保留原件及重算报告的摘要、两次构建标识、本次程序文件摘要、历史长度、停止、采样与末词、核对项数、逐位差异数和全部 logits 的 SHA-256，省略时间戳、墙钟耗时和绝对路径。这里的 `recomputed=true`、`raw_logits_checked=true` 表示本次执行了原始字节对照。若失败，入口以非零状态退出，诊断走标准错误。
+
+[7 项标准库轻测](../../tests/integration/test_replay_qwen_greedy_512.py)通过。另用 `95d46a26f076` 与 `3139df4575bd` 的两套 512 位置档案做双向交验。在每个精度的内存副本里分别改变第 511 行分数摘要、末层参考 K 摘要、清单附加字段、布局或结果字节，重算内部文件摘要后仍全部拒绝，共十个反例。此处只读取已有长档。
+
+完整命令另加 `--short` 时仅允许 8 位置独立短档及相应可信摘要。用 `d4273f8` 的两份旧短档作为基准，在 `3139df4575bd` 上分别实际重跑并通过，每种精度核对 1,986,560 个 F32、采样 4 次、回填 3 次。两条命令各只输出一行 JSON，均未遗留原始 logits。短档结果不能替代 512 位置的完整重算。
