@@ -3,7 +3,7 @@ import { hasEntry, inChild, parseObject, readBytes } from './report-files.mjs';
 
 // Only replace this digest after independent review of the exact published
 // bytes. No path, environment variable or HTTP argument can add trust.
-const reviewSha256 = null;
+const reviewSha256 = 'fd61761189e89640a785849ca34ba0b3b509ddfb211a31bd886c1a894103e0be';
 const revision = 'd9387a005d8565e5448cb9ccab3fb05f0cec44b8';
 const archive = revision.slice(0, 7);
 const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);

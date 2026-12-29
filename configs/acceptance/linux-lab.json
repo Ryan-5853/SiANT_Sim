@@ -18,6 +18,7 @@
     "FW_TINY_TAPES": "runs/902c38d/tapes",
     "FW_UNICORN_WHEEL": "out/unicorn/unicorn-2.1.4-cp37-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
     "H723_SUITE": "out/st/h723ze-suite-v3",
+    "HOST_ARCHIVE_DIR": "runs/c4996aa/host",
     "HAL_BOARDS_DIR": "out/st/h723ze-suite-v3/boards",
     "IRQ19_DIR": "runs/d9c5146",
     "LINK_TRACE_DIR": "runs/cbfad8a",

@@ -1057,8 +1057,8 @@ GREEDY = {
     "w4a8": "6652365642302c74fef9af8a1daebae91fd3697fe95163f6fd1d5572965e753b",
 }
 ORACLE_INPUTS = "d69fb4efeb0f0d172e2d93c1406542bb2d47644dee6905aab62a47904f3d2d69"
-CACHE_RECORD = "9fb092e/kv-through-255.json"
-CACHE_PIN = "71c953c4fcbb89d225c13a3c956e0125581ae2d2c93c97dbc3cb2e06808eda15"
+CACHE_RECORD = "9fb092e/kv-through-511.json"
+CACHE_PIN = "e49139a25dea76dbcdc92b1002b5a185243d2da10ee7ecb1aced0f8efcf0c13d"
 
 
 def greedy_inputs(key):
