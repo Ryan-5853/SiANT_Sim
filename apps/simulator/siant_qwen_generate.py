@@ -159,8 +159,25 @@ def publish(stage, out, args):
     for name in names:
         if os.path.lexists(out/name):
             raise FileExistsError(out/name)
-    for name in names:
-        (out/name).hardlink_to(stage/name)
+    linked = []
+    try:
+        for name in names:
+            (out/name).hardlink_to(stage/name)
+            linked.append(name)
+    except OSError:
+        # The private source keeps the original inode alive. A name that
+        # disappeared or changed ownership is no longer ours to remove.
+        # Preserve the publication error even if one rollback step fails.
+        for name in reversed(linked):
+            target = out/name
+            try:
+                if os.path.samestat(target.lstat(), (stage/name).lstat()):
+                    target.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print(f"Qwen rollback failed for {target}: {error}", file=sys.stderr)
+        raise
 
 
 def main():
@@ -179,8 +196,13 @@ def main():
                 check()
                 code = error.code if isinstance(error, Failure) else 2
                 status = {2: "CONFIG", 3: "NUMERIC", 5: "INTERNAL"}[code]
-                save(out / "result.json", dict(status=status, numeric_checked=False, error=str(error)))
                 print(error, file=sys.stderr)
+                # A write failure can itself interrupt the error report.
+                # Publish only closed bytes, without replacing a late owner.
+                diagnostic = stage / "error.json"
+                save(diagnostic, dict(status=status, numeric_checked=False, error=str(error)))
+                check()
+                (out / "result.json").hardlink_to(diagnostic)
                 return code
             check()
             publish(stage, out, args)

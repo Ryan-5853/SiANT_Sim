@@ -141,8 +141,85 @@ class Generation(unittest.TestCase):
                     self.assertEqual((out / "logits.bin").read_bytes(), b"other")
                 self.assertEqual({p.name for p in out.iterdir()}, kept)
 
+    def publication(self):
+        """Inject errors only into a private copy of the CLI's Python entry point."""
+        from contextlib import redirect_stderr
+        import errno
+        from io import StringIO
+        import runpy
+        from unittest.mock import patch
+
+        entry = runpy.run_path(str(CLI))["main"]
+        link, unlink = Path.hardlink_to, Path.unlink
+        save = entry.__globals__["save"]
+        names = ("manifest.json", "layout.json", "operations.jsonl", "logits.bin", "result.json")
+
+        def generate(args, stage, run):
+            (out / "other").write_bytes(b"keep")
+            if mode == "error_conflict":
+                (out / "result.json").write_bytes(b"other report")
+            if mode.startswith("error_"):
+                raise ValueError("test configuration")
+            for name in names:
+                (stage / name).write_bytes(b"complete")
+            return {}
+
+        def late_failure(dst, src):
+            if mode == "conflict" and dst.name == "operations.jsonl":
+                dst.write_bytes(b"other log")
+            if dst.name == "result.json" and mode in ("full", "replaced", "symlink", "cleanup"):
+                if mode in ("replaced", "symlink"):
+                    target = out / "manifest.json"
+                    target.unlink()
+                    if mode == "symlink":
+                        # Follows to the same file until the private directory is cleaned.
+                        target.symlink_to(src.parent / target.name)
+                    else:
+                        target.write_bytes(b"other manifest")
+                raise OSError(errno.ENOSPC, "test full")
+            link(dst, src)
+
+        def incomplete(path, content):
+            if mode == "error_full":
+                with path.open("xb") as stream:
+                    stream.write(b'{"status":')
+                raise OSError(errno.ENOSPC, "test full")
+            save(path, content)
+
+        def remove(path, *args, **kwargs):
+            if mode == "cleanup" and path == out / "layout.json":
+                raise PermissionError(errno.EACCES, "test cleanup")
+            unlink(path, *args, **kwargs)
+
+        for mode in ("conflict", "full", "replaced", "symlink", "cleanup", "error_conflict", "error_full"):
+            with self.subTest(publication=mode):
+                out = self.temp / ("publication-" + mode)
+                argv = [str(CLI), "--stack", "unused", "--prompt-ids", "7", "--output", str(out),
+                        "--wire-log", "--save-logits"]
+                with (patch.dict(entry.__globals__, generate=generate, save=incomplete),
+                      patch.object(sys, "argv", argv), patch.object(Path, "hardlink_to", late_failure),
+                      patch.object(Path, "unlink", remove), redirect_stderr(StringIO()) as errors,
+                      self.assertRaises(OSError) as error):
+                    entry()
+                self.assertEqual(error.exception.errno, errno.EEXIST if mode.endswith("conflict") else errno.ENOSPC)
+                kept = {"other": b"keep"}
+                if mode == "cleanup":
+                    self.assertIn("rollback failed", errors.getvalue())
+                    kept["layout.json"] = b"complete"
+                if mode == "conflict":
+                    kept["operations.jsonl"] = b"other log"
+                if mode == "replaced":
+                    kept["manifest.json"] = b"other manifest"
+                if mode == "error_conflict":
+                    kept["result.json"] = b"other report"
+                if mode == "symlink":
+                    self.assertTrue((out / "manifest.json").is_symlink())
+                    (out / "manifest.json").unlink()
+                self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, kept)
+
     def synthetic(self):
         self.cancellation()
+        self.publication()
         self.root = self.temp / "synthetic weights"
         synthetic_weights(self.root)
         for value in ("", ",0", "1,", "0,,1", "01", "0 1", "0, 1", "True", "1e2", "3.0",
